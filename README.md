@@ -30,6 +30,12 @@ npm run dev
 node server/test/dev-server.mjs 8787     # 测试账号见输出
 ```
 
+活动里的转码、转写和生成不在 API 进程里跑。连上真实 MySQL 时再开一个终端：
+
+```bash
+npm --prefix server run worker
+```
+
 ### 重新构建（改完代码后正式预览）
 
 ```bash
@@ -191,7 +197,7 @@ cd zhongju-site/deploy
 2. 没有 `.env` 就从 `.env.example` 复制；`DB_PASSWORD`、`INIT_ADMIN_PASSWORD` 里"请改成…"的占位符**自动换成随机强密码**
 3. 校验公共 bridge 网络是否存在（不存在则创建）、`mysql-common` 是否在该网络中
 4. 读到 `MYSQL_ROOT_PASSWORD` 就自动在 `mysql-common` 里建库、建用户、授权（幂等，可重复执行），成功后清空该字段
-5. 构建镜像并初始化合同附件卷权限，再启动 `web`（Nginx + 静态站）和 `api`（名片 + 合同服务）
+5. 构建镜像并初始化合同附件卷权限，再启动 `web`（Nginx + 静态站）、`api`（名片、合同、活动接口）和 `activity-worker`（转码与 AI 队列）
 6. 轮询 `/api/health` 等 API 起来，失败则返回非零状态并提示查看日志
 7. 幂等创建首个主管理员（已存在则跳过），并把存量无归属名片迁到该账号
 8. 打印访问地址与后台入口，不输出密码
@@ -228,6 +234,7 @@ cd zhongju-site/deploy
               ├─ /           静态站（dist，SPA 回退）
               ├─ /admin     统一后台（no-store，noindex）
               └─ /api/*  ──→ [api 容器:8787] ──→ mysql-common (共享网络)
+                              activity_jobs ──→ [activity-worker]（同一素材卷，不对外监听）
 ```
 
 前端与接口**同域**，不需要配 CORS；`api` 不映射宿主端口。`web` 的宿主端口仅绑定回环地址（默认 `127.0.0.1:8080`），并通过共享 Docker 网络供 NPM 访问。
@@ -238,7 +245,7 @@ cd zhongju-site/deploy
 
 - 将你的站点域名（如 `example.com` 和 `www.example.com`）解析到目标服务器的公网地址
 - 在 NPM 中将这些域名配置到同一条 Proxy Host：Scheme 为 `http`，Forward Hostname 为 `zhongju-site-web`，Forward Port 为 `80`
-- Advanced 配置为 `client_max_body_size 12m;`，以支持名片头像与合同附件上传（附件单文件 ≤10MB）
+- Advanced 配置为 `client_max_body_size 64m;`，并加上 `proxy_read_timeout 600s;`、`proxy_send_timeout 600s;`、`proxy_request_buffering off;`。名片和合同附件仍由站内 Nginx 限制在 12MB；活动素材分片需要外层放宽。活动模块的模型、语音、磁盘和备份见 [docs/activity-deploy.md](docs/activity-deploy.md)。
 - 证书、HTTPS 跳转和续期由用户在 NPM 面板中管理
 
 ### 部署验证

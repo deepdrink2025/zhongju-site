@@ -3,6 +3,9 @@ import crypto from 'node:crypto';
 import { createRepository } from './repository.js';
 import { WindowLimiter, normalizeCard, quotaClock, trustProxyConfig } from './security.js';
 import { createContractRouter } from './contracts/router.js';
+import { createActivityRouter } from './activities/router.js';
+import { createSignupRouter } from './activities/signupRouter.js';
+import { createPlanRouter } from './activities/planRouter.js';
 import * as auth from './auth.js';
 import { hashPassword, verifyPassword, TOKEN_EXPIRE_HOURS } from './contracts/util.js';
 
@@ -329,6 +332,13 @@ export function createApp({
 
   // 合同管理模块：挂载在 /api/contract 下，与名片 API 共用进程、连接池与统一账号
   app.use('/api/contract', createContractRouter(pool, { filesDir: process.env.FILES_DIR }));
+
+  // 活动管理模块：挂载在 /api/activity 下，素材与 AI 生成物都在这里
+  app.use('/api/activity', createActivityRouter(pool, { filesDir: process.env.FILES_DIR }));
+  // 报名子模块与活动同路径挂载：未命中的请求会继续往下走到这里
+  app.use('/api/activity', createSignupRouter(pool, { filesDir: process.env.FILES_DIR }));
+  // 策划子模块，同上
+  app.use('/api/activity', createPlanRouter(pool, { filesDir: process.env.FILES_DIR }));
 
   app.use((_req, _res, next) => next(error(404, 'not_found')));
   app.use((err, _req, res, _next) => {

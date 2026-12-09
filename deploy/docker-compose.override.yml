@@ -6,6 +6,12 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+  activity-worker:
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
   web:
     ports: !override
       - "127.0.0.1:${HTTP_PORT:-8080}:80"

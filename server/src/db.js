@@ -9,6 +9,7 @@
  */
 import mysql from 'mysql2/promise';
 import { ensureContractSchema } from './contracts/schema.js';
+import { ensureActivitySchema } from './activities/schema.js';
 
 const DB_HOST = process.env.DB_HOST || 'mysql-common';
 const DB_PORT = Number(process.env.DB_PORT || 3306);
@@ -62,6 +63,9 @@ export async function ensureSchema() {
 
   // 账号表与合同表（users 必须先存在，后面的归属迁移依赖它）
   await ensureContractSchema(pool);
+
+  // 活动管理表（依赖 users，故放在合同建表之后）
+  await ensureActivitySchema(pool);
 
   // 存量库补列：cards.owner_user_id
   if (!(await columnExists('cards', 'owner_user_id'))) {

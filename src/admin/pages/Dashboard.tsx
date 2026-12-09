@@ -53,7 +53,7 @@ export default function Dashboard() {
       <div>
         <h1 className="text-xl font-bold text-slate-900">工作台</h1>
         <p className="mt-1 text-sm text-slate-500">
-          {user?.name}，欢迎回来。名片与合同已统一到本后台，右上角可修改密码。
+          {user?.name}，欢迎回来。名片、合同与活动都在这个后台，右上角可修改密码。
         </p>
       </div>
 
@@ -75,6 +75,10 @@ export default function Dashboard() {
         <Link to="/admin/contracts" className="rounded-xl bg-white p-5 shadow-sm transition hover:shadow-md">
           <p className="font-semibold text-slate-900">合同管理</p>
           <p className="mt-1 text-sm text-slate-500">合同台账、续签、终止与附件归档</p>
+        </Link>
+        <Link to="/admin/activities" className="rounded-xl bg-white p-5 shadow-sm transition hover:shadow-md">
+          <p className="font-semibold text-slate-900">活动管理</p>
+          <p className="mt-1 text-sm text-slate-500">策划、素材、报名、总结与公开页</p>
         </Link>
         {(user?.role === 'admin' || user?.role === 'contract_admin') && (
           <Link to="/admin/users" className="rounded-xl bg-white p-5 shadow-sm transition hover:shadow-md">

@@ -3,6 +3,7 @@ name: zhongju-site
 services:
   # 后端名片 API（Node.js + MySQL）
   api:
+    image: zhongju-card-api
     build:
       context: ../server
     container_name: zhongju-card-api
@@ -19,8 +20,32 @@ services:
       QUOTA_TIME_ZONE: ${QUOTA_TIME_ZONE:-Asia/Shanghai}
       FILES_DIR: /data/files
       PORT: "8787"
+      # ---------- 活动管理模块（AI） ----------
+      # 未配置 key 时自动降级：只保存素材，不生成 AI 内容，接口不会报错
+      # 换更强模型只改 AI_MODEL / AI_VISION_MODEL，说明见 docs/activity-deploy.md
+      AI_BASE_URL: ${AI_BASE_URL:-}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-glm-4-flash}
+      AI_VISION_BASE_URL: ${AI_VISION_BASE_URL:-}
+      AI_VISION_KEY: ${AI_VISION_KEY:-}
+      AI_VISION_MODEL: ${AI_VISION_MODEL:-}
+      AI_MAX_TOKENS: ${AI_MAX_TOKENS:-4000}
+      AI_THINKING: ${AI_THINKING:-}
+      AI_PRICE_IN: ${AI_PRICE_IN:-}
+      AI_PRICE_OUT: ${AI_PRICE_OUT:-}
+      ASR_PROVIDER: ${ASR_PROVIDER:-off}
+      ASR_BASE_URL: ${ASR_BASE_URL:-}
+      ASR_KEY: ${ASR_KEY:-}
+      ASR_MODEL: ${ASR_MODEL:-FunAudioLLM/SenseVoiceSmall}
+      ASR_FORMAT: ${ASR_FORMAT:-text}
+      CHROME_PATH: ${CHROME_PATH:-/usr/local/bin/chrome-for-pdf}
+      # 单文件上限（MB）：视频 2GB，走分片上传
+      IMAGE_MAX_MB: ${IMAGE_MAX_MB:-20}
+      AUDIO_MAX_MB: ${AUDIO_MAX_MB:-200}
+      VIDEO_MAX_MB: ${VIDEO_MAX_MB:-2048}
+      DOC_MAX_MB: ${DOC_MAX_MB:-50}
     volumes:
-      # 合同附件存储卷
+      # 合同附件 + 活动素材（原片、转码版、缩略图）存储卷
       - contract-files:/data/files
     networks:
       - internal
@@ -32,6 +57,49 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
+
+  # 活动转码 / 转写 / 生成。与 API 共用镜像和素材卷，不监听端口。
+  activity-worker:
+    image: zhongju-card-api
+    command: ["node", "src/worker.js"]
+    container_name: zhongju-activity-worker
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      DB_HOST: ${DB_HOST:-mysql-common}
+      DB_PORT: ${DB_PORT:-3306}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_NAME: ${DB_NAME:-zhongju_cards}
+      FILES_DIR: /data/files
+      AI_BASE_URL: ${AI_BASE_URL:-}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-glm-4-flash}
+      AI_VISION_BASE_URL: ${AI_VISION_BASE_URL:-}
+      AI_VISION_KEY: ${AI_VISION_KEY:-}
+      AI_VISION_MODEL: ${AI_VISION_MODEL:-}
+      AI_MAX_TOKENS: ${AI_MAX_TOKENS:-4000}
+      AI_THINKING: ${AI_THINKING:-}
+      AI_PRICE_IN: ${AI_PRICE_IN:-}
+      AI_PRICE_OUT: ${AI_PRICE_OUT:-}
+      ASR_PROVIDER: ${ASR_PROVIDER:-off}
+      ASR_BASE_URL: ${ASR_BASE_URL:-}
+      ASR_KEY: ${ASR_KEY:-}
+      ASR_MODEL: ${ASR_MODEL:-FunAudioLLM/SenseVoiceSmall}
+      ASR_FORMAT: ${ASR_FORMAT:-text}
+      IMAGE_MAX_MB: ${IMAGE_MAX_MB:-20}
+      AUDIO_MAX_MB: ${AUDIO_MAX_MB:-200}
+      VIDEO_MAX_MB: ${VIDEO_MAX_MB:-2048}
+      DOC_MAX_MB: ${DOC_MAX_MB:-50}
+      ACTIVITY_WORKER_INTERVAL_MS: ${ACTIVITY_WORKER_INTERVAL_MS:-3000}
+    volumes:
+      - contract-files:/data/files
+    networks:
+      - internal
+      - shared
+    init: true
 
   # 官网静态站 + Nginx（同时反代 /api）
   web:

@@ -199,3 +199,108 @@ test('后台各页面模块可加载（统一后台路由齐全）', async () =>
   const app = await vite.ssrLoadModule('/src/App.tsx');
   assert.equal(typeof app.default, 'function');
 });
+
+test('报名选项解析：中英文逗号、顿号、换行都能分隔，去重且限 20 个', async () => {
+  const mod = await vite.ssrLoadModule('/src/admin/signupTypes.ts');
+  assert.deepEqual(mod.splitOptions('需要，不需要, 待定、其他\n再来一个'), [
+    '需要',
+    '不需要',
+    '待定',
+    '其他',
+    '再来一个',
+  ]);
+  assert.deepEqual(mod.splitOptions('需要，需要，不需要'), ['需要', '不需要'], '重复项去掉');
+  assert.deepEqual(mod.splitOptions('   '), []);
+  assert.deepEqual(mod.splitOptions('需要，'), ['需要'], '末尾分隔符不产生空选项');
+  const many = Array.from({ length: 30 }, (_, i) => `项${i}`).join('，');
+  assert.equal(mod.splitOptions(many).length, 20);
+});
+
+test('报名相关页面可加载', async () => {
+  for (const path of [
+    '/src/admin/pages/SignupPage.tsx',
+    '/src/admin/pages/SignupEntries.tsx',
+    '/src/admin/components/SignupEditor.tsx',
+    '/src/admin/components/SignupPanel.tsx',
+  ]) {
+    const mod = await vite.ssrLoadModule(path);
+    assert.equal(typeof mod.default, 'function', path);
+  }
+});
+
+test('周历分周：周一起算、跨月不跳、一天多段、未排期单独放', async () => {
+  const w = await vite.ssrLoadModule('/src/admin/activity/weeks.ts');
+  assert.equal(w.dateOnly('2026-11-26T00:00:00.000Z'), '2026-11-26');
+  assert.equal(w.dateOnly('bad'), '');
+  // 2026-11-26 是周四 → 所在周周一 11-23
+  assert.equal(w.mondayOf('2026-11-26'), '2026-11-23');
+  assert.equal(w.weekdayIndexMon('2026-11-23'), 0);
+  assert.equal(w.weekdayIndexMon('2026-11-29'), 6);
+
+  const days = [
+    { id: 1, label: '第 1 天（11-26）', day_date: '2026-11-26T00:00:00.000Z' },
+    { id: 2, label: '第 2 天（11-27）', day_date: '2026-11-27T00:00:00.000Z' },
+    { id: 3, label: '第 3 天（12-03）', day_date: '2026-12-03T00:00:00.000Z' },
+    { id: 4, label: '下午场', day_date: '2026-12-03T00:00:00.000Z' },
+    { id: 5, label: '待定', day_date: null },
+  ];
+  const { weeks, unscheduled } = w.buildWeeks(days);
+  assert.equal(weeks.length, 2, '11-23 那周 + 11-30 那周');
+  assert.equal(weeks[0].start, '2026-11-23');
+  assert.equal(weeks[0].end, '2026-11-29');
+  assert.equal(weeks[1].start, '2026-11-30');
+  assert.equal(weeks[0].cells.length, 7);
+  // 周四那格有分段
+  assert.equal(weeks[0].cells[3].items.length, 1);
+  assert.equal(weeks[0].cells[3].items[0].id, 1);
+  // 空档是 null 分段而不是 null 日期
+  assert.equal(weeks[0].cells[0].date, '2026-11-23');
+  assert.equal(weeks[0].cells[0].items.length, 0);
+  // 同一天两段都落在一个格子里
+  assert.equal(weeks[1].cells[3].items.length, 2);
+  assert.deepEqual(weeks[1].cells[3].items.map((i) => i.id), [3, 4]);
+  // 没日期的分段不进日历
+  assert.equal(unscheduled.length, 1);
+  assert.equal(unscheduled[0].id, 5);
+
+  assert.equal(w.weekIndexOfDate(weeks, '2026-11-26'), 0);
+  assert.equal(w.weekIndexOfDate(weeks, '2026-12-01'), 1);
+  assert.equal(w.weekIndexOfDate(weeks, '2027-01-01'), -1);
+});
+
+test('周历：空活动不报错，单日活动只有一周', async () => {
+  const w = await vite.ssrLoadModule('/src/admin/activity/weeks.ts');
+  assert.deepEqual(w.buildWeeks([]), { weeks: [], unscheduled: [] });
+  const one = w.buildWeeks([{ id: 9, label: '一天', day_date: '2026-11-26' }]);
+  assert.equal(one.weeks.length, 1);
+  assert.equal(one.weeks[0].cells.filter((c) => c.items.length).length, 1);
+  assert.equal(w.fmtMD('2026-11-26'), '11/26');
+  assert.equal(w.weekLabel('2026-11-23', '2026-11-29'), '11月23日 – 11月29日');
+});
+
+test('活动详情各页签模块可加载', async () => {
+  for (const path of [
+    '/src/admin/pages/ActivityDetail.tsx',
+    '/src/admin/activity/OverviewTab.tsx',
+    '/src/admin/activity/PlanTab.tsx',
+    '/src/admin/activity/ScheduleTab.tsx',
+    '/src/admin/activity/AssetsTab.tsx',
+    '/src/admin/activity/SignupTab.tsx',
+    '/src/admin/activity/ArtifactsTab.tsx',
+    '/src/admin/activity/SettingsTab.tsx',
+    '/src/admin/activity/AssetPreviewModal.tsx',
+    '/src/admin/activity/ArtifactModal.tsx',
+  ]) {
+    const mod = await vite.ssrLoadModule(path);
+    assert.equal(typeof mod.default, 'function', path);
+  }
+});
+
+test('页签路由归一化：未知页签回落到概览', async () => {
+  const t = await vite.ssrLoadModule('/src/admin/activity/tabs.ts');
+  assert.equal(t.normalizeTab(undefined), 'overview');
+  assert.equal(t.normalizeTab('plan'), 'plan');
+  assert.equal(t.normalizeTab('promos'), 'promos');
+  assert.equal(t.normalizeTab('unknown'), 'overview');
+  assert.deepEqual(t.TAB_KEYS, ['overview', 'plan', 'promos', 'schedule', 'assets', 'signup', 'artifacts', 'expenses', 'settings']);
+});

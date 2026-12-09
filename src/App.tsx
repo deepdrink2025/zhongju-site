@@ -1,5 +1,5 @@
 import { useEffect, type ReactNode } from 'react';
-import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation, useParams } from 'react-router-dom';
 import Home from './pages/Home';
 import CardPage from './pages/CardPage';
 import { AdminAuthProvider, useAuth } from './admin/auth';
@@ -9,8 +9,26 @@ import Dashboard from './admin/pages/Dashboard';
 import Cards from './admin/pages/Cards';
 import Contracts from './admin/pages/Contracts';
 import ContractDetail from './admin/pages/ContractDetail';
+import Activities from './admin/pages/Activities';
+import ActivityDetail from './admin/pages/ActivityDetail';
+import SignupPage from './admin/pages/SignupPage';
+import SignupEntries from './admin/pages/SignupEntries';
+import ArtifactsList from './admin/pages/ArtifactsList';
+import PublicActivityPage from './pages/PublicActivityPage';
 import Users from './admin/pages/Users';
 import type { Role } from './admin/types';
+
+/** 公开报名页：不走后台布局、不需要登录（转发出去的人没有账号） */
+function SignupRoute() {
+  const { token } = useParams();
+  return <SignupPage token={token || ''} />;
+}
+
+/** 活动公开主页：同报名页，公开链接不走后台布局 */
+function PublicActivityRoute() {
+  const { token } = useParams();
+  return <PublicActivityPage token={token || ''} />;
+}
 
 /** 路由切换时滚动到页面顶部（锚点滚动由组件内部处理） */
 function ScrollToTop(): null {
@@ -53,6 +71,10 @@ export default function App() {
         <Route path="/" element={<Home />} />
         <Route path="/card" element={<CardPage />} />
         <Route path="/card/:id" element={<CardPage />} />
+        {/* 活动报名页：公开链接，手机端为主 */}
+        <Route path="/signup/:token" element={<SignupRoute />} />
+        {/* 活动公开主页：免登录聚合展示（日程/照片墙/总结/报名入口） */}
+        <Route path="/pub/activity/:token" element={<PublicActivityRoute />} />
 
         {/* 统一后台：/admin/*，三端共用一个 users 账号体系 */}
         <Route path="/admin/login" element={<LoginRoute />} />
@@ -85,6 +107,39 @@ export default function App() {
           element={
             <Protected>
               <ContractDetail />
+            </Protected>
+          }
+        />
+        <Route
+          path="/admin/activities"
+          element={
+            <Protected>
+              <Activities />
+            </Protected>
+          }
+        />
+        {/* 页签用可选参数：切页签时组件不卸载，已拉到的数据与选中日期都保留 */}
+        <Route
+          path="/admin/activities/:id/:tab?"
+          element={
+            <Protected>
+              <ActivityDetail />
+            </Protected>
+          }
+        />
+        <Route
+          path="/admin/activities/:id/entries"
+          element={
+            <Protected>
+              <SignupEntries />
+            </Protected>
+          }
+        />
+        <Route
+          path="/admin/activities/:id/artifacts-list"
+          element={
+            <Protected>
+              <ArtifactsList />
             </Protected>
           }
         />

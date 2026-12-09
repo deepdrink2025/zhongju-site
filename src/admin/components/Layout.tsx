@@ -92,6 +92,7 @@ export default function Layout({ children }: { children: ReactNode }) {
             {link('/admin', '工作台', true)}
             {canCards && link('/admin/cards', '名片管理')}
             {link('/admin/contracts', '合同管理')}
+            {link('/admin/activities', '活动管理')}
             {canUsers && link('/admin/users', '用户管理')}
           </nav>
           <div className="ml-auto flex items-center gap-3 text-sm">
