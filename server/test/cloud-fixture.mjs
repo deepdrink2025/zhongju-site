@@ -4,6 +4,7 @@ import { randomUUID, createHash } from 'node:crypto';
 
 // 使用真实 OSS SDK 发出 HTTP 请求。测试端点只模拟本项目用到的数据操作。
 export async function cloudFixture() {
+  const types = new Map();
   const objects = new Map(),
     uploads = new Map(),
     jobs = new Map(),
@@ -127,6 +128,7 @@ export async function cloudFixture() {
         }
       }
       if (req.method === 'PUT') {
+        types.set(key, req.headers['content-type'] || 'application/octet-stream');
         if (req.headers['x-oss-copy-source']) {
           const source = decodeURIComponent(req.headers['x-oss-copy-source']).split('/').slice(2).join('/');
           assert.ok(objects.has(source));
@@ -147,7 +149,11 @@ export async function cloudFixture() {
         return res.end();
       }
       const b = objects.get(key);
-      res.setHeader('content-type', q.get('response-content-type') || 'application/octet-stream');
+      if (q.has('response-content-type')) {
+        res.writeHead(400);
+        return res.end('InvalidRequest');
+      }
+      res.setHeader('content-type', types.get(key) || 'application/octet-stream');
       if (q.has('response-content-disposition'))
         res.setHeader('content-disposition', q.get('response-content-disposition'));
       const range = req.headers.range?.match(/^bytes=(\d+)-(\d+)$/);

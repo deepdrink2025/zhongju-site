@@ -73,7 +73,7 @@ export async function postGrant(key, size) {
   };
 }
 
-export async function readUrl(key, mime, name, disposition = 'attachment', ttl = 300) {
+export async function readUrl(key, name, disposition = 'attachment', ttl = 300) {
   const client = await oss(true);
   const encoded = encodeURIComponent(name || 'file').replace(
     /['()*]/g,
@@ -84,7 +84,6 @@ export async function readUrl(key, mime, name, disposition = 'attachment', ttl =
     ttl,
     {
       queries: {
-        'response-content-type': mime || 'application/octet-stream',
         'response-content-disposition': disposition + '; filename="file"; filename*=UTF-8\'\'' + encoded,
         'response-cache-control': 'private, no-store',
       },
@@ -93,11 +92,11 @@ export async function readUrl(key, mime, name, disposition = 'attachment', ttl =
   );
 }
 
-export async function sendObject(res, ...args) {
-  const url = await readUrl(...args);
+export async function sendObject(res, key, mime, name, disposition = 'attachment', ttl = 300) {
+  const url = await readUrl(key, name, disposition, ttl);
   res.set('Cache-Control', 'private, no-store').set('Referrer-Policy', 'no-referrer');
   if (res.req.get('X-File-Location') === '1' || res.req.get('X-Media-Location') === '1')
-    return res.json({ url, expiresAt: Date.now() + 1000 * (args[4] || 300) });
+    return res.json({ url, mime, expiresAt: Date.now() + 1000 * ttl });
   return res.redirect(302, url);
 }
 

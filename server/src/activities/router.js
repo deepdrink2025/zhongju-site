@@ -977,7 +977,7 @@ export function createActivityRouter(pool, opts = {}) {
           [id, art.activity_id]
         );
         const image = asset && (await imageVariant(assetDir(FILES_DIR, art.activity_id), asset, variant));
-        if (image?.key) urls.set(placeholder, await readUrl(image.key, image.mime, 'photo', 'inline', 600));
+        if (image?.key) urls.set(placeholder, await readUrl(image.key, 'photo', 'inline', 600));
         else if (image?.file)
           urls.set(
             placeholder,

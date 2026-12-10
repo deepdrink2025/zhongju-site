@@ -203,6 +203,9 @@ async function register(db, client, row, s) {
       check(mime, '无法识别音视频容器');
     }
   }
+  if (s.purpose === 'contract' || s.purpose === 'expense' || (s.kind === 'image' && image)) {
+    await client.copy(key, key, { headers: { 'Content-Type': mime } });
+  }
   if (s.purpose === 'contract') {
     const sha = createHash('sha256').update(bytes).digest('hex');
     const [r] = await db.query(

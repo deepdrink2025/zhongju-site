@@ -26,17 +26,17 @@ async function digest(stream) {
   for await (const chunk of stream) hash.update(chunk);
   return hash.digest('hex');
 }
-async function verifiedCopy(client, purpose, id, input, ext) {
+async function verifiedCopy(client, purpose, id, input, ext, mime = 'application/octet-stream') {
   const stream = () => (Buffer.isBuffer(input) ? Readable.from([input]) : createReadStream(input));
   const sha = await digest(stream());
   const key = `objects/${purpose}/legacy-${id}/${sha}${ext}`;
   if (!(await objectHead(client, key))) {
-    if (Buffer.isBuffer(input)) await client.put(key, input);
+    if (Buffer.isBuffer(input)) await client.put(key, input, { mime });
     else
       await client.multipartUpload(key, input, {
         parallel: 1,
         partSize: 8 * 1024 ** 2,
-        mime: 'application/octet-stream',
+        mime,
       });
   }
   const remote = (await client.getStream(key)).stream;
@@ -81,6 +81,7 @@ async function migrate(table, row) {
           .toBuffer();
       }
       ext = '.jpg';
+      mime = 'image/jpeg';
       bytes += input.length;
     } else {
       if (path.basename(value) !== value) throw new Error('未知历史文件路径');
@@ -121,7 +122,7 @@ async function migrate(table, row) {
             : ['audio', 'video'].includes(row.kind)
               ? 'source-media'
               : 'asset';
-      const { key, sha } = await verifiedCopy(client, purpose, table + '-' + row.id, input, ext);
+      const { key, sha } = await verifiedCopy(client, purpose, table + '-' + row.id, input, ext, mime || (field === 'playback_name' && row.kind === 'video' ? 'video/mp4' : undefined));
       if (contract && row.sha256 && sha !== row.sha256) throw new Error('合同原件与数据库校验值不符');
       updates[field] = key;
       if (field === 'stored_name' && asset) updates.sha256 = sha;
