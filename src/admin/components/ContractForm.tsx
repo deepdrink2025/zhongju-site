@@ -1,3 +1,4 @@
+import { directUpload } from '../directUpload';
 import { useEffect, useState } from 'react';
 import { contractApi as api } from '../api';
 import Combobox from './Combobox';
@@ -146,9 +147,7 @@ export default function ContractForm({
       const failed: string[] = [];
       for (const f of pendingFiles) {
         try {
-          const fd = new FormData();
-          fd.append('file', f);
-          await api(`/contracts/${targetId}/files`, { method: 'POST', body: fd });
+          await directUpload(f, { purpose: 'contract', target: targetId });
         } catch {
           failed.push(f.name);
         }

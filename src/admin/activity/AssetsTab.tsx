@@ -95,6 +95,7 @@ export default function AssetsTab({ data, reload, canEdit, onPreview, initialDay
           onProgress: (ratio) => setUploads((u) => u.map((x) => (x.name === item.file.name ? { ...x, ratio } : x))),
         });
       } catch (e) {
+        setPending(list => [...list,item]);
         setMsg(`${item.file.name}：${(e as Error).message}`);
       } finally {
         setUploads((u) => u.filter((x) => x.name !== item.file.name));

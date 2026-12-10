@@ -1,3 +1,4 @@
+import { directUpload } from '../directUpload';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { contractApi as api, downloadFile } from '../api';
@@ -224,9 +225,7 @@ export default function ContractDetail() {
     }
     setUploading(true);
     try {
-      const fd = new FormData();
-      fd.append('file', file);
-      await api(`/contracts/${contractId}/files`, { method: 'POST', body: fd });
+      await directUpload(file, { purpose: 'contract', target: contractId });
       fetchAll();
     } catch (e) {
       alert((e as Error).message);

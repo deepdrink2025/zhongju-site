@@ -7,9 +7,9 @@
 ## 服务器上要先准备的东西
 
 - 已有的 MySQL 容器，以及它和站点容器能互相访问的 Docker 网络。
-- 一块数据盘。先给 **40GB** 即可。照片、录音和视频处理完后只保留更小的那一份，缩略图另外保留；文档和发票保持原件。视频特别多时再扩容，不必一开始买 200GB。
+- 一个项目专用的私有 OSS Bucket，以及同地域的阿里云智能媒体服务 IMS。
 - 两把模型钥匙：智谱一把，硅基流动一把。两把都不要写入仓库。
-- 外层 Nginx Proxy Manager 要把上传体积放到 64MB，读超时放到 600 秒。站内 Nginx 已经按这个配好；名片和合同接口仍限制在 12MB。
+- 为 OSS 绑定独立的 HTTPS 文件域名。站点使用 HTTPS，业务 API 仅接收不超过 512 KiB 的 JSON 请求。
 
 首次部署沿用原来的步骤：
 
@@ -69,15 +69,16 @@ ASR_FORMAT=text
 
 本机预览的 `server/.env.run` 里，语音几行是注释。填入钥匙并去掉注释后，重启接口和活动处理进程才会开始转写。
 
-## 磁盘上留什么
+## 配置文件存储和媒体处理
 
-- 照片：宽 1600 像素的 JPEG，外加一张缩略图。展示图更小就删掉原图。
-- 视频：720p。压缩版更小就删掉原片，播放和下载都用留下的那一份。
-- 录音：64kbps 单声道 MP3。只有比原文件更小时才替换。
-- 文档、发票：保持原件。
-- 生成的网页存在数据库里。政府汇报的 PDF 是下载时现做的，不落盘。
+1. 在项目专用 Bucket 启用私有读写、阻止公共访问，并绑定 HTTPS 域名。在 `deploy/.env` 填写 `OSS_REGION`（例如 `cn-shanghai`）、`OSS_BUCKET` 和 `OSS_PUBLIC_ORIGIN`（仅来源，如 `https://files.example.com`）。同地域 ECS 可设置 `OSS_ENDPOINT` 为该地域 OSS 内网端点，其他环境可直接使用文件域名。
+2. 设置 Bucket CORS，允许来源填写正式网站的精确 HTTPS 来源，测试环境单独配置。方法为 GET、HEAD、POST、PUT，请求头允许 Content-Type、Range，暴露 ETag、Content-Length、Content-Range、Accept-Ranges。前端从业务 API 获取授权，直接请求 OSS。
+3. API 和 worker 用 RAM 角色或服务端环境凭据。`ALIBABA_CLOUD_ECS_METADATA` 可指定 ECS 角色名称。非 ECS 可通过部署环境注入 `ALIBABA_CLOUD_ACCESS_KEY_ID`、`ALIBABA_CLOUD_ACCESS_KEY_SECRET` 及可选 STS Token。上传签名绑定一个随机对象或指定分片，浏览器拿不到密钥。业务角色的 OSS 操作仅需在本 Bucket 对指定前缀 GetObject、PutObject、ListParts、AbortMultipartUpload、DeleteObject。迁移命令需要读写迁移目标。凭据轮转后重建容器。
+4. 在 IMS 登记同地域存储。媒体服务读 `objects/source-media/`，写 `objects/media/` 和 `work/asr/`，允许探测输出播放版。配置 `IMS_VIDEO_TEMPLATE` 为最高 720p 的 H.264/AAC MP4 模板，`IMS_AUDIO_TEMPLATE` 为 64 kbps 单声道 MP3 模板，另填 `IMS_SNAPSHOT_TEMPLATE` 指定单帧静态截图模板。worker 需要提交和查询媒体转码、截图及同步媒体信息的 IMS API 权限。ASR 沿用单独的模型配置。[阿里云转码配置](https://help.aliyun.com/zh/ims/developer-reference/api-ice-2020-11-09-struct-mediaconvertjobconfig) · [阿里云截图模板](https://help.aliyun.com/zh/ims/developer-reference/api-ice-2020-11-09-submitsnapshotjob)
+5. OSS 生命周期分别为 `inbox/`、`exports/`、`work/asr/` 清理过期文件，建议 1 天。为未完成分片设单独的过期中止规则，时间应长于 24 小时的续传窗口。开启版本控制的环境还要给这些临时前缀配置非当前版本清理。正式 `objects/` 前缀按业务保留。独立配置恢复副本或版本保留策略。
+6. 每人每天默认可申请 8 GiB 上传，总转码预算默认每天 300 分钟，同时至多两个云任务。可用 `UPLOAD_DAILY_GIB`、`IMS_DAILY_MINUTES`、`IMS_MAX_CONCURRENT` 调整。转码按输出分钟预留，超限时保留原件。设置阿里云账单和公网流出量告警。
 
-删除某一条素材会删掉它的文件。删除整场活动只是标记删除，文件还在。磁盘紧张时要在后台逐条删素材，或按下面的备份方式先拷走再清理卷。
+API 和 worker 各有 128 MiB 的 `/tmp`，用于文档解析等短时任务。上传、视频转码和下载无需在主机写入整份媒体文件。原件、派生文件保存在 OSS，业务归属、任务和转写结果保存在 MySQL。三个容器的日志均轮转，每个最多保留两份 5 MB 文件。政府汇报及离线 HTML 等导出写入 `exports/`，下载链接 5 分钟有效。
 
 ## 政府汇报 PDF
 
@@ -85,33 +86,20 @@ ASR_FORMAT=text
 
 合同附件和花销凭证由浏览器原生预览。浏览器明确不支持时会自动启用 PDF.js，也可以手动点击「切换兼容预览」。阅读器、字体映射和解码器由本站按需提供，原件可直接下载。
 
-## 反向代理
+## 旧卷迁移与备份
 
-Nginx Proxy Manager 的 Proxy Host 指向 `zhongju-site-web` 的 80 端口，Advanced 填：
+先停掉旧版 API 和 worker，等待历史写入结束，确认旧文件的位置和备份。如果以前用 `server/docker-compose.yml` 单独部署，先从旧容器保全 `/data/files`，以免重建时丢失可写层。
 
-```
-client_max_body_size 64m;
-proxy_read_timeout 600s;
-proxy_send_timeout 600s;
-proxy_request_buffering off;
-```
-
-活动视频按 5MB 一片上传。外层如果仍是 12MB，大文件会在代理处被拒绝，接口日志里看不到这次上传。
-
-## 备份
-
-每周做两份，放到服务器磁盘以外的地方：
+部署兼容旧文件和 OSS 的版本。默认生产配置会只读挂载原来的 `contract-files` 卷。独立部署需将旧文件目录只读挂入容器。以下命令在 `deploy/` 下执行，先盘点再迁移，可用 `--table=activity_assets` 优先迁移大文件。
 
 ```bash
-# 库名按 deploy/.env 的 DB_NAME，生产是 zhongju_cards
-docker exec mysql-common mysqldump -uzhongju -p zhongju_cards | gzip > zhongju_cards-$(date +%F).sql.gz
-
-# 素材卷：照片、录音、视频、合同附件都在这里
-docker run --rm -v zhongju-site_contract-files:/data -v "$PWD":/backup alpine \
-  tar czf /backup/contract-files-$(date +%F).tgz -C /data .
+docker compose exec -T api node src/migrate-storage.js
+docker compose exec -T api node src/migrate-storage.js --apply
 ```
 
-卷名以 `docker volume ls` 为准。恢复时先停 `api` 和 `activity-worker`，再把压缩包解回该卷。
+命令逐条报告结果，以单并发复制，回读 OSS 计算 SHA-256 后再切换数据库引用。重复执行会跳过已登记的云对象。报错记录继续使用旧文件，应根据表名和 ID 复核。有旧版分片上传进行中时，让用户在新页面重新选择文件。首次上线前把云端域名、签名上传与媒体模板在测试 Bucket 跑通。
+
+将迁移输出保存在异机，备份 MySQL 与 OSS 对象，包括 Bucket、地域和版本信息。抽样恢复并核对原件、缩略图、下载和播放后，再按迁移清单释放旧卷空间，移除 Compose 中的只读卷和卷声明。数据库使用独立备份。回退时使用可读取两种存储的应用版本。
 
 ## 上线后检查
 
@@ -128,4 +116,3 @@ docker run --rm -v zhongju-site_contract-files:/data -v "$PWD":/backup alpine \
 - 不要把本机 `zhongju_demo` 覆盖到生产库。
 - 不要把 `ASR_BASE_URL` 指到智谱，也不要把 `ASR_MODEL` 设成 `glm-4-flash`。
 - 不要把 `AI_API_KEY` 或 `ASR_KEY` 写进 Git。
-- 不要为了省事把数据盘一次买到 200GB。40GB 起步，不够再扩。

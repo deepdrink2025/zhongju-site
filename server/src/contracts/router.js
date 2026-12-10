@@ -1,40 +1,18 @@
+import { cloudKey, sendObject, sendWorkbook, queueRemove } from '../storage.js';
+import { withTransaction } from '../activities/access.js';
 import express from 'express';
 import fs from 'node:fs';
-import fsp from 'node:fs/promises';
 import path from 'node:path';
-import crypto from 'node:crypto';
-import multer from 'multer';
 import ExcelJS from 'exceljs';
 import * as u from './util.js';
 import * as a from '../auth.js';
 
-function fixName(name) {
-  // multer 把 originalname 当 latin1，中文文件名需要转回 utf8
-  try {
-    return Buffer.from(name, 'latin1').toString('utf8');
-  } catch {
-    return name;
-  }
-}
-
 export function createContractRouter(pool, opts = {}) {
   const router = express.Router();
   const FILES_DIR = opts.filesDir || process.env.FILES_DIR || '/data/files';
-  try {
-    fs.mkdirSync(FILES_DIR, { recursive: true });
-  } catch {
-    // 无权限环境（如单元测试）跳过，上传附件时会再尝试创建
-  }
-
   router.use((_req, res, next) => {
     res.set('X-Robots-Tag', 'noindex');
     next();
-  });
-
-  const upload = multer({
-    storage: multer.memoryStorage(),
-    // multipart 解析器在达到限制时就截断，允许恰好 10 MiB 的文件通过。
-    limits: { fileSize: u.MAX_FILE_SIZE + 1, files: 1 },
   });
 
   const auth = a.authRequired(pool);
@@ -411,8 +389,7 @@ export function createContractRouter(pool, opts = {}) {
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
       const fname = encodeURIComponent(`合同台账_${new Date().toISOString().slice(0, 10)}.xlsx`);
       res.setHeader('Content-Disposition', `attachment; filename="contracts.xlsx"; filename*=UTF-8''${fname}`);
-      await wb.xlsx.write(res);
-      res.end();
+      await sendWorkbook(res, wb, decodeURIComponent(fname));
     } catch (e) {
       next(e);
     }
@@ -670,43 +647,6 @@ export function createContractRouter(pool, opts = {}) {
     }
   });
 
-  router.post('/contracts/:id/files', auth, contractUser, (req, res, next) => {
-    upload.single('file')(req, res, (err) => {
-      if (err?.code === 'LIMIT_FILE_SIZE') {
-        return res.status(400).json({
-          error: `文件超过单文件上限 ${u.MAX_FILE_SIZE / (1024 * 1024)} MB`,
-          max_file_size: u.MAX_FILE_SIZE,
-        });
-      }
-      if (err) {
-        return res.status(400).json({ error: '上传失败：附件表单格式不正确' });
-      }
-      next();
-    });
-  }, async (req, res, next) => {
-    try {
-      const id = Number(req.params.id);
-      const [rows] = await pool.query('SELECT * FROM contracts WHERE id = ? AND deleted_at IS NULL', [id]);
-      if (!rows.length) return res.status(404).json({ error: '合同不存在' });
-      if (!canEditContract(req.user)) return res.status(403).json({ error: '没有上传附件的权限' });
-      if (!req.file) return res.status(400).json({ error: '请选择要上传的文件' });
-      const ext = u.ALLOWED_MIME[req.file.mimetype];
-      if (!ext) return res.status(400).json({ error: '仅支持 PDF / JPG / PNG 文件' });
-      const original = fixName(req.file.originalname);
-      const stored = `${id}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`;
-      await fsp.mkdir(FILES_DIR, { recursive: true }).catch(() => {});
-      await fsp.writeFile(path.join(FILES_DIR, stored), req.file.buffer);
-      const [ins] = await pool.query(
-        'INSERT INTO contract_files (contract_id, original_name, stored_name, size, sha256, uploaded_by) VALUES (?, ?, ?, ?, ?, ?)',
-        [id, original, stored, req.file.size, u.sha256(req.file.buffer), req.user.id]
-      );
-      await addLog(id, req.user.id, 'file_upload', { file: original });
-      res.json({ file: { id: ins.insertId, original_name: original, size: req.file.size } });
-    } catch (e) {
-      next(e);
-    }
-  });
-
   router.get('/files/:id/download', auth, contractUser, async (req, res, next) => {
     try {
       const id = Number(req.params.id);
@@ -717,6 +657,16 @@ export function createContractRouter(pool, opts = {}) {
       );
       const f = rows[0];
       if (!f || f.contract_deleted) return res.status(404).json({ error: '附件不存在' });
+      if (cloudKey(f.stored_name)) {
+        const mime = u.EXT_MIME[path.extname(f.stored_name)] || 'application/octet-stream';
+        return await sendObject(
+          res,
+          f.stored_name,
+          mime,
+          f.original_name,
+          req.query.inline === '1' && mime !== 'application/octet-stream' ? 'inline' : 'attachment'
+        );
+      }
       const filePath = path.join(FILES_DIR, f.stored_name);
       if (!fs.existsSync(filePath)) return res.status(404).json({ error: '文件已丢失' });
       const ext = path.extname(f.stored_name);
@@ -745,8 +695,12 @@ export function createContractRouter(pool, opts = {}) {
       const allowed =
         req.user.role === 'admin' || f.uploaded_by === req.user.id;
       if (!allowed) return res.status(403).json({ error: '没有权限删除此附件' });
-      await pool.query('DELETE FROM contract_files WHERE id = ?', [id]);
-      await fsp.unlink(path.join(FILES_DIR, f.stored_name)).catch(() => {});
+      await withTransaction(pool, async db => {
+        const [[current]] = await db.query('SELECT stored_name FROM contract_files WHERE id=? FOR UPDATE',[id]);
+        if (!current) return;
+        await db.query('DELETE FROM contract_files WHERE id = ?', [id]);
+        await queueRemove(db, [current.stored_name]);
+      });
       await addLog(f.contract_id, req.user.id, 'file_delete', { file: f.original_name });
       res.json({ ok: true });
     } catch (e) {
@@ -774,7 +728,7 @@ export function createContractRouter(pool, opts = {}) {
 
   // ---------- 错误兜底（路由级） ----------
   router.use((err, _req, res, _next) => {
-    console.error('[contract-api]', err);
+    console.error('[contract-api]', err.code || err.name);
     res.status(500).json({ error: '服务器内部错误' });
   });
 

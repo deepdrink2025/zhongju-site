@@ -1,3 +1,5 @@
+import { uploadRouter, claimAvatar } from './uploads.js';
+import { cloudKey, sendObject } from './storage.js';
 import express from 'express';
 import crypto from 'node:crypto';
 import { createRepository } from './repository.js';
@@ -25,7 +27,7 @@ function record(row, actor) {
     phone: row.phone,
     wechat: row.wechat,
     bio: row.bio,
-    avatar: row.avatar || '',
+    avatar: cloudKey(row.avatar) ? '/api/cards/' + row.short_code + '/avatar' : row.avatar || '',
     status: row.status,
     ownerUserId: row.owner_user_id ?? null,
     ownerName: row.owner_name ?? null,
@@ -103,7 +105,7 @@ export function createApp({
     if (origin && (origin === '*' || req.get('Origin') === origin))
       res.set('Access-Control-Allow-Origin', origin);
     res.vary('Origin');
-    res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-File-Location, X-Media-Location');
     res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     if (req.method === 'OPTIONS') return res.sendStatus(204);
     next();
@@ -149,6 +151,7 @@ export function createApp({
       auth.clearUserFails(username);
       await auth.addLoginLog(pool, username, user.id, ip, true);
       const token = await auth.createSession(pool, user.id);
+      auth.mediaCookie(req,res,token);
       res.json({
         ok: true,
         token,
@@ -163,6 +166,7 @@ export function createApp({
     authenticated,
     asyncRoute(async (req, res) => {
       await auth.destroySession(pool, auth.tokenFromReq(req));
+      res.clearCookie('zj_media', { path:'/api' });
       res.json({ ok: true });
     })
   );
@@ -197,6 +201,33 @@ export function createApp({
     })
   );
 
+  app.use('/api/uploads', uploadRouter(pool));
+  app.get('/api/cards/:code/avatar', asyncRoute(async (req,res,next) => {
+    const row = await find(req.params.code);
+    if (row.status !== 'active') {
+      return authenticated(req,res, () => {
+        if (!canManage(req.user,row)) return res.sendStatus(403);
+        serveAvatar().catch(next);
+      });
+    }
+    await serveAvatar();
+    async function serveAvatar() {
+      if (!cloudKey(row.avatar)) throw error(404,'没有头像');
+      await sendObject(res,row.avatar,'image/jpeg','avatar.jpg','inline',300);
+    }
+  }));
+
+  function cardFields(req, current) {
+    const body = req.body || {};
+    const existing = current && record(current).avatar;
+    if (body.avatar && body.avatar !== existing) throw error(400,'请使用头像直传');
+    return normalizeCard({ ...body, avatar: '' }).then(data => ({
+      ...data, avatar: body.avatar && body.avatar === existing ? current.avatar : ''
+    }));
+  }
+  function avatarClaim(req, target) {
+    return req.body?.avatarUpload ? db => claimAvatar(db,req.body.avatarUpload,req.user.id,target) : null;
+  }
   // ---------- 名片 ----------
   app.get(
     '/api/quota',
@@ -249,11 +280,11 @@ export function createApp({
     auth.requireRole('admin'),
     asyncRoute(async (req, res) => {
       if (!createBurst.consume(req.ip || 'unknown')) throw error(429, '请求过于频繁，请稍后重试');
-      const data = await normalizeCard(req.body),
+      const data = await cardFields(req),
         now = Date.now();
       const row = await repository.createCard(
         { ...data, status: 'active', created_at: now, updated_at: now },
-        { userId: req.user.id, day: clock(now).day, limit: dailyLimit, generateCode: shortCode }
+        { userId: req.user.id, day: clock(now).day, limit: dailyLimit, generateCode: shortCode, resolveAvatar: avatarClaim(req, '') }
       );
       row.owner_name = req.user.name;
       res.json({ ok: true, record: record(row, req.user), quota: await quota(req.user.id) });
@@ -284,7 +315,7 @@ export function createApp({
     asyncRoute(async (req, res) => {
       const row = await find(req.params.code);
       if (!canManage(req.user, row)) throw error(403, '只能修改本人名片');
-      const saved = await repository.updateCard(req.params.code, await normalizeCard(req.body));
+      const saved = await repository.updateCard(req.params.code, await cardFields(req,row), avatarClaim(req,req.params.code), Boolean(req.body?.avatar));
       if (!saved) throw error(404, 'not_found');
       res.json({ ok: true, record: record(saved, req.user) });
     })

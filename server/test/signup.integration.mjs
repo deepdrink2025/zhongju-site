@@ -1,3 +1,5 @@
+import { cloudFixture } from './cloud-fixture.mjs';
+let cloud;
 /**
  * 报名模块集成测试（真 MySQL，默认不跑）
  *
@@ -60,6 +62,7 @@ test.before(async () => {
   );
   activityId = ins.insertId;
 
+  cloud = await cloudFixture();
   const app = express();
   app.use(express.json());
   app.use(
@@ -80,6 +83,7 @@ test.before(async () => {
 
 test.after(async () => {
   if (skip) return;
+  await cloud?.close();
   if (activityId) await pool.query('DELETE FROM activities WHERE id = ?', [activityId]).catch(() => {});
   await pool?.end().catch(() => {});
   await new Promise((resolve) => server?.close(resolve));

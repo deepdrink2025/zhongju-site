@@ -658,7 +658,7 @@ function PickSourcesModal({
     try {
       const ids: number[] = [];
       for (const f of Array.from(files)) {
-        const r = await uploadActivityFile(activityId, f, {});
+        const r = await uploadActivityFile(activityId, f, { note: '活动策划依据' });
         ids.push(r.asset.id);
       }
       // 上传完直接加入依据，省一次点击

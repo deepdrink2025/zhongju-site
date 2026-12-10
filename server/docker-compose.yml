@@ -1,28 +1,82 @@
+x-backend: &backend
+  build: .
+  image: zhongju-card-server
+  restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp:size=134217728,mode=1777
+  logging:
+    driver: json-file
+    options:
+      max-size: "5m"
+      max-file: "2"
+  environment:
+    # 桥接网络内直接按容器名访问公共 MySQL
+    DB_HOST: ${DB_HOST:-mysql-common}
+    DB_PORT: ${DB_PORT:-3306}
+    DB_USER: ${DB_USER}
+    DB_PASSWORD: ${DB_PASSWORD}
+    DB_NAME: ${DB_NAME:-zhongju_cards}
+    TOKEN_EXPIRE_HOURS: ${TOKEN_EXPIRE_HOURS:-12}
+    DAILY_LIMIT: ${DAILY_LIMIT:-5}
+    LOGIN_LIMIT: ${LOGIN_LIMIT:-10}
+    TRUST_PROXY: ${TRUST_PROXY:-false}
+    QUOTA_TIME_ZONE: ${QUOTA_TIME_ZONE:-Asia/Shanghai}
+    PORT: "8787"
+    # 与前端同域部署时无需 CORS；本地联调可设为前端地址
+    CORS_ORIGIN: ${CORS_ORIGIN:-*}
+    OSS_REGION: ${OSS_REGION:-}
+    OSS_BUCKET: ${OSS_BUCKET:-}
+    OSS_PUBLIC_ORIGIN: ${OSS_PUBLIC_ORIGIN:-}
+    OSS_ENDPOINT: ${OSS_ENDPOINT:-}
+    ALIBABA_CLOUD_ACCESS_KEY_ID: ${ALIBABA_CLOUD_ACCESS_KEY_ID:-}
+    ALIBABA_CLOUD_ACCESS_KEY_SECRET: ${ALIBABA_CLOUD_ACCESS_KEY_SECRET:-}
+    ALIBABA_CLOUD_SECURITY_TOKEN: ${ALIBABA_CLOUD_SECURITY_TOKEN:-}
+    ALIBABA_CLOUD_ECS_METADATA: ${ALIBABA_CLOUD_ECS_METADATA:-}
+    IMS_VIDEO_TEMPLATE: ${IMS_VIDEO_TEMPLATE:-}
+    IMS_AUDIO_TEMPLATE: ${IMS_AUDIO_TEMPLATE:-}
+    IMS_SNAPSHOT_TEMPLATE: ${IMS_SNAPSHOT_TEMPLATE:-}
+    IMS_MAX_CONCURRENT: ${IMS_MAX_CONCURRENT:-2}
+    IMS_DAILY_MINUTES: ${IMS_DAILY_MINUTES:-300}
+    UPLOAD_DAILY_GIB: ${UPLOAD_DAILY_GIB:-8}
+    AI_BASE_URL: ${AI_BASE_URL:-}
+    AI_API_KEY: ${AI_API_KEY:-}
+    AI_MODEL: ${AI_MODEL:-glm-4-flash}
+    AI_VISION_BASE_URL: ${AI_VISION_BASE_URL:-}
+    AI_VISION_KEY: ${AI_VISION_KEY:-}
+    AI_VISION_MODEL: ${AI_VISION_MODEL:-}
+    AI_MAX_TOKENS: ${AI_MAX_TOKENS:-4000}
+    AI_THINKING: ${AI_THINKING:-}
+    AI_PRICE_IN: ${AI_PRICE_IN:-}
+    AI_PRICE_OUT: ${AI_PRICE_OUT:-}
+    ASR_PROVIDER: ${ASR_PROVIDER:-off}
+    ASR_BASE_URL: ${ASR_BASE_URL:-}
+    ASR_KEY: ${ASR_KEY:-}
+    ASR_MODEL: ${ASR_MODEL:-FunAudioLLM/SenseVoiceSmall}
+    ASR_FORMAT: ${ASR_FORMAT:-text}
+    # 单文件上限（MB）：视频 2GB，走分片上传
+    IMAGE_MAX_MB: ${IMAGE_MAX_MB:-20}
+    AUDIO_MAX_MB: ${AUDIO_MAX_MB:-200}
+    VIDEO_MAX_MB: ${VIDEO_MAX_MB:-2048}
+    DOC_MAX_MB: ${DOC_MAX_MB:-50}
+  networks:
+    - shared
+
 services:
   card-server:
-    build: .
+    <<: *backend
     container_name: zhongju-card-server
-    restart: unless-stopped
-    environment:
-      # 桥接网络内直接按容器名访问公共 MySQL
-      DB_HOST: ${DB_HOST:-mysql-common}
-      DB_PORT: ${DB_PORT:-3306}
-      DB_USER: ${DB_USER}
-      DB_PASSWORD: ${DB_PASSWORD}
-      DB_NAME: ${DB_NAME:-zhongju_cards}
-      TOKEN_EXPIRE_HOURS: ${TOKEN_EXPIRE_HOURS:-12}
-      DAILY_LIMIT: ${DAILY_LIMIT:-5}
-      LOGIN_LIMIT: ${LOGIN_LIMIT:-10}
-      TRUST_PROXY: ${TRUST_PROXY:-false}
-      QUOTA_TIME_ZONE: ${QUOTA_TIME_ZONE:-Asia/Shanghai}
-      PORT: "8787"
-      # 与前端同域部署时无需 CORS；本地联调可设为前端地址
-      CORS_ORIGIN: ${CORS_ORIGIN:-*}
     ports:
       # 只绑定 127.0.0.1，由宿主机 Nginx 反代 /api，避免直接暴露公网
       - "127.0.0.1:8787:8787"
-    networks:
-      - shared
+  activity-worker:
+    <<: *backend
+    command: ["node", "src/worker.js"]
+    depends_on:
+      card-server:
+        condition: service_healthy
+    healthcheck:
+      disable: true
 
 networks:
   shared:

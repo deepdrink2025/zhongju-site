@@ -110,10 +110,17 @@ export async function destroySession(pool, token) {
   await pool.query('DELETE FROM contract_sessions WHERE token_hash = ?', [sha256(token)]);
 }
 
+// 标签导航只在已授权的文件读取路由使用此 host-only Cookie。
+export function mediaCookie(req,res,token) {
+  res.cookie('zj_media',token,{ httpOnly:true,sameSite:'strict',secure:req.secure || process.env.NODE_ENV==='production',path:'/api' });
+}
 export function tokenFromReq(req) {
   const header = req.headers['authorization'] || '';
   if (header.startsWith('Bearer ')) return header.slice(7).trim();
   if (req.query && req.query.token) return String(req.query.token);
+  if (req.method === 'GET' && /^\/api\/(?:activity\/(?:assets\/\d+\/(?:thumb|display|play|download)|artifacts\/\d+\/(?:docx|pdf|html)|activities\/\d+\/expenses\/files\/\d+\/(?:display|download))|cards\/[a-z0-9]+\/avatar)(?:\?|$)/.test(req.originalUrl)) {
+    return /(?:^|;\s*)zj_media=([a-f0-9]+)(?:;|$)/.exec(req.headers.cookie || '')?.[1] || null;
+  }
   return null;
 }
 
@@ -133,6 +140,7 @@ export function authRequired(pool) {
       if (row.status !== 'active') {
         return res.status(401).json({ error: '账号已停用' });
       }
+      if (req.headers.authorization && !req.headers.cookie?.includes('zj_media=' + token)) mediaCookie(req,res,token);
       req.user = {
         id: row.user_id,
         name: row.name,

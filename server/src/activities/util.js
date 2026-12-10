@@ -16,7 +16,7 @@ export const SIZE_LIMITS = {
   link: 0,
 };
 
-export const CHUNK_SIZE = 5 * 1024 * 1024;
+export const CHUNK_SIZE = 8 * 1024 * 1024;
 
 const MIME_KIND = [
   [/^image\//i, 'image'],

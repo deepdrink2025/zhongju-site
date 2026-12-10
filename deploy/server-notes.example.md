@@ -31,10 +31,9 @@ Nginx Proxy Manager → `zhongju-site-web:80` → `zhongju-card-api:8787` → My
 在 NPM 中将自己的域名转发到 `http://zhongju-site-web:80`。Advanced 配置为：
 
 ```
-client_max_body_size 64m;
+client_max_body_size 512k;
 proxy_read_timeout 600s;
 proxy_send_timeout 600s;
-proxy_request_buffering off;
 ```
 
 站内 Nginx 仍把名片和合同接口限制在 12MB。活动素材的模型、语音、磁盘和备份见 `docs/activity-deploy.md`。证书、强制 HTTPS 和续期在面板中管理。实际 Proxy Host ID 和管理面板地址仅填写到本地副本。

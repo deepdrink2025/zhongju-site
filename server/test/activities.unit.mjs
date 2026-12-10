@@ -1,8 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fsp from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import {
   detectKind,
   normalizeTags,
@@ -22,28 +19,20 @@ import {
 import { parseJson, normalizeSummary, fallbackSummary, buildMaterialContext, normalizeTimelineSummaries, normalizeTimelinePlan, asrFormFields, asrRequestMode, cleanAsrText, resolveModelAuth, aiConfig, aiCapabilities, chat } from '../src/activities/ai.js';
 import { applyTimelinePlan, applyTimelineSummaries, buildTimelinePageData, prependDayHighlights, renderArticleHtml, renderTimelineHtml, renderGovReportHtml, renderMediaSummaryHtml } from '../src/activities/render.js';
 import { sanitizeDesignCss } from '../src/activities/design.js';
-import { adoptSmallerFile } from '../src/activities/media.js';
+import { canPlayOriginal } from '../src/activities/ims.js';
+import { validParts } from '../src/uploads.js';
 import { artifactImageIds, offlineHtml } from '../src/activities/artifactImages.js';
 import { recoverStuckJobs } from '../src/activities/worker.js';
 import { activityEditable, assertActivityUser } from '../src/activities/access.js';
 
-test('压缩去重：只留下更小的那份主文件', async () => {
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'zj-compact-'));
-  await fsp.writeFile(path.join(dir, 'raw.bin'), Buffer.alloc(1000, 1));
-  await fsp.writeFile(path.join(dir, 'small.bin'), Buffer.alloc(200, 2));
-  const kept = await adoptSmallerFile(dir, 'raw.bin', 'small.bin', async () => { await fsp.access(path.join(dir, 'raw.bin')); });
-  assert.equal(kept.replaced, true);
-  assert.equal(kept.name, 'small.bin');
-  assert.equal(kept.size, 200);
-  await assert.rejects(fsp.stat(path.join(dir, 'raw.bin')));
-
-  await fsp.writeFile(path.join(dir, 'already.bin'), Buffer.alloc(100, 3));
-  await fsp.writeFile(path.join(dir, 'bigger.bin'), Buffer.alloc(500, 4));
-  const same = await adoptSmallerFile(dir, 'already.bin', 'bigger.bin', async () => {});
-  assert.equal(same.replaced, false);
-  assert.equal(same.name, 'already.bin');
-  await assert.rejects(fsp.stat(path.join(dir, 'bigger.bin')));
-  await fsp.rm(dir, { recursive: true, force: true });
+test('2 GiB 视频要求 256 个完整有序分片，最后一片可按原件大小缩短', () => {
+  const partSize = 8 * 1024 ** 2;
+  const parts = Array.from({ length: 256 }, (_, i) => ({ number: i + 1, size: partSize, etag: 'tag' }));
+  assert.equal(validParts(parts, 2 * 1024 ** 3), true);
+  assert.equal(validParts(parts.slice(1), 2 * 1024 ** 3), false);
+  parts[255].size = 3;
+  assert.equal(validParts(parts, partSize * 255 + 3), true);
+  assert.equal(validParts(parts, partSize * 255 + 1), false);
 });
 
 test('素材类型识别：MIME 优先，扩展名兜底', () => {
@@ -682,14 +671,12 @@ test('语音钥匙：转写地址不同时不借用文本钥匙', () => {
   assert.equal(same.base, 'https://open.bigmodel.cn/api/paas/v4');
 });
 
-test('数据库切换主文件失败时保留两份文件，允许重试', async (t) => {
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'zj-persist-'));
-  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
-  await fsp.writeFile(path.join(dir, 'original'), 'original');
-  await fsp.writeFile(path.join(dir, 'compact'), 'ok');
-  await assert.rejects(adoptSmallerFile(dir, 'original', 'compact', async () => { throw new Error('写入失败'); }), /写入失败/);
-  assert.equal(await fsp.readFile(path.join(dir, 'original'), 'utf8'), 'original');
-  assert.equal(await fsp.readFile(path.join(dir, 'compact'), 'utf8'), 'ok');
+test('可播放的 MP4 与 MP3 直接使用原件，其他编码交给 IMS', () => {
+  const info = {format:'mov,mp4', video:['h264'], audio:['aac'], pixFmt:'yuv420p', width:1280, height:720};
+  assert.ok(canPlayOriginal('file.mp4', info, 'video'));
+  assert.ok(canPlayOriginal('file.mp4', {...info, audio:[]}, 'video'));
+  assert.equal(canPlayOriginal('file.mp4', {...info, video:['hevc']}, 'video'), false);
+  assert.ok(canPlayOriginal('file.mp3', {format:'mp3', audio:['mp3'], video:[]}, 'audio'));
 });
 
 test('独立视觉端点只使用自己的凭证，详情仅公开能力', async (t) => {

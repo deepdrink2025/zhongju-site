@@ -206,7 +206,7 @@ test('logout revokes the stored session; disabled accounts cannot log in', async
   );
 });
 
-test('avatar validation rejects external/SVG/malformed/oversized images and normalizes a real PNG', async (t) => {
+test('avatar validation rejects external/SVG/malformed/oversized images and accepts avatars only through direct uploads', async (t) => {
   const f = await fixture(t);
   const token = await f.login();
   for (const avatar of [
@@ -227,13 +227,8 @@ test('avatar validation rejects external/SVG/malformed/oversized images and norm
     body: { ...CARD, avatar: 'data:image/png;base64,' + png.toString('base64') },
     token,
   });
-  assert.equal(valid.status, 200);
-  assert.match(valid.data.record.avatar, /^data:image\/jpeg;base64,/);
-  const meta = await sharp(
-    Buffer.from(valid.data.record.avatar.split(',')[1], 'base64')
-  ).metadata();
-  assert.equal(meta.width, 180);
-  assert.equal(meta.height, 180);
+  assert.equal(valid.status, 400);
+  assert.match(valid.data.error, /直传/);
 });
 
 test('admin search/pagination reaches old rows beyond 500, and invalid pagination returns 400', async (t) => {

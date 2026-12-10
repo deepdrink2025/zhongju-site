@@ -1,3 +1,5 @@
+import { withTransaction } from './activities/access.js';
+import { queueRemove } from './storage.js';
 import crypto from 'node:crypto';
 
 export function createRepository(pool) {
@@ -14,7 +16,7 @@ export function createRepository(pool) {
       );
       return Number(rows[0]?.used || 0);
     },
-    async createCard(record, { userId, day, limit, generateCode }) {
+    async createCard(record, { userId, day, limit, generateCode, resolveAvatar }) {
       const connection = await pool.getConnection();
       try {
         await connection.beginTransaction();
@@ -28,6 +30,7 @@ export function createRepository(pool) {
         );
         if (Number(usage[0].used) >= limit)
           throw Object.assign(new Error('今日生成次数已达上限'), { status: 429 });
+        if (resolveAvatar) record.avatar = await resolveAvatar(connection);
         let saved = false;
         for (let attempt = 0; attempt < 5; attempt++) {
           record.short_code = generateCode();
@@ -71,8 +74,14 @@ export function createRepository(pool) {
         connection.release();
       }
     },
-    async updateCard(code, data) {
-      await pool.query(
+    async updateCard(code, data, resolveAvatar, keepAvatar) {
+      return withTransaction(pool, async db => {
+        const [[before]] = await db.query('SELECT * FROM cards WHERE short_code=? FOR UPDATE',[code]);
+        if (!before) return null;
+        if (keepAvatar) data.avatar = before.avatar;
+        if (resolveAvatar) data.avatar = await resolveAvatar(db);
+        if (data.avatar !== before.avatar) await queueRemove(db,[before.avatar]);
+        await db.query(
         'UPDATE cards SET name = ?, title = ?, department = ?, phone = ?, wechat = ?, bio = ?, avatar = ?, updated_at = ? WHERE short_code = ?',
         [
           data.name,
@@ -86,7 +95,8 @@ export function createRepository(pool) {
           code,
         ]
       );
-      return getCard(code);
+        return { ...before, ...data, updated_at: Date.now() };
+      });
     },
     async setStatus(code, status) {
       const [result] = await pool.query(
@@ -96,8 +106,13 @@ export function createRepository(pool) {
       return result.affectedRows > 0;
     },
     async deleteCard(code) {
-      const [result] = await pool.query('DELETE FROM cards WHERE short_code = ?', [code]);
-      return result.affectedRows > 0;
+      return withTransaction(pool, async db => {
+        const [[row]] = await db.query('SELECT avatar FROM cards WHERE short_code=? FOR UPDATE',[code]);
+        if (!row) return false;
+        await db.query('DELETE FROM cards WHERE short_code = ?', [code]);
+        await queueRemove(db,[row.avatar]);
+        return true;
+      });
     },
     async setOwner(code, userId) {
       const [result] = await pool.query(

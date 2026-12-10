@@ -177,7 +177,7 @@ export async function describeImage(filePath, mime) {
 export async function transcribeFile(filePath, { language = 'zh' } = {}) {
   const cfg = aiConfig();
   if (!cfg.asr) return { skipped: true, reason: '未配置云端语音转写' };
-  const buf = await fsp.readFile(filePath);
+  const buf = Buffer.isBuffer(filePath) ? filePath : await fsp.readFile(filePath);
   const { mode, fields } = asrFormFields(cfg.asrModel, { format: cfg.asrFormat, language });
   const form = new FormData();
   form.append('file', new Blob([buf], { type: 'audio/mpeg' }), 'audio.mp3');

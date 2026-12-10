@@ -1,3 +1,4 @@
+import { directUpload } from '../admin/directUpload';
 import { CARD_API_BASE } from '../config';
 import { AUTH_EXPIRED_EVENT, getToken, setToken } from '../admin/api';
 import type { CardData } from './cardCodec';
@@ -90,6 +91,11 @@ async function request(
     const data = (await response
       .json()
       .catch(() => ({ error: '服务器响应格式不正确' }))) as ApiResult;
+    if (CARD_API_BASE) {
+      for (const card of data.record ? [data.record] : data.items || []) {
+        if (card.avatar?.startsWith('/api/cards/')) card.avatar = CARD_API_BASE + card.avatar;
+      }
+    }
     if (response.status === 401 && init.headers) expireAuth();
     return { response, data };
   } finally {
@@ -113,12 +119,25 @@ export function cardUrlOfCode(code: string): string {
   return `${window.location.origin}/card/${code}`;
 }
 
+async function cardBody(data:CardData,target:string) {
+  if (!data.avatar?.startsWith('data:')) {
+    const avatar = CARD_API_BASE && data.avatar?.startsWith(CARD_API_BASE + '/api/cards/')
+      ? data.avatar.slice(CARD_API_BASE.length)
+      : data.avatar;
+    return JSON.stringify({ ...data, avatar });
+  }
+  const blob = await (await fetch(data.avatar)).blob();
+  const file = new File([blob],'avatar.jpg',{type:blob.type});
+  const {avatarUpload} = await directUpload<{avatarUpload:string}>(file,{purpose:'avatar',target});
+  return JSON.stringify({...data,avatar:'',avatarUpload});
+}
+
 export async function createCardAsync(data: CardData): Promise<CreateOutcome> {
   try {
     const result = await request('/api/cards', {
       method: 'POST',
       headers: headers(),
-      body: JSON.stringify(data),
+      body: await cardBody(data,''),
     });
     if (!result.response.ok || !result.data.record)
       return { ok: false, error: result.data.error || '创建失败' };
@@ -133,7 +152,7 @@ export async function updateCardAsync(code: string, data: CardData): Promise<Cre
     const result = await request(`/api/cards/${encodeURIComponent(code)}`, {
       method: 'PUT',
       headers: headers(),
-      body: JSON.stringify(data),
+      body: await cardBody(data,code),
     });
     return result.response.ok && result.data.record
       ? { ok: true, record: result.data.record }

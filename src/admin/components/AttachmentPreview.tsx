@@ -19,11 +19,16 @@ export default function AttachmentPreview({ src, name, fallbackDownload }: Props
     let url: string | undefined;
     async function load() {
       const token = getToken();
-      const response = await fetch(src, {
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      let response = await fetch(src, {
+        headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'X-File-Location':'1' },
         signal: controller.signal,
       });
       if (!response.ok) throw new Error(`附件读取失败（${response.status}）`);
+      if (response.headers.get('content-type')?.includes('application/json')) {
+        const {url:signed} = await response.json();
+        response = await fetch(signed, {credentials:'omit',referrerPolicy:'no-referrer',signal:controller.signal});
+        if (!response.ok) throw new Error('附件读取失败，请重新打开');
+      }
       const blob = await response.blob();
       if (controller.signal.aborted) return;
       url = URL.createObjectURL(blob);

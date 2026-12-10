@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import Modal from '../components/Modal';
-import { activityApi, activityDownloadUrl, activityInlineUrl, activityMediaUrl } from '../api';
+import { getToken, activityApi, activityDownloadUrl, activityInlineUrl, activityMediaUrl } from '../api';
 import { ASSET_STATUS_LABELS, KIND_LABELS, fmtDuration, fmtSize, fmtTs } from '../activityTypes';
 import type { Asset } from '../activityTypes';
 
@@ -16,6 +16,71 @@ export default function AssetPreviewModal({ asset, onClose }: { asset: Asset; on
   const [transcript, setTranscript] = useState<Transcript | null>(null);
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
 
+  const [playbackError, setPlaybackError] = useState('');
+  useEffect(() => {
+    const player = mediaRef.current;
+    if (!player || (asset.kind !== 'video' && asset.kind !== 'audio')) return;
+    const endpoint = asset.kind === 'video' ? activityMediaUrl(asset.id, 'play') : activityInlineUrl(asset.id);
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let retried = false;
+    let loading = false;
+    async function renew() {
+      if (!player || loading || controller.signal.aborted) return;
+      loading = true;
+      const position = player.currentTime;
+      const playing = !player.paused;
+      try {
+        const response = await fetch(endpoint, {
+          headers: { Authorization: 'Bearer ' + (getToken() || ''), 'X-Media-Location': '1' },
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || '播放地址已失效');
+        const { url, expiresAt } = await response.json();
+        if (controller.signal.aborted) return;
+        if (position || playing)
+          player.addEventListener(
+            'loadedmetadata',
+            () => {
+              player.currentTime = position;
+              if (playing) void player.play().catch(() => {});
+            },
+            { once: true, signal: controller.signal }
+          );
+        player.src = url;
+        setPlaybackError('');
+        if (expiresAt) {
+          clearTimeout(timer);
+          timer = setTimeout(
+            () => {
+              retried = false;
+              void renew();
+            },
+            Math.max(1000, expiresAt - Date.now() - 60000)
+          );
+        }
+      } catch (e) {
+        if (!controller.signal.aborted) setPlaybackError((e as Error).message);
+      } finally {
+        loading = false;
+      }
+    }
+    function retry() {
+      if (retried) {
+        setPlaybackError('播放失败，可下载原件');
+        return;
+      }
+      retried = true;
+      void renew();
+    }
+    player.addEventListener('error', retry);
+    void renew();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      player.removeEventListener('error', retry);
+    };
+  }, [asset.id, asset.kind, asset.has_playback]);
   useEffect(() => {
     if (asset.kind !== 'audio' && asset.kind !== 'video') {
       setTranscript(null);
@@ -40,14 +105,14 @@ export default function AssetPreviewModal({ asset, onClose }: { asset: Asset; on
           <video
             ref={mediaRef as React.RefObject<HTMLVideoElement>}
             controls
-            src={activityMediaUrl(asset.id, 'play')}
             className="max-h-[55vh] w-full rounded-lg bg-black"
           />
         )}
         {asset.kind === 'audio' && (
-          <audio ref={mediaRef as React.RefObject<HTMLAudioElement>} controls src={activityInlineUrl(asset.id)} className="w-full" />
+          <audio ref={mediaRef as React.RefObject<HTMLAudioElement>} controls className="w-full" />
         )}
-        {asset.kind === 'doc' && (
+        {playbackError && <p role="status">{playbackError}</p>}
+        {['doc','video','audio'].includes(asset.kind) && (
           <a className="btn-plain" href={activityDownloadUrl(asset.id)}>
             下载 / 打开文件（{fmtSize(asset.size)}）
           </a>

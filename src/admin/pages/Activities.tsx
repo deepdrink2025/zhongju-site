@@ -336,9 +336,9 @@ export default function ActivitiesPage() {
           。配置服务器 `.env` 中的 `AI_API_KEY` / `ASR_PROVIDER` 后自动生效。
         </div>
       )}
-      {cfg && !cfg.ffmpeg && (
+      {cfg && !cfg.media_processing && (
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-          服务器未安装 ffmpeg，音视频无法转码与转写。请重新构建后端镜像（Dockerfile 已加入 ffmpeg）。
+          请在服务端配置 OSS 和阿里云 IMS 音视频模板，以启用媒体处理。
         </div>
       )}
       {error && <div className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-600">{error}</div>}

@@ -7,6 +7,7 @@
  * - cards.owner_user_id 指向 users.id
  * - 配额按 user_id 统计；旧 card_sessions 表废弃
  */
+import { ensureUploadSchema } from './uploads.js';
 import mysql from 'mysql2/promise';
 import { ensureContractSchema } from './contracts/schema.js';
 import { ensureActivitySchema } from './activities/schema.js';
@@ -66,6 +67,7 @@ export async function ensureSchema() {
 
   // 活动管理表（依赖 users，故放在合同建表之后）
   await ensureActivitySchema(pool);
+  await ensureUploadSchema(pool);
 
   // 存量库补列：cards.owner_user_id
   if (!(await columnExists('cards', 'owner_user_id'))) {

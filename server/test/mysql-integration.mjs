@@ -1,3 +1,4 @@
+import { cloudFixture } from './cloud-fixture.mjs';
 import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
 import { pool, ensureSchema, migrateCardOwnership } from '../src/db.js';
@@ -11,6 +12,7 @@ if (
   throw new Error(
     'Integration tests require an explicitly enabled, isolated zhongju_test_<random> database'
   );
+const cloud = await cloudFixture();
 let server;
 try {
   // 1. 模拟升级前的旧表（无 owner_user_id、无 users 表）
@@ -237,6 +239,7 @@ try {
     'PASS real MySQL: contract owner migration and display in list, detail and export, account migration, card quota, reassignment, search and pagination'
   );
 } finally {
+  await cloud.close();
   if (server) await new Promise((resolve) => server.close(resolve));
   await pool.end();
 }

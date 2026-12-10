@@ -1,3 +1,4 @@
+import { sendObject, sendWorkbook } from '../storage.js';
 /**
  * 活动报名 API
  *
@@ -463,8 +464,7 @@ export function createSignupRouter(pool, opts = {}) {
       const fname = encodeURIComponent(`${req.activity.title}_报名名单_${new Date().toISOString().slice(0, 10)}.xlsx`);
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
       res.setHeader('Content-Disposition', `attachment; filename="signup-entries.xlsx"; filename*=UTF-8''${fname}`);
-      await wb.xlsx.write(res);
-      res.end();
+      await sendWorkbook(res, wb, decodeURIComponent(fname));
       if (reveal) {
         await addLog(req.activity.id, req.user.id, 'entry_export_full', { count: rows.length });
       }
@@ -541,8 +541,7 @@ export function createSignupRouter(pool, opts = {}) {
       const fname = encodeURIComponent(`${req.activity.title}_报名表_空白.xlsx`);
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
       res.setHeader('Content-Disposition', `attachment; filename="signup-blank.xlsx"; filename*=UTF-8''${fname}`);
-      await wb.xlsx.write(res);
-      res.end();
+      await sendWorkbook(res, wb, decodeURIComponent(fname));
     } catch (e) {
       next(e);
     }
@@ -628,6 +627,7 @@ export function createSignupRouter(pool, opts = {}) {
       const dir = assetDir(FILES_DIR, asset.activity_id);
       const image = await imageVariant(dir, asset, 'display');
       if (!image) throw err(404, '没有可展示的封面');
+      if (image.key) return await sendObject(res, image.key, image.mime, 'cover.jpg', 'inline', 600);
       res.set('Content-Type', image.mime);
       res.set('X-Content-Type-Options', 'nosniff');
       res.set('Cache-Control', 'no-store');
@@ -801,7 +801,7 @@ export function createSignupRouter(pool, opts = {}) {
   // ---------- 路由级错误兜底 ----------
   router.use((e, _req, res, _next) => {
     const status = Number.isInteger(e?.status) ? e.status : 500;
-    if (status >= 500) console.error('[signup-api]', e);
+    if (status >= 500) console.error('[signup-api]', e.code || e.name);
     if (e?.code === 'ER_DUP_ENTRY') return res.status(400).json({ error: '该手机号已报名' });
     res.status(status).json({ error: status >= 500 ? '服务器内部错误' : e.message });
   });

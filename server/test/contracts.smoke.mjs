@@ -1,3 +1,4 @@
+import { uploadSpec } from '../src/uploads.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
@@ -175,25 +176,11 @@ test('合同接口返回附件大小上限，恰好达到上限可上传', async
     assert.equal(response.status, 200);
     assert.equal((await response.json()).max_file_size, MAX_FILE_SIZE);
   }
-  const filename = '签署附件.pdf';
-  const pdf = Buffer.alloc(MAX_FILE_SIZE + 1, 0x20);
-  pdf.write('%PDF-1.4\n');
-
-  async function upload(bytes) {
-    const body = new FormData();
-    body.append('file', new Blob([pdf.subarray(0, bytes)], { type: 'application/pdf' }), filename);
-    return fetch(filesUrl, { method: 'POST', headers, body });
-  }
-
-  const atLimit = await upload(MAX_FILE_SIZE);
-  assert.equal(atLimit.status, 200);
-  assert.deepEqual((await atLimit.json()).file, { id: 1, original_name: filename, size: MAX_FILE_SIZE });
-  const overLimit = await upload(MAX_FILE_SIZE + 1);
-  assert.equal(overLimit.status, 400);
-  const rejection = await overLimit.json();
-  assert.equal(rejection.max_file_size, MAX_FILE_SIZE);
-  assert.match(rejection.error, /超过单文件上限/);
-  const storedFiles = await readdir(filesDir);
-  assert.equal(storedFiles.length, 1);
-  assert.equal((await stat(join(filesDir, storedFiles[0]))).size, MAX_FILE_SIZE);
+  const spec = {purpose:'contract',target:1,name:'签署附件.pdf',mime:'application/pdf',size:MAX_FILE_SIZE};
+  assert.equal(uploadSpec(spec).size, MAX_FILE_SIZE);
+  assert.throws(() => uploadSpec({...spec,size:MAX_FILE_SIZE+1}), {status:413});
+  const body = new FormData();
+  body.append('file',new Blob(['abc']),'contract.pdf');
+  assert.equal((await fetch(filesUrl,{method:'POST',headers,body})).status,404);
+  assert.deepEqual(await readdir(filesDir),[]);
 });

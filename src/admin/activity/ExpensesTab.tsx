@@ -657,7 +657,7 @@ export default function ExpensesTab({ data, reload, canEdit }: Props) {
           <AttachmentPreview
             key={preview.f.id}
             name={preview.f.original_name}
-            src={activityExpenseFileUrl(activity.id, preview.f.id, 'display', false)}
+            src={activityExpenseFileUrl(activity.id, preview.f.id, 'display')}
             fallbackDownload={<a className="btn-plain" href={activityExpenseFileUrl(activity.id, preview.f.id, 'download')} download>下载原件</a>}
           />
           <p className="mt-2 text-xs text-slate-400">{preview.f.original_name} · {fmtSize(preview.f.size)}</p>

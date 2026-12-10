@@ -12,11 +12,13 @@
     "test:mysql": "node test/mysql-integration.mjs && RUN_ACTIVITY_INTEGRATION=1 RUN_SIGNUP_INTEGRATION=1 node --test --test-concurrency=1 test/activities.integration.mjs test/signup.integration.mjs"
   },
   "dependencies": {
+    "@alicloud/credentials": "^2.4.7",
+    "@alicloud/pop-core": "^1.8.0",
+    "ali-oss": "^6.23.0",
     "docx": "^9.16.0",
     "exceljs": "^4.4.0",
     "express": "^4.21.2",
     "mammoth": "^1.13.0",
-    "multer": "^1.4.5-lts.1",
     "mysql2": "^3.11.5",
     "pdfkit": "^0.21.0",
     "sharp": "^0.35.5",
@@ -24,9 +26,5 @@
   },
   "engines": {
     "node": ">=22.12.0"
-  },
-  "devDependencies": {
-    "ffmpeg-static": "^5.3.0",
-    "ffprobe-static": "^3.1.0"
   }
 }

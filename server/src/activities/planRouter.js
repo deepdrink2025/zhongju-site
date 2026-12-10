@@ -1,3 +1,4 @@
+import { sendExport } from '../storage.js';
 /**
  * 活动策划 API（M1.6）
  *
@@ -490,7 +491,7 @@ export function createPlanRouter(pool, opts = {}) {
       await addLog(req.activity.id, req.user.id, 'plan_export', { version: plan.version });
       res.setHeader('Content-Type', 'application/msword; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="plan.doc"; filename*=UTF-8''${encodeURIComponent(name)}`);
-      res.send(html);
+      await sendExport(res, Buffer.from(html), 'application/msword', name);
     } catch (e) {
       next(e);
     }

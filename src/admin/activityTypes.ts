@@ -281,7 +281,7 @@ export interface PlanBundle {
 
 export interface ModuleConfig {
   ai: AiConfig;
-  ffmpeg: boolean;
+  media_processing: boolean;
   limits: Record<string, number>;
   chunk_size: number;
 }

@@ -1,3 +1,4 @@
+import { directUpload } from './directUpload';
 /** 统一后台 API 客户端（名片 + 合同共用一个 token） */
 const API_BASE = '/api';
 const CONTRACT_BASE = '/api/contract';
@@ -100,13 +101,9 @@ export async function downloadActivityFile(path: string, fallbackName: string) {
   URL.revokeObjectURL(url);
 }
 
-/**
- * 素材媒体地址：<img>/<video> 无法带 Authorization 头，
- * 因此沿用后端支持的 ?token= 方式（与下载接口一致）。
- */
+/** 媒体标签访问已鉴权的业务地址，浏览器随后直连 OSS。 */
 export function activityMediaUrl(assetId: number, variant: 'thumb' | 'display' | 'play' = 'thumb') {
-  const token = getToken() || '';
-  return `${ACTIVITY_BASE}/assets/${assetId}/${variant}?token=${encodeURIComponent(token)}`;
+  return `${ACTIVITY_BASE}/assets/${assetId}/${variant}`;
 }
 
 /** 生成物公开分享链接：免登录访问，发布后有效、下架即失效 */
@@ -114,118 +111,36 @@ export function artifactPublicUrl(publicToken: string) {
   return `${window.location.origin}${ACTIVITY_BASE}/pub/a/${publicToken}`;
 }
 
-/** gov_report 下载地址：下载端点接受 ?token= 鉴权，浏览器直开即可下载 */
+/** 浏览器通过受限的文件读取 Cookie 发起下载。 */
 export function artifactDocxUrl(artifactId: number) {
-  const token = getToken() || '';
-  return `${ACTIVITY_BASE}/artifacts/${artifactId}/docx?token=${encodeURIComponent(token)}`;
+  return `${ACTIVITY_BASE}/artifacts/${artifactId}/docx`;
 }
 
 export function artifactPdfUrl(artifactId: number) {
-  const token = getToken() || '';
-  return `${ACTIVITY_BASE}/artifacts/${artifactId}/pdf?token=${encodeURIComponent(token)}`;
+  return `${ACTIVITY_BASE}/artifacts/${artifactId}/pdf`;
 }
 
 export function activityDownloadUrl(assetId: number) {
-  const token = getToken() || '';
-  return `${ACTIVITY_BASE}/assets/${assetId}/download?token=${encodeURIComponent(token)}`;
+  return `${ACTIVITY_BASE}/assets/${assetId}/download`;
 }
 
 /** 浏览器内直接播放/预览（inline）——音频用这个，避免被迫下载 */
 export function activityInlineUrl(assetId: number) {
-  const token = getToken() || '';
-  return `${ACTIVITY_BASE}/assets/${assetId}/download?inline=1&token=${encodeURIComponent(token)}`;
+  return `${ACTIVITY_BASE}/assets/${assetId}/download?inline=1`;
 }
 
-/** 标签直接访问需要查询参数鉴权，fetch 预览使用 Authorization。 */
-export function activityExpenseFileUrl(activityId: number, fileId: number, disp: 'display' | 'download' = 'display', withToken = true) {
+/** 同一个业务地址支持媒体标签和带授权的预览请求。 */
+export function activityExpenseFileUrl(activityId: number, fileId: number, disp: 'display' | 'download' = 'display') {
   const path = `${ACTIVITY_BASE}/activities/${activityId}/expenses/files/${fileId}/${disp}`;
-  return withToken ? `${path}?token=${encodeURIComponent(getToken() || '')}` : path;
+  return path;
 }
 
-/** 上传花销凭证：单文件直传（凭证都是图片/PDF，不走分片） */
-export async function uploadExpenseFile(activityId: number, expenseId: number, file: File) {
-  const fd = new FormData();
-  fd.append('file', file);
-  const res = await fetch(`${ACTIVITY_BASE}/activities/${activityId}/expenses/${expenseId}/files`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${getToken() || ''}` },
-    body: fd,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((data as { error?: string }).error || `上传失败（${res.status}）`);
-  return data;
+export function uploadExpenseFile(activity: number,target: number,file: File) {
+  return directUpload(file,{purpose:'expense',activity,target});
 }
 
-/** 大文件分片上传：<= 5MB 直传，其余分片 + 断点续传（按 文件名|大小|修改时间 识别同一份文件） */
-export async function uploadActivityFile(
-  activityId: number,
-  file: File,
-  opts: { dayId?: number | null; note?: string; onProgress?: (ratio: number) => void } = {}
-): Promise<{ asset: { id: number; kind: string; original_name: string } }> {
-  const token = getToken();
-  const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-  const dayId = opts.dayId ?? null;
-
-  if (file.size <= 5 * 1024 * 1024) {
-    const form = new FormData();
-    form.append('file', file);
-    if (dayId) form.append('day_id', String(dayId));
-    if (opts.note) form.append('note', opts.note);
-    const res = await fetch(`${ACTIVITY_BASE}/activities/${activityId}/assets`, { method: 'POST', headers, body: form });
-    const data = await res.json().catch(() => ({}));
-    if (res.status === 401) {
-      notifyExpired();
-      throw new ApiError(401, '登录已过期，请重新登录');
-    }
-    if (!res.ok) throw new ApiError(res.status, (data as { error?: string }).error || '上传失败');
-    opts.onProgress?.(1);
-    return data as { asset: { id: number; kind: string; original_name: string } };
-  }
-
-  const fingerprint = `${file.name}|${file.size}|${file.lastModified}`.slice(0, 160);
-  const init = await activityApi<{ upload_id: string; chunk_size: number; total_chunks: number; received: number[] }>(
-    '/uploads/init',
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        activity_id: activityId,
-        filename: file.name,
-        size: file.size,
-        mime: file.type || '',
-        fingerprint,
-      }),
-    }
-  );
-
-  const done = new Set(init.received || []);
-  for (let i = 0; i < init.total_chunks; i++) {
-    if (done.has(i)) {
-      opts.onProgress?.(Math.min(0.98, (i + 1) / init.total_chunks));
-      continue;
-    }
-    const chunk = file.slice(i * init.chunk_size, (i + 1) * init.chunk_size);
-    const res = await fetch(`${ACTIVITY_BASE}/uploads/${init.upload_id}/chunk/${i}`, {
-      method: 'PUT',
-      headers: { ...headers, 'Content-Type': 'application/octet-stream' },
-      body: chunk,
-    });
-    if (res.status === 401) {
-      notifyExpired();
-      throw new ApiError(401, '登录已过期，请重新登录');
-    }
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      throw new ApiError(res.status, (data as { error?: string }).error || `第 ${i + 1} 片上传失败`);
-    }
-    opts.onProgress?.(Math.min(0.98, (i + 1) / init.total_chunks));
-  }
-
-  const result = await activityApi<{ asset: { id: number; kind: string; original_name: string } }>(
-    `/uploads/${init.upload_id}/complete`,
-    { method: 'POST', body: JSON.stringify({ day_id: dayId, note: opts.note || '' }) }
-  );
-  opts.onProgress?.(1);
-  return result;
+export function uploadActivityFile(target: number,file: File,opts: {dayId?:number|null;note?:string;onProgress?:(ratio:number)=>void} = {}) {
+  return directUpload<{asset:{id:number;kind:string;original_name:string}}>(file,{purpose:'asset',target,day:opts.dayId,note:opts.note},opts.onProgress);
 }
 
 export async function downloadFile(fileId: number, name: string) {

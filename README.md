@@ -30,7 +30,7 @@ npm run dev
 node server/test/dev-server.mjs 8787     # 测试账号见输出
 ```
 
-活动里的转码、转写和生成不在 API 进程里跑。连上真实 MySQL 时再开一个终端：
+文件上传、预览下载和媒体处理的云端配置见 [OSS 与 IMS 部署说明](docs/activity-deploy.md#配置文件存储和媒体处理)。连上真实 MySQL 时再开一个终端：
 
 ```bash
 npm --prefix server run worker
@@ -198,7 +198,7 @@ cd zhongju-site/deploy
 2. 没有 `.env` 就从 `.env.example` 复制；`DB_PASSWORD`、`INIT_ADMIN_PASSWORD` 里"请改成…"的占位符**自动换成随机强密码**
 3. 校验公共 bridge 网络是否存在（不存在则创建）、`mysql-common` 是否在该网络中
 4. 读到 `MYSQL_ROOT_PASSWORD` 就自动在 `mysql-common` 里建库、建用户、授权（幂等，可重复执行），成功后清空该字段
-5. 构建镜像并初始化合同附件卷权限，再启动 `web`（Nginx + 静态站）、`api`（名片、合同、活动接口）和 `activity-worker`（转码与 AI 队列）
+5. 构建镜像并只读挂载旧附件卷，再启动 `web`（Nginx + 静态站）、`api`（名片、合同、活动接口）和 `activity-worker`（转码与 AI 队列）
 6. 轮询 `/api/health` 等 API 起来，失败则返回非零状态并提示查看日志
 7. 幂等创建首个主管理员（已存在则跳过），并把存量无归属名片迁到该账号
 8. 打印访问地址与后台入口，不输出密码
@@ -246,7 +246,7 @@ cd zhongju-site/deploy
 
 - 将你的站点域名（如 `example.com` 和 `www.example.com`）解析到目标服务器的公网地址
 - 在 NPM 中将这些域名配置到同一条 Proxy Host：Scheme 为 `http`，Forward Hostname 为 `zhongju-site-web`，Forward Port 为 `80`
-- Advanced 配置为 `client_max_body_size 64m;`，并加上 `proxy_read_timeout 600s;`、`proxy_send_timeout 600s;`、`proxy_request_buffering off;`。名片和合同附件仍由站内 Nginx 限制在 12MB；活动素材分片需要外层放宽。活动模块的模型、语音、磁盘和备份见 [docs/activity-deploy.md](docs/activity-deploy.md)。
+- 文件由浏览器直传 OSS，业务 API 的请求体上限为 512 KiB。按需为活动导出设置 600 秒的代理读超时。活动模块的模型、语音、磁盘和备份见 [docs/activity-deploy.md](docs/activity-deploy.md)。
 - 证书、HTTPS 跳转和续期由用户在 NPM 面板中管理
 
 ### 部署验证
@@ -307,7 +307,7 @@ python3 verify-deployment.py --base-url https://example.com
 
 - **角色**：见「四、角色与权限」；业务负责人由合同模块单独维护，不作为登录账号
 - **数据表**：`users`、`contract_sessions`、`contract_customers`、`contracts`、`contract_files`、`contract_logs`、`contract_login_logs`（服务端启动时自动建表）
-- **附件**：Docker volume `contract-files`（api 容器 `/data/files`），单文件 ≤10MB，仅 PDF/JPG/PNG
+- **附件**：私有 OSS（短效签名读取），单文件 ≤10 MiB，仅 PDF/JPG/PNG
 - **功能**：合同台账（搜索/类型/状态/负责人筛选、导出 Excel）、统计看板（在履行/本月新签/30天内到期/已到期 + 三大类分类）、附件在线预览（PDF/图片）与下载、回收站（删除合同仅管理员可见、可恢复）、操作日志、登录日志与账号锁定
 
 **首次初始化**：部署脚本已自动创建主管理员（`INIT_ADMIN_*`）。之后用该账号登录 `网址/admin`，在「用户管理」里分配合同管理员和活动管理员权限。
@@ -318,4 +318,4 @@ python3 verify-deployment.py --base-url https://example.com
 
 统一后台方案见 [`docs/unified-admin-plan.md`](docs/unified-admin-plan.md)，历史修复与数据迁移记录见 [`docs/security-fixes.md`](docs/security-fixes.md)。开发环境需 Node.js 22.13+；Docker 使用 Node.js 24。运行 `npm ci`、`npm --prefix server ci` 后执行 `npm test` 与 `npm run build`。
 
-运行完整 MySQL 集成测试需要 ffmpeg、ffprobe 和一个空的 MySQL 测试库。设置 `DB_HOST`、`DB_PORT`、`DB_USER`、`DB_PASSWORD` 和 `DB_NAME`（格式为 `zhongju_test_` 加至少八位十六进制字符），然后执行 `RUN_MYSQL_INTEGRATION=1 npm --prefix server run test:mysql`。测试依次验证历史数据迁移、名片、合同、活动和报名。
+运行完整 MySQL 集成测试使用本地模拟 OSS/IMS 和一个空的 MySQL 测试库。设置 `DB_HOST`、`DB_PORT`、`DB_USER`、`DB_PASSWORD` 和 `DB_NAME`（格式为 `zhongju_test_` 加至少八位十六进制字符），然后执行 `RUN_MYSQL_INTEGRATION=1 npm --prefix server run test:mysql`。测试依次验证历史数据迁移、名片、合同、活动和报名。

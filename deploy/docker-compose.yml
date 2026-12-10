@@ -1,5 +1,27 @@
 name: zhongju-site
 
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "5m"
+    max-file: "2"
+
+x-cloud: &cloud
+  OSS_REGION: ${OSS_REGION:-}
+  OSS_BUCKET: ${OSS_BUCKET:-}
+  OSS_PUBLIC_ORIGIN: ${OSS_PUBLIC_ORIGIN:-}
+  OSS_ENDPOINT: ${OSS_ENDPOINT:-}
+  ALIBABA_CLOUD_ACCESS_KEY_ID: ${ALIBABA_CLOUD_ACCESS_KEY_ID:-}
+  ALIBABA_CLOUD_ACCESS_KEY_SECRET: ${ALIBABA_CLOUD_ACCESS_KEY_SECRET:-}
+  ALIBABA_CLOUD_SECURITY_TOKEN: ${ALIBABA_CLOUD_SECURITY_TOKEN:-}
+  ALIBABA_CLOUD_ECS_METADATA: ${ALIBABA_CLOUD_ECS_METADATA:-}
+  IMS_VIDEO_TEMPLATE: ${IMS_VIDEO_TEMPLATE:-}
+  IMS_AUDIO_TEMPLATE: ${IMS_AUDIO_TEMPLATE:-}
+  IMS_SNAPSHOT_TEMPLATE: ${IMS_SNAPSHOT_TEMPLATE:-}
+  IMS_MAX_CONCURRENT: ${IMS_MAX_CONCURRENT:-2}
+  IMS_DAILY_MINUTES: ${IMS_DAILY_MINUTES:-300}
+  UPLOAD_DAILY_GIB: ${UPLOAD_DAILY_GIB:-8}
+
 services:
   # 后端名片 API（Node.js + MySQL）
   api:
@@ -8,7 +30,12 @@ services:
       context: ../server
     container_name: zhongju-card-api
     restart: unless-stopped
+    logging: *logging
+    read_only: true
+    tmpfs:
+      - /tmp:size=134217728,mode=1777
     environment:
+      <<: *cloud
       DB_HOST: ${DB_HOST:-mysql-common}
       DB_PORT: ${DB_PORT:-3306}
       DB_USER: ${DB_USER}
@@ -44,8 +71,8 @@ services:
       VIDEO_MAX_MB: ${VIDEO_MAX_MB:-2048}
       DOC_MAX_MB: ${DOC_MAX_MB:-50}
     volumes:
-      # 合同附件 + 活动素材（原片、转码版、缩略图）存储卷
-      - contract-files:/data/files
+      # 迁移窗口仅读取旧附件，完成核对后可移除此挂载。
+      - contract-files:/data/files:ro
     networks:
       - internal
       - shared
@@ -57,7 +84,7 @@ services:
       retries: 3
       start_period: 20s
 
-  # 活动转码 / 转写 / 生成。与 API 共用镜像和素材卷，不监听端口。
+  # 活动转码 / 转写 / 生成。与 API 共用镜像和只读迁移卷，不监听端口。
   activity-worker:
     image: zhongju-card-api
     command: ["node", "src/worker.js"]
@@ -65,10 +92,15 @@ services:
       disable: true
     container_name: zhongju-activity-worker
     restart: unless-stopped
+    logging: *logging
     depends_on:
       api:
         condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=134217728,mode=1777
     environment:
+      <<: *cloud
       DB_HOST: ${DB_HOST:-mysql-common}
       DB_PORT: ${DB_PORT:-3306}
       DB_USER: ${DB_USER}
@@ -96,7 +128,7 @@ services:
       DOC_MAX_MB: ${DOC_MAX_MB:-50}
       ACTIVITY_WORKER_INTERVAL_MS: ${ACTIVITY_WORKER_INTERVAL_MS:-3000}
     volumes:
-      - contract-files:/data/files
+      - contract-files:/data/files:ro
     networks:
       - internal
       - shared
@@ -111,6 +143,7 @@ services:
         VITE_CARD_API_BASE: ""
     container_name: zhongju-site-web
     restart: unless-stopped
+    logging: *logging
     depends_on:
       api:
         condition: service_healthy

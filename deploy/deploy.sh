@@ -191,8 +191,6 @@ SQL
   local compose=("${DC[@]}" --env-file "$ENV_FILE" -f "$COMPOSE_FILE" -f "$COMPOSE_OVERRIDE")
   info "构建镜像（首次构建约 1-3 分钟）"
   "${compose[@]}" build
-  info "初始化合同附件卷权限"
-  "${compose[@]}" run --rm --no-deps -T --user 0:0 --entrypoint chown api node:node /data/files
   "${compose[@]}" up -d
   ok "容器已启动"
 

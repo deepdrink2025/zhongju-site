@@ -5,10 +5,7 @@ WORKDIR /app
 
 # 先装依赖（利用分层缓存）
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
-
-# ffmpeg：活动转码、抽音轨、抽帧。
-RUN apk add --no-cache ffmpeg
+RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 
 COPY fonts ./fonts
 COPY src ./src
@@ -18,8 +15,6 @@ COPY sql ./sql
 ENV NODE_ENV=production \
     PORT=8787
 
-# 让新建的附件卷继承 API 运行用户的目录所有权。
-RUN mkdir -p /data/files && chown node:node /data/files
 USER node
 EXPOSE 8787
 

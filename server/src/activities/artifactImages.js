@@ -1,3 +1,4 @@
+import { oss } from '../storage.js';
 import fs from 'node:fs';
 import { safeJson } from './util.js';
 
@@ -29,7 +30,8 @@ export async function* offlineHtml(art, locate) {
     const image = allowed.has(id) ? await locate(id, match[2]) : null;
     if (image) {
       yield `data:${image.mime};base64,`;
-      yield* fs.createReadStream(image.file, { encoding: 'base64' });
+      const stream = image.key ? (await (await oss()).getStream(image.key)).stream : fs.createReadStream(image.file);
+      yield* stream.setEncoding('base64');
     } else {
       yield 'data:,';
     }

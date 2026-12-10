@@ -1,3 +1,4 @@
+import { configured, cloudKey, queueRemove, sendObject, sendExport, readUrl } from '../storage.js';
 /**
  * 活动管理 API（/api/activity）
  *
@@ -8,34 +9,21 @@
 import express from 'express';
 import fs from 'node:fs';
 import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { artifactImageIds, imageUrlPattern, offlineHtml } from './artifactImages.js';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import multer from 'multer';
 import * as a from '../auth.js';
 import * as u from './util.js';
 import { activityEditable, assertActivityUser, createAccess, withTransaction } from './access.js';
 import { hasRole } from '../contracts/util.js';
 import { aiCapabilities, aiConfig } from './ai.js';
 import { assetDir } from './worker.js';
-import { adoptSmallerFile, containerMime, hasFfmpeg, imageVariant, isPdf, makeImageDerivatives, probe, rasterMime } from './media.js';
+import { localMediaMime, imageVariant, isPdf, rasterMime } from './media.js';
 import { renderGovDocxBuffer, govDocxFilename } from './govDocx.js';
 import { renderGovPdfBuffer } from './pdf.js';
 
-/** 下载响应头：attachment + RFC 5987 中文文件名（fallback 用 ASCII 名） */
-function sendDownload(res, buf, contentType, filename) {
-  const fallback = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_') || 'report';
-  res.set('Content-Type', contentType);
-  res.set(
-    'Content-Disposition',
-    `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`
-  );
-  res.set('Content-Length', String(buf.length));
-  res.send(buf);
-}
-
+const safeExpenseMime = m => /^(application\/pdf|image\/(jpeg|png|webp|gif|heif|heic))$/.test(m);
 const err = (status, message) => Object.assign(new Error(message), { status });
 const str = (v) => (v == null ? '' : String(v).trim());
 const int = (v) => {
@@ -145,17 +133,8 @@ async function enqueue(pool, kind, { activityId, assetId = null, payload = null 
   ]);
 }
 
-async function fileSha256(filePath) {
-  return new Promise((resolve, reject) => {
-    const hash = crypto.createHash('sha256');
-    const stream = fs.createReadStream(filePath);
-    stream.on('data', (d) => hash.update(d));
-    stream.on('error', reject);
-    stream.on('end', () => resolve(hash.digest('hex')));
-  });
-}
-
 function serveFile(req, res, filePath, mime, filename, disposition = 'attachment') {
+  if (req.get('X-Media-Location') === '1') return res.json({url:req.originalUrl});
   if (!fs.existsSync(filePath)) return res.status(404).json({ error: '文件已丢失' });
   const stat = fs.statSync(filePath);
   const encoded = encodeURIComponent(filename || path.basename(filePath));
@@ -185,16 +164,6 @@ function serveFile(req, res, filePath, mime, filename, disposition = 'attachment
 export function createActivityRouter(pool, opts = {}) {
   const router = express.Router();
   const FILES_DIR = opts.filesDir || process.env.FILES_DIR || '/data/files';
-  const TMP_DIR = path.join(FILES_DIR, 'activities', '_tmp');
-  const CHUNK_SIZE = u.CHUNK_SIZE;
-  const MAX_BYTES = u.SIZE_LIMITS.video;
-
-  try {
-    fs.mkdirSync(TMP_DIR, { recursive: true });
-  } catch {
-    // 无权限环境（单测）跳过
-  }
-
   router.use((_req, res, next) => {
     res.set('X-Robots-Tag', 'noindex');
     next();
@@ -202,14 +171,6 @@ export function createActivityRouter(pool, opts = {}) {
 
   const auth = a.authRequired(pool);
   const access = createAccess(pool);
-
-  const upload = multer({
-    storage: multer.diskStorage({
-      destination: (_req, _file, cb) => cb(null, TMP_DIR),
-      filename: (_req, _file, cb) => cb(null, `${Date.now()}-${u.randomId(8)}`),
-    }),
-    limits: { fileSize: MAX_BYTES, files: 1 },
-  });
 
   async function addLog(activityId, userId, action, detail) {
     await access.addLog(activityId, userId, action, detail);
@@ -239,9 +200,9 @@ export function createActivityRouter(pool, opts = {}) {
   router.get('/config', auth, activityUser, async (_req, res) => {
     res.json({
       ai: aiCapabilities(),
-      ffmpeg: await hasFfmpeg(),
+      media_processing: configured() && Boolean(process.env.IMS_VIDEO_TEMPLATE && process.env.IMS_AUDIO_TEMPLATE),
       limits: u.SIZE_LIMITS,
-      chunk_size: CHUNK_SIZE,
+      chunk_size: u.CHUNK_SIZE,
       kinds: u.KINDS,
     });
   });
@@ -623,7 +584,23 @@ export function createActivityRouter(pool, opts = {}) {
     try {
       const expId = int(req.params.expId);
       if (!expId) throw err(400, '花销参数不正确');
-      const [r] = await pool.query('DELETE FROM activity_expenses WHERE id = ? AND activity_id = ?', [expId, req.activity.id]);
+      const r = await withTransaction(pool, async (db) => {
+        await db.query('SELECT id FROM activity_expenses WHERE id=? AND activity_id=? FOR UPDATE', [
+          expId,
+          req.activity.id,
+        ]);
+        const [files] = await db.query(
+          'SELECT stored_name FROM activity_expense_files WHERE expense_id=? AND activity_id=? FOR UPDATE',
+          [expId, req.activity.id]
+        );
+        await queueRemove(
+          db,
+          files.map((f) => f.stored_name)
+        );
+        return (
+          await db.query('DELETE FROM activity_expenses WHERE id = ? AND activity_id = ?', [expId, req.activity.id])
+        )[0];
+      });
       if (!r.affectedRows) throw err(404, '花销记录不存在');
       await addLog(req.activity.id, req.user.id, 'expense_delete', { id: expId });
       res.json({ ok: true });
@@ -670,55 +647,18 @@ export function createActivityRouter(pool, opts = {}) {
   });
 
   // ---------- 花销凭证（发票/收据照片、PDF） ----------
-  const EXPENSE_FILE_MIME = /^image\/(png|jpe?g|webp|gif|heic|heif)$|^application\/pdf$/;
-  const EXPENSE_FILE_MAX = 20 * 1024 * 1024;
-
-  async function loadExpenseFileForUser(fileId, user) {
+  async function loadExpenseFileForUser(fileId, activityId, user) {
     const [rows] = await pool.query('SELECT * FROM activity_expense_files WHERE id = ?', [int(fileId) || 0]);
     const f = rows[0];
-    if (!f) throw err(404, '凭证不存在');
+    if (!f || f.activity_id !== activityId) throw err(404, '凭证不存在');
     await loadActivity(f.activity_id, user, 'view');
     return f;
   }
 
-  router.post('/activities/:id/expenses/:expId/files', auth, loadMw('edit'), upload.single('file'), async (req, res, next) => {
-    try {
-      const expId = int(req.params.expId);
-      if (!expId) throw err(400, '花销参数不正确');
-      const [rows] = await pool.query('SELECT * FROM activity_expenses WHERE id = ? AND activity_id = ?', [expId, req.activity.id]);
-      if (!rows.length) throw err(404, '花销记录不存在');
-      const file = req.file;
-      if (!file) throw err(400, '请选择要上传的凭证文件');
-      if (!EXPENSE_FILE_MIME.test(file.mimetype)) {
-        await fsp.unlink(file.path).catch(() => {});
-        throw err(400, '凭证只支持图片或 PDF');
-      }
-      if (file.size > EXPENSE_FILE_MAX) {
-        await fsp.unlink(file.path).catch(() => {});
-        throw err(400, '凭证文件不能超过 20MB');
-      }
-      const dir = assetDir(FILES_DIR, req.activity.id);
-      await fsp.mkdir(dir, { recursive: true });
-      const ext = u.extOf(file.originalname) || '';
-      const storedName = `exp-${expId}-${Date.now()}-${u.randomId(6)}${ext}`;
-      await fsp.rename(file.path, path.join(dir, storedName)).catch(async () => {
-        await fsp.copyFile(file.path, path.join(dir, storedName));
-        await fsp.unlink(file.path).catch(() => {});
-      });
-      const [ins] = await pool.query(
-        'INSERT INTO activity_expense_files (expense_id, activity_id, original_name, stored_name, mime, size, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        [expId, req.activity.id, file.originalname.slice(0, 255), storedName, file.mimetype, file.size, req.user.id]
-      );
-      await addLog(req.activity.id, req.user.id, 'expense_file', { expense_id: expId, file_id: ins.insertId });
-      res.json({ id: ins.insertId });
-    } catch (e) {
-      next(e);
-    }
-  });
-
   router.get('/activities/:id/expenses/files/:fileId/display', auth, async (req, res, next) => {
     try {
-      const f = await loadExpenseFileForUser(req.params.fileId, req.user);
+      const f = await loadExpenseFileForUser(req.params.fileId, int(req.params.id), req.user);
+      if (cloudKey(f.stored_name)) return await sendObject(res, f.stored_name, f.mime, f.original_name, safeExpenseMime(f.mime) ? 'inline' : 'attachment');
       const file = path.join(assetDir(FILES_DIR, f.activity_id), f.stored_name);
       const mime = f.mime === 'application/pdf' && await isPdf(file) ? 'application/pdf' : await rasterMime(file);
       serveFile(req, res, file, mime || 'application/octet-stream', f.original_name, mime ? 'inline' : 'attachment');
@@ -729,7 +669,8 @@ export function createActivityRouter(pool, opts = {}) {
 
   router.get('/activities/:id/expenses/files/:fileId/download', auth, async (req, res, next) => {
     try {
-      const f = await loadExpenseFileForUser(req.params.fileId, req.user);
+      const f = await loadExpenseFileForUser(req.params.fileId, int(req.params.id), req.user);
+      if (cloudKey(f.stored_name)) return await sendObject(res, f.stored_name, f.mime, f.original_name);
       serveFile(req, res, path.join(assetDir(FILES_DIR, f.activity_id), f.stored_name), f.mime, f.original_name, 'attachment');
     } catch (e) {
       next(e);
@@ -740,258 +681,18 @@ export function createActivityRouter(pool, opts = {}) {
     try {
       const fileId = int(req.params.fileId);
       if (!fileId) throw err(400, '凭证参数不正确');
-      const [rows] = await pool.query('SELECT * FROM activity_expense_files WHERE id = ? AND activity_id = ?', [fileId, req.activity.id]);
-      const f = rows[0];
-      if (!f) throw err(404, '凭证不存在');
-      await pool.query('DELETE FROM activity_expense_files WHERE id = ?', [fileId]);
-      await fsp.unlink(path.join(assetDir(FILES_DIR, f.activity_id), f.stored_name)).catch(() => {});
+      const f = await withTransaction(pool, async db => {
+        const [[file]] = await db.query(
+          'SELECT * FROM activity_expense_files WHERE id=? AND activity_id=? AND expense_id=? FOR UPDATE',
+          [fileId, req.activity.id, int(req.params.expId)]
+        );
+        if (!file) throw err(404, '凭证不存在');
+        await db.query('DELETE FROM activity_expense_files WHERE id = ?', [fileId]);
+        await queueRemove(db, [file.stored_name]);
+        return file;
+      });
       await addLog(req.activity.id, req.user.id, 'expense_file_delete', { expense_id: f.expense_id, file_id: fileId });
       res.json({ ok: true });
-    } catch (e) {
-      next(e);
-    }
-  });
-
-  // ---------- 素材创建（单文件与分片共用） ----------
-  async function createAsset({ activityId, dayId, filePath, originalName, mime, size, userId, capturedAtHint, note }) {
-    const kind = u.detectKind(mime, originalName);
-    if (!kind) {
-      await fsp.unlink(filePath).catch(() => {});
-      throw err(400, '不支持的文件类型');
-    }
-    const caption = str(note).slice(0, 500);
-    if (['image', 'audio', 'video'].includes(kind) && !caption) {
-      await fsp.unlink(filePath).catch(() => {});
-      throw err(400, '请填写素材说明。人物照片请写上是谁、在什么场合');
-    }
-    const limit = u.SIZE_LIMITS[kind] || 0;
-    if (limit && size > limit) {
-      await fsp.unlink(filePath).catch(() => {});
-      throw err(400, `${originalName} 超过 ${Math.round(limit / 1024 / 1024)}MB 上限`);
-    }
-
-    const dir = assetDir(FILES_DIR, activityId);
-    await fsp.mkdir(dir, { recursive: true });
-    const ext = u.extOf(originalName) || '';
-    const storedName = `${Date.now()}-${u.randomId(6)}${ext}`;
-    const target = path.join(dir, storedName);
-    await fsp.rename(filePath, target).catch(async () => {
-      await fsp.copyFile(filePath, target);
-      await fsp.unlink(filePath).catch(() => {});
-    });
-
-    const sha = await fileSha256(target).catch(() => null);
-    const [ins] = await pool.query(
-      `INSERT INTO activity_assets (activity_id, day_id, kind, original_name, stored_name, mime, size, sha256, captured_at, uploaded_by, note)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [activityId, dayId || null, kind, originalName.slice(0, 255), storedName, mime || null, size, sha, capturedAtHint || null, userId, caption || null]
-    );
-    const assetId = ins.insertId;
-
-    if (kind === 'image') {
-      try {
-        const fileBuf = await fsp.readFile(target);
-        const exif = u.parseExifDate(fileBuf);
-        const d = await makeImageDerivatives(target, dir, path.parse(storedName).name);
-        await adoptSmallerFile(dir, storedName, d.display, async (adopted) => {
-          await pool.query(
-            'UPDATE activity_assets SET thumb_name = ?, playback_name = ?, status = ?, width = ?, height = ?, captured_at = COALESCE(?, captured_at), stored_name = ?, mime = ?, size = ? WHERE id = ?',
-            [
-              d.thumb,
-              adopted.replaced ? adopted.name : null,
-              'ready',
-              d.width,
-              d.height,
-              exif,
-              adopted.name,
-              adopted.replaced ? 'image/jpeg' : await rasterMime(target),
-              adopted.size,
-              assetId,
-            ]
-          );
-        });
-        if (aiConfig().vision) await enqueue(pool, 'image_describe', { activityId, assetId });
-      } catch (e) {
-        await pool.query("UPDATE activity_assets SET status = 'failed', status_note = ? WHERE id = ?", [
-          `缩略图生成失败：${e.message}`.slice(0, 250),
-          assetId,
-        ]);
-      }
-    } else if (kind === 'audio') {
-      await enqueue(pool, 'audio_transcribe', { activityId, assetId });
-    } else if (kind === 'video') {
-      await enqueue(pool, 'video_prepare', { activityId, assetId });
-    } else if (kind === 'doc') {
-      await pool.query("UPDATE activity_assets SET status = 'processing' WHERE id = ?", [assetId]);
-      await enqueue(pool, 'doc_extract', { activityId, assetId });
-    } else {
-      await pool.query("UPDATE activity_assets SET status = 'ready' WHERE id = ?", [assetId]);
-    }
-
-    const [rows] = await pool.query('SELECT * FROM activity_assets WHERE id = ?', [assetId]);
-    return serializeAsset(rows[0]);
-  }
-
-  // ---------- 单文件上传（小文件，≤ 分片大小由前端决定，服务端两类都支持） ----------
-  router.post(
-    '/activities/:id/assets',
-    auth,
-    loadMw('edit'),
-    (req, res, next) => {
-      upload.single('file')(req, res, (e) => {
-        if (e) {
-          const tooLarge = e.code === 'LIMIT_FILE_SIZE';
-          return res.status(400).json({ error: tooLarge ? '文件超过 2GB 上限，请改用分片上传' : '上传失败' });
-        }
-        next();
-      });
-    },
-    async (req, res, next) => {
-      try {
-        if (!req.file) throw err(400, '请选择要上传的文件');
-        const activityId = req.activity.id;
-        const dayId = int(req.body?.day_id);
-        const original = Buffer.from(req.file.originalname, 'latin1').toString('utf8');
-        const asset = await createAsset({
-          activityId,
-          dayId: dayId && dayId > 0 ? dayId : null,
-          filePath: req.file.path,
-          originalName: original,
-          mime: req.file.mimetype,
-          size: req.file.size,
-          userId: req.user.id,
-          note: req.body?.note,
-        });
-        await addLog(activityId, req.user.id, 'asset_upload', { name: original, kind: asset.kind });
-        res.json({ asset });
-      } catch (e) {
-        if (req.file?.path) await fsp.unlink(req.file.path).catch(() => {});
-        next(e);
-      }
-    }
-  );
-
-  // ---------- 分片上传（大文件 / 断点续传） ----------
-  router.post('/uploads/init', auth, async (req, res, next) => {
-    try {
-      const activityId = int(req.body?.activity_id);
-      if (!activityId) throw err(400, '缺少活动参数');
-      await loadActivity(activityId, req.user, 'edit');
-
-      const filename = str(req.body?.filename).slice(0, 255);
-      const size = Number(req.body?.size);
-      const mime = str(req.body?.mime).slice(0, 120) || null;
-      const fingerprint = str(req.body?.fingerprint).slice(0, 160);
-      if (!filename || !Number.isFinite(size) || size <= 0) throw err(400, '上传参数不完整');
-
-      const kind = u.detectKind(mime, filename);
-      if (!kind) throw err(400, '不支持的文件类型');
-      const limit = u.SIZE_LIMITS[kind] || 0;
-      if (limit && size > limit) throw err(400, `文件超过 ${Math.round(limit / 1024 / 1024)}MB 上限`);
-
-      if (fingerprint) {
-        const [exist] = await pool.query(
-          'SELECT * FROM upload_sessions WHERE fingerprint = ? AND activity_id = ? AND created_by = ? AND expires_at > NOW() ORDER BY created_at DESC LIMIT 1',
-          [fingerprint, activityId, req.user.id]
-        );
-        if (exist.length) {
-          const s = exist[0];
-          return res.json({
-            upload_id: s.id,
-            chunk_size: s.chunk_size,
-            total_chunks: s.total_chunks,
-            received: u.safeJson(s.received, []),
-            resumed: true,
-          });
-        }
-      }
-
-      const id = u.randomId(16);
-      const total = Math.ceil(size / CHUNK_SIZE);
-      await pool.query(
-        `INSERT INTO upload_sessions (id, activity_id, fingerprint, filename, size, mime, chunk_size, total_chunks, received, created_by, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, DATE_ADD(NOW(), INTERVAL 3 DAY))`,
-        [id, activityId, fingerprint || id, filename, size, mime, CHUNK_SIZE, total, req.user.id]
-      );
-      await fsp.mkdir(path.join(TMP_DIR, id), { recursive: true }).catch(() => {});
-      res.json({ upload_id: id, chunk_size: CHUNK_SIZE, total_chunks: total, received: [], resumed: false });
-    } catch (e) {
-      next(e);
-    }
-  });
-
-  async function resumeUpload(id, userId) {
-    const [updated] = await pool.query(
-      'UPDATE upload_sessions SET expires_at = DATE_ADD(NOW(), INTERVAL 3 DAY) WHERE id = ? AND created_by = ? AND expires_at > NOW()',
-      [id, userId]
-    );
-    if (!updated.affectedRows) throw err(404, '上传会话不存在或已过期');
-    const [[session]] = await pool.query('SELECT * FROM upload_sessions WHERE id = ? AND created_by = ?', [id, userId]);
-    if (!session) throw err(404, '上传会话不存在或已过期');
-    return session;
-  }
-
-  router.put(
-    '/uploads/:id/chunk/:index',
-    auth,
-    express.raw({ type: '*/*', limit: CHUNK_SIZE + 1024 * 1024 }),
-    async (req, res, next) => {
-      try {
-        const s = await resumeUpload(str(req.params.id), req.user.id);
-        const index = Number(req.params.index);
-        if (!Number.isInteger(index) || index < 0 || index >= s.total_chunks) throw err(400, '分片序号不合法');
-        if (!Buffer.isBuffer(req.body) || !req.body.length) throw err(400, '分片内容为空');
-
-        const dir = path.join(TMP_DIR, s.id);
-        await fsp.mkdir(dir, { recursive: true });
-        await fsp.writeFile(path.join(dir, `${index}.part`), req.body);
-        const received = new Set(u.safeJson(s.received, []));
-        received.add(index);
-        await pool.query('UPDATE upload_sessions SET received = ? WHERE id = ?', [JSON.stringify([...received].sort((x, y) => x - y)), s.id]);
-        res.json({ received: received.size, total: s.total_chunks });
-      } catch (e) {
-        next(e);
-      }
-    }
-  );
-
-  router.post('/uploads/:id/complete', auth, async (req, res, next) => {
-    try {
-      const s = await resumeUpload(str(req.params.id), req.user.id);
-      const received = u.safeJson(s.received, []);
-      if (received.length !== s.total_chunks) throw err(400, `分片不完整（${received.length}/${s.total_chunks}）`);
-
-      await loadActivity(s.activity_id, req.user, 'edit');
-      const dir = path.join(TMP_DIR, s.id);
-      const assembled = path.join(TMP_DIR, `${s.id}-full`);
-      async function* parts() {
-        for (let i = 0; i < s.total_chunks; i++) {
-          try {
-            yield* fs.createReadStream(path.join(dir, `${i}.part`));
-          } catch (error) {
-            if (error.code === 'ENOENT') throw err(400, `缺少第 ${i} 个分片`);
-            throw error;
-          }
-        }
-      }
-      await pipeline(Readable.from(parts()), fs.createWriteStream(assembled));
-      const stat = await fsp.stat(assembled);
-      if (stat.size !== Number(s.size)) throw err(400, '合并文件大小与上传声明不符');
-      const dayId = int(req.body?.day_id);
-      const asset = await createAsset({
-        activityId: s.activity_id,
-        dayId: dayId && dayId > 0 ? dayId : null,
-        filePath: assembled,
-        originalName: s.filename,
-        mime: s.mime,
-        size: stat.size,
-        userId: req.user.id,
-        note: req.body?.note,
-      });
-      await pool.query('DELETE FROM upload_sessions WHERE id = ?', [s.id]);
-      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
-      await addLog(s.activity_id, req.user.id, 'asset_upload', { name: s.filename, size: stat.size, chunked: true });
-      res.json({ asset });
     } catch (e) {
       next(e);
     }
@@ -1010,7 +711,14 @@ export function createActivityRouter(pool, opts = {}) {
     try {
       const asset = await loadAssetForUser(int(req.params.id), req.user);
       const file = path.join(assetDir(FILES_DIR, asset.activity_id), asset.stored_name);
-      const inline = req.query.inline === '1' && asset.kind === 'audio' ? containerMime(await probe(file), 'audio') : null;
+      if (cloudKey(asset.stored_name)) {
+        if (req.query.inline === '1' && asset.kind === 'audio') {
+          if (!cloudKey(asset.playback_name)) throw err(409, '音频播放版正在准备');
+          return await sendObject(res, asset.playback_name, 'audio/mpeg', asset.original_name, 'inline', 1800);
+        }
+        return await sendObject(res, asset.stored_name, 'application/octet-stream', asset.original_name);
+      }
+      const inline = req.query.inline === '1' && asset.kind === 'audio' ? await localMediaMime(file, 'audio') : null;
       serveFile(req, res, file, inline || asset.mime || 'application/octet-stream', asset.original_name, inline ? 'inline' : 'attachment');
     } catch (e) {
       next(e);
@@ -1021,9 +729,11 @@ export function createActivityRouter(pool, opts = {}) {
     const dir = assetDir(FILES_DIR, asset.activity_id);
     if (variant === 'thumb' && asset.kind === 'video' && asset.thumb_name && !publicly) {
       const file = path.join(dir, asset.thumb_name);
+      if (cloudKey(asset.thumb_name)) return await sendObject(res, asset.thumb_name, 'image/jpeg', 'thumb.jpg', 'inline');
       if (await rasterMime(file) === 'image/jpeg') return serveFile(req, res, file, 'image/jpeg', 'thumb.jpg', 'inline');
     }
     const image = await imageVariant(dir, asset, variant);
+    if (image?.key) return sendObject(res, image.key, image.mime, asset.original_name, 'inline', 600);
     if (image) return serveFile(req, res, image.file, image.mime, asset.original_name, 'inline');
     if (publicly || variant === 'thumb') throw err(404, '没有可展示的图片');
     return serveFile(req, res, path.join(dir, asset.stored_name), 'application/octet-stream', asset.original_name);
@@ -1045,7 +755,11 @@ export function createActivityRouter(pool, opts = {}) {
       const asset = await loadAssetForUser(int(req.params.id), req.user);
       if (asset.kind !== 'video') throw err(404, '没有可播放的视频');
       const file = path.join(assetDir(FILES_DIR, asset.activity_id), asset.playback_name || asset.stored_name);
-      const mime = containerMime(await probe(file), 'video');
+      if (cloudKey(asset.stored_name)) {
+        if (!cloudKey(asset.playback_name)) throw err(409, '视频播放版正在准备');
+        return await sendObject(res, asset.playback_name, 'video/mp4', asset.original_name, 'inline', 1800);
+      }
+      const mime = await localMediaMime(file, 'video');
       serveFile(req, res, file, mime || 'application/octet-stream', asset.original_name, mime ? 'inline' : 'attachment');
     } catch (e) {
       next(e);
@@ -1107,11 +821,13 @@ export function createActivityRouter(pool, opts = {}) {
   router.delete('/assets/:id', auth, async (req, res, next) => {
     try {
       const asset = await loadAssetForUser(int(req.params.id), req.user, 'edit');
-      const dir = assetDir(FILES_DIR, asset.activity_id);
-      await pool.query('DELETE FROM activity_assets WHERE id = ?', [asset.id]);
-      for (const name of [asset.stored_name, asset.thumb_name, asset.playback_name]) {
-        if (name) await fsp.unlink(path.join(dir, name)).catch(() => {});
-      }
+      await withTransaction(pool, async db => {
+        const [[current]] = await db.query('SELECT * FROM activity_assets WHERE id=? FOR UPDATE',[asset.id]);
+        if (!current) throw err(404, '素材不存在');
+        const [segments] = await db.query('SELECT thumb_name FROM asset_segments WHERE asset_id=? FOR UPDATE', [asset.id]);
+        await queueRemove(db,[current.stored_name,current.thumb_name,current.playback_name,...segments.map(s => s.thumb_name)]);
+        await db.query('DELETE FROM activity_assets WHERE id = ?', [asset.id]);
+      });
       await addLog(asset.activity_id, req.user.id, 'asset_delete', { name: asset.original_name });
       res.json({ ok: true });
     } catch (e) {
@@ -1251,7 +967,23 @@ export function createActivityRouter(pool, opts = {}) {
       const art = rows[0];
       if (!art) throw err(404, '生成物不存在');
       await loadActivity(art.activity_id, req.user, 'view');
-      const token = a.tokenFromReq(req) || '';
+      const html = String(art.html || '');
+      const allowed = artifactImageIds(art);
+      const urls = new Map();
+      for (const [placeholder, id, variant] of html.matchAll(imageUrlPattern)) {
+        if (urls.has(placeholder) || !allowed.has(Number(id))) continue;
+        const [[asset]] = await pool.query(
+          "SELECT * FROM activity_assets WHERE id=? AND activity_id=? AND kind='image'",
+          [id, art.activity_id]
+        );
+        const image = asset && (await imageVariant(assetDir(FILES_DIR, art.activity_id), asset, variant));
+        if (image?.key) urls.set(placeholder, await readUrl(image.key, image.mime, 'photo', 'inline', 600));
+        else if (image?.file)
+          urls.set(
+            placeholder,
+            'data:' + image.mime + ';base64,' + (await fsp.readFile(image.file)).toString('base64')
+          );
+      }
       res.json({
         artifact: {
           id: art.id,
@@ -1269,7 +1001,7 @@ export function createActivityRouter(pool, opts = {}) {
           created_at: art.created_at,
           updated_at: art.updated_at,
         },
-        html: String(art.html || '').replace(imageUrlPattern, (url) => url.replace('__TOKEN__', encodeURIComponent(token))),
+        html: html.replace(imageUrlPattern, url => urls.get(url) || 'data:,'),
       });
     } catch (e) {
       next(e);
@@ -1288,7 +1020,7 @@ export function createActivityRouter(pool, opts = {}) {
       });
       res.attachment(`${art.title}.html`);
       res.set('Cache-Control', 'no-store');
-      await pipeline(Readable.from(body), res);
+      await sendExport(res, Readable.from(body), 'text/html', art.title + '.html');
     } catch (e) {
       if (!res.headersSent) next(e);
     }
@@ -1316,7 +1048,7 @@ export function createActivityRouter(pool, opts = {}) {
     try {
       const { art, activity, content, expense } = await loadGovArtifact(req);
       const buf = await renderGovDocxBuffer({ activity, content, expense });
-      sendDownload(res, buf, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', `${govDocxFilename(activity, content)}.docx`);
+      await sendExport(res, buf, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', `${govDocxFilename(activity, content)}.docx`);
     } catch (e) {
       next(e);
     }
@@ -1326,7 +1058,7 @@ export function createActivityRouter(pool, opts = {}) {
     try {
       const { art, activity, content, expense } = await loadGovArtifact(req);
       const buf = await renderGovPdfBuffer({ activity, content, expense });
-      sendDownload(res, buf, 'application/pdf', `${govDocxFilename(activity, content)}.pdf`);
+      await sendExport(res, buf, 'application/pdf', `${govDocxFilename(activity, content)}.pdf`);
     } catch (e) {
       next(e);
     }
@@ -1534,7 +1266,7 @@ export function createActivityRouter(pool, opts = {}) {
     if (e?.code === 'LIMIT_FILE_SIZE') return res.status(400).json({ error: '文件超过 2GB 上限' });
     if (e?.type === 'entity.too.large') return res.status(400).json({ error: '分片内容过大' });
     const status = Number.isInteger(e?.status) ? e.status : 500;
-    if (status >= 500) console.error('[activity-api]', e);
+    if (status >= 500) console.error('[activity-api]', e.code || e.name);
     res.status(status).json({ error: status >= 500 ? '服务器内部错误' : e.message });
   });
 
