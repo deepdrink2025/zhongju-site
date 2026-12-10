@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { activityApi, needsSensitiveConfirm } from '../api';
 import Modal from '../components/Modal';
 import { STATUS_LABELS, fmtDateCN } from '../activityTypes';
-import type { ActivityDetailData, Member } from '../activityTypes';
+import type { ActivityDetailData } from '../activityTypes';
 
 const LOG_LABELS: Record<string, string> = {
   create: '创建活动',
@@ -97,19 +97,17 @@ export default function SettingsTab({ data, reload, goList }: { data: ActivityDe
   const [msg, setMsg] = useState('');
   const [ok, setOk] = useState('');
   const [busy, setBusy] = useState(false);
-  const [showMembers, setShowMembers] = useState(false);
   const [showLogs, setShowLogs] = useState(false);
   const [logs, setLogs] = useState<LogRow[] | null>(null);
   const navigate = useNavigate();
 
   useEffect(() => {
-    if (!showMembers && logs) return;
     if (!logs) {
       activityApi<{ logs: LogRow[] }>(`/activities/${activity.id}/logs`)
         .then((r) => setLogs(r.logs))
         .catch(() => setLogs([]));
     }
-  }, [activity.id, logs, showMembers]);
+  }, [activity.id, logs]);
 
   async function save(confirmSensitive = false) {
     setBusy(true);
@@ -311,14 +309,6 @@ export default function SettingsTab({ data, reload, goList }: { data: ActivityDe
           {!pubMsg && pubError && <p className="mt-2 text-xs text-red-600">{pubError}</p>}
         </div>
 
-        <div className="card">
-          <div className="text-sm font-medium text-slate-700">成员</div>
-          <p className="mt-1 text-xs text-slate-400">负责人可编辑，其他人按成员权限访问。</p>
-          <button className="btn-plain mt-2 w-full text-sm" onClick={() => setShowMembers(true)}>
-            管理成员
-          </button>
-        </div>
-
         {canManage && (
           <div className="card">
             <div className="text-sm font-medium text-slate-700">危险操作</div>
@@ -332,7 +322,6 @@ export default function SettingsTab({ data, reload, goList }: { data: ActivityDe
         )}
       </div>
 
-      {showMembers && <MembersModal activityId={activity.id} onClose={() => setShowMembers(false)} onChanged={reload} />}
       {showLogs && <LogsModal logs={logs ?? []} onClose={() => setShowLogs(false)} />}
     </div>
   );
@@ -369,94 +358,6 @@ function LogsModal({ logs, onClose }: { logs: LogRow[]; onClose: () => void }) {
           <LogList logs={logs} />
         </div>
       )}
-    </Modal>
-  );
-}
-
-function MembersModal({ activityId, onClose, onChanged }: { activityId: number; onClose: () => void; onChanged: () => void }) {
-  const [members, setMembers] = useState<Member[] | null>(null);
-  const [username, setUsername] = useState('');
-  const [role, setRole] = useState('editor');
-  const [msg, setMsg] = useState('');
-
-  async function load() {
-    try {
-      const r = await activityApi<{ members: Member[] }>(`/activities/${activityId}/members`);
-      setMembers(r.members);
-    } catch (e) {
-      setMsg((e as Error).message);
-    }
-  }
-
-  useEffect(() => {
-    load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activityId]);
-
-  async function add() {
-    setMsg('');
-    try {
-      await activityApi(`/activities/${activityId}/members`, { method: 'POST', body: JSON.stringify({ username, role }) });
-      setUsername('');
-      await load();
-      onChanged();
-    } catch (e) {
-      setMsg((e as Error).message);
-    }
-  }
-
-  async function remove(userId: number) {
-    try {
-      await activityApi(`/activities/${activityId}/members/${userId}`, { method: 'DELETE' });
-      await load();
-      onChanged();
-    } catch (e) {
-      setMsg((e as Error).message);
-    }
-  }
-
-  return (
-    <Modal title="活动成员" onClose={onClose}>
-      <div className="space-y-3">
-        {!members ? (
-          <p className="text-sm text-slate-400">加载中…</p>
-        ) : (
-          <ul className="divide-y divide-slate-100">
-            {members.map((m) => (
-              <li key={m.id} className="flex items-center justify-between py-2 text-sm">
-                <span>
-                  {m.name}
-                  <span className="ml-2 text-xs text-slate-400">{m.username}</span>
-                </span>
-                <span className="flex items-center gap-2">
-                  <span className="badge bg-slate-100 text-slate-600">
-                    {m.role === 'owner' ? '负责人' : m.role === 'editor' ? '可编辑' : '只读'}
-                  </span>
-                  {m.role !== 'owner' && (
-                    <button className="text-xs text-red-500 hover:text-red-600" onClick={() => remove(m.user_id)}>
-                      移除
-                    </button>
-                  )}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-        <div className="flex items-end gap-2 border-t border-slate-100 pt-3">
-          <div className="flex-1">
-            <label className="label">登录名</label>
-            <input className="input" value={username} onChange={(e) => setUsername(e.target.value)} placeholder="对方的登录账号" />
-          </div>
-          <select className="select w-28" value={role} onChange={(e) => setRole(e.target.value)}>
-            <option value="editor">可编辑</option>
-            <option value="viewer">只读</option>
-          </select>
-          <button className="btn-primary" disabled={!username} onClick={add}>
-            添加
-          </button>
-        </div>
-        {msg && <p className="text-sm text-red-600">{msg}</p>}
-      </div>
     </Modal>
   );
 }

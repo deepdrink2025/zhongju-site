@@ -63,10 +63,12 @@ export const makeSignupToken = () => crypto.randomBytes(8).toString('hex');
 export function normalizeDateTime(input) {
   const s = str(input);
   if (!s) return null;
-  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(s);
+  const m = /^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$/.exec(s);
   if (!m) return undefined;
-  const [, y, mo, d, h, mi, sec] = m;
-  return `${y}-${mo}-${d} ${h || '23'}:${mi || '59'}:${sec || '00'}`;
+  const [, date, hour = '23', minute = '59', second = '00', zone = '+08:00'] = m;
+  const time = Date.parse(`${date}T${hour}:${minute}:${second}${zone}`);
+  if (!Number.isFinite(time)) return undefined;
+  return new Date(time).toISOString().slice(0, 19).replace('T', ' ');
 }
 
 /**

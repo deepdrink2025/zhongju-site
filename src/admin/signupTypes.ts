@@ -216,7 +216,7 @@ export function answerText(v: string | string[] | undefined) {
 /** 2026-11-25 23:59:00 → 11月25日 23:59 */
 export function fmtDateTimeCN(s: string | null | undefined) {
   if (!s) return '—';
-  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(String(s));
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(toLocalInput(s));
   if (!m) return String(s).slice(0, 10);
   return `${Number(m[2])}月${Number(m[3])}日 ${m[4]}:${m[5]}`;
 }
@@ -258,8 +258,11 @@ export function emptyDraft(activityDate?: string): SignupDraft {
 
 /** 后端回来的 DATETIME 带 Z 与秒，转成 datetime-local 能吃的形态 */
 function toLocalInput(s: string | null | undefined) {
-  const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/.exec(String(s || ''));
-  return m ? `${m[1]}T${m[2]}` : '';
+  if (!s) return '';
+  if (!/(Z|[+-]\d{2}:\d{2})$/.test(s)) return s.replace(' ', 'T').slice(0, 16);
+  const instant = Date.parse(s);
+  if (!Number.isFinite(instant)) return '';
+  return new Date(instant + 8 * 3600_000).toISOString().slice(0, 16);
 }
 
 export function draftFromForm(form: SignupForm): SignupDraft {

@@ -7,7 +7,6 @@ import {
   detectKind,
   normalizeTags,
   validateActivityInput,
-  validateMemberInput,
   parseExifDate,
   addDays,
   daysBetween,
@@ -20,10 +19,11 @@ import {
   parseBudgetItems,
   parsePlanBudget,
 } from '../src/activities/util.js';
-import { parseJson, normalizeSummary, fallbackSummary, buildMaterialContext, normalizeTimelineSummaries, normalizeTimelinePlan, asrFormFields, asrRequestMode, cleanAsrText, resolveAsrAuth } from '../src/activities/ai.js';
+import { parseJson, normalizeSummary, fallbackSummary, buildMaterialContext, normalizeTimelineSummaries, normalizeTimelinePlan, asrFormFields, asrRequestMode, cleanAsrText, resolveModelAuth, aiConfig, aiCapabilities, chat } from '../src/activities/ai.js';
 import { applyTimelinePlan, applyTimelineSummaries, buildTimelinePageData, prependDayHighlights, renderArticleHtml, renderTimelineHtml, renderGovReportHtml, renderMediaSummaryHtml } from '../src/activities/render.js';
 import { sanitizeDesignCss } from '../src/activities/design.js';
 import { adoptSmallerFile } from '../src/activities/media.js';
+import { artifactImageIds, offlineHtml } from '../src/activities/artifactImages.js';
 import { recoverStuckJobs } from '../src/activities/worker.js';
 import { activityEditable, assertActivityUser } from '../src/activities/access.js';
 
@@ -31,7 +31,7 @@ test('压缩去重：只留下更小的那份主文件', async () => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'zj-compact-'));
   await fsp.writeFile(path.join(dir, 'raw.bin'), Buffer.alloc(1000, 1));
   await fsp.writeFile(path.join(dir, 'small.bin'), Buffer.alloc(200, 2));
-  const kept = await adoptSmallerFile(dir, 'raw.bin', 'small.bin');
+  const kept = await adoptSmallerFile(dir, 'raw.bin', 'small.bin', async () => { await fsp.access(path.join(dir, 'raw.bin')); });
   assert.equal(kept.replaced, true);
   assert.equal(kept.name, 'small.bin');
   assert.equal(kept.size, 200);
@@ -39,7 +39,7 @@ test('压缩去重：只留下更小的那份主文件', async () => {
 
   await fsp.writeFile(path.join(dir, 'already.bin'), Buffer.alloc(100, 3));
   await fsp.writeFile(path.join(dir, 'bigger.bin'), Buffer.alloc(500, 4));
-  const same = await adoptSmallerFile(dir, 'already.bin', 'bigger.bin');
+  const same = await adoptSmallerFile(dir, 'already.bin', 'bigger.bin', async () => {});
   assert.equal(same.replaced, false);
   assert.equal(same.name, 'already.bin');
   await assert.rejects(fsp.stat(path.join(dir, 'bigger.bin')));
@@ -79,11 +79,6 @@ test('活动校验：名称与日期必填，结束日期不得早于开始', ()
   assert.equal(ok.values.ai_brief, null);
 });
 
-test('成员校验：角色只能是 editor / viewer', () => {
-  assert.deepEqual(validateMemberInput({ username: 'zhangsan', role: 'owner' }).values.role, 'editor');
-  assert.deepEqual(validateMemberInput({ username: 'lisi', role: 'viewer' }).values.role, 'viewer');
-  assert.equal(validateMemberInput({}).errors.length, 1);
-});
 
 test('日期工具：加天、跨度、分段名称', () => {
   assert.equal(addDays('2026-11-18', 1), '2026-11-19');
@@ -662,27 +657,74 @@ test('活动管理员只能改自己创建的活动，合同管理员进不了�
 });
 
 test('语音钥匙：转写地址不同时不借用文本钥匙', () => {
-  const split = resolveAsrAuth({
+  const split = resolveModelAuth({
     base: 'https://open.bigmodel.cn/api/paas/v4',
     key: 'text-key',
-    asrBase: 'https://api.siliconflow.cn/v1',
-    asrKey: '',
+    endpoint: 'https://api.siliconflow.cn/v1',
+    endpointKey: '',
   });
   assert.equal(split.key, '');
   assert.equal(split.base, 'https://api.siliconflow.cn/v1');
-  const own = resolveAsrAuth({
+  const own = resolveModelAuth({
     base: 'https://open.bigmodel.cn/api/paas/v4',
     key: 'text-key',
-    asrBase: 'https://api.siliconflow.cn/v1',
-    asrKey: 'asr-key',
+    endpoint: 'https://api.siliconflow.cn/v1',
+    endpointKey: 'asr-key',
   });
   assert.equal(own.key, 'asr-key');
-  const same = resolveAsrAuth({
+  const same = resolveModelAuth({
     base: 'https://open.bigmodel.cn/api/paas/v4',
     key: 'text-key',
-    asrBase: '',
-    asrKey: '',
+    endpoint: '',
+    endpointKey: '',
   });
   assert.equal(same.key, 'text-key');
   assert.equal(same.base, 'https://open.bigmodel.cn/api/paas/v4');
+});
+
+test('数据库切换主文件失败时保留两份文件，允许重试', async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'zj-persist-'));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  await fsp.writeFile(path.join(dir, 'original'), 'original');
+  await fsp.writeFile(path.join(dir, 'compact'), 'ok');
+  await assert.rejects(adoptSmallerFile(dir, 'original', 'compact', async () => { throw new Error('写入失败'); }), /写入失败/);
+  assert.equal(await fsp.readFile(path.join(dir, 'original'), 'utf8'), 'original');
+  assert.equal(await fsp.readFile(path.join(dir, 'compact'), 'utf8'), 'ok');
+});
+
+test('独立视觉端点只使用自己的凭证，详情仅公开能力', async (t) => {
+  const config = { AI_BASE_URL: 'https://text.invalid', AI_API_KEY: 'unit-text', AI_MODEL: 'unit',
+    AI_VISION_BASE_URL: 'https://vision.invalid', AI_VISION_KEY: '' };
+  for (const [key, value] of Object.entries(config)) {
+    const old = process.env[key];
+    t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+    process.env[key] = value;
+  }
+  assert.equal(aiConfig().vision, false);
+  assert.equal((await chat([], { base: config.AI_VISION_BASE_URL })).skipped, true);
+  process.env.AI_VISION_KEY = 'unit-vision';
+  assert.equal(aiConfig().visionKey, 'unit-vision');
+  assert.deepEqual(Object.keys(aiCapabilities()).sort(), ['asr', 'asr_model', 'model', 'text', 'vision']);
+});
+
+test('时间轴授权仅读取存档事件的照片 ID', () => {
+  const ids = artifactImageIds({ kind: 'timeline_page', html: 'padding: 20px',
+    content_json: JSON.stringify({ day_count: 5, events: [{ title: '18 人参加', photo_ids: [7, 9] }, { photo_ids: [7] }] }),
+  });
+  assert.deepEqual([...ids], [7, 9]);
+});
+
+test('离线时间轴同时替换缩略图和大图，缺失图片不留下私有链接', async () => {
+  const activity = { title: '活动记录' };
+  const html = renderTimelineHtml({ activity, days: [], assets: [{ id: 7, kind: 'image', original_name: '现场.jpg' }] });
+  const art = { kind: 'timeline_page', html, content_json: { events: [{ photo_ids: [7] }] } };
+  const requests = [];
+  let downloaded = '';
+  for await (const chunk of offlineHtml(art, async (id, variant) => {
+    requests.push([id, variant]);
+    return null;
+  })) downloaded += chunk;
+  assert.deepEqual(requests, [[7, 'thumb'], [7, 'display']]);
+  assert.ok(downloaded.includes('"thumb":"data:,","full":"data:,"'));
+  assert.ok(!downloaded.includes('__TOKEN__'));
 });

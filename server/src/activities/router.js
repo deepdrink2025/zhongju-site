@@ -7,18 +7,20 @@
  */
 import express from 'express';
 import fs from 'node:fs';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { artifactImageIds, imageUrlPattern, offlineHtml } from './artifactImages.js';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import multer from 'multer';
 import * as a from '../auth.js';
 import * as u from './util.js';
-import { activityEditable, assertActivityUser, createAccess } from './access.js';
+import { activityEditable, assertActivityUser, createAccess, withTransaction } from './access.js';
 import { hasRole } from '../contracts/util.js';
-import { aiConfig } from './ai.js';
+import { aiCapabilities, aiConfig } from './ai.js';
 import { assetDir } from './worker.js';
-import { adoptSmallerFile, makeImageDerivatives } from './media.js';
-import { hasFfmpeg } from './media.js';
+import { adoptSmallerFile, containerMime, hasFfmpeg, imageVariant, isPdf, makeImageDerivatives, probe, rasterMime } from './media.js';
 import { renderGovDocxBuffer, govDocxFilename } from './govDocx.js';
 import { htmlToPdfBuffer, resolveChrome } from './pdf.js';
 import { renderGovReportHtml } from './render.js';
@@ -42,18 +44,15 @@ const int = (v) => {
   return Number.isInteger(n) && n > 0 ? n : null;
 };
 
-function serializeActivity(row) {
-  const item = {
+function activityListItem(row) {
+  return {
     id: row.id,
     title: row.title,
     activity_date: row.activity_date,
     end_date: row.end_date,
     tags: u.tagsFromText(row.tags),
-    ai_brief: row.ai_brief,
-    public_intro: row.public_intro || null,
     location: row.location,
     organizer: row.organizer,
-    cover_asset_id: row.cover_asset_id,
     status: row.status,
     is_backfill: Boolean(row.is_backfill),
     owner_user_id: row.owner_user_id,
@@ -68,19 +67,23 @@ function serializeActivity(row) {
     signup_head: Number(row.signup_head || 0),
     signup_capacity: row.signup_capacity == null ? null : Number(row.signup_capacity),
     signup_state: row.signup_state || null,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+function serializeActivity(row) {
+  return {
+    ...activityListItem(row),
+    cover_asset_id: row.cover_asset_id,
+    ai_brief: row.ai_brief,
+    public_intro: row.public_intro || null,
     public_token: row.public_token || null,
     pub_enabled: Boolean(row.pub_enabled),
     budget_total: row.budget_total == null ? null : Number(row.budget_total),
     budget_items: u.parseBudgetItems(row.budget_items),
     budget_from_plan: row.budget_from_plan == null ? null : Boolean(Number(row.budget_from_plan)),
-    created_at: row.created_at,
-    updated_at: row.updated_at,
   };
-  if (item.can_edit === false) {
-    item.ai_brief = null;
-    item.public_token = null;
-  }
-  return item;
 }
 
 function serializeExpense(row, files = []) {
@@ -235,9 +238,8 @@ export function createActivityRouter(pool, opts = {}) {
   };
 
   router.get('/config', auth, activityUser, async (_req, res) => {
-    const cfg = aiConfig();
     res.json({
-      ai: { text: cfg.text, vision: cfg.vision, asr: cfg.asr, model: cfg.text ? cfg.model : null, asr_model: cfg.asr ? cfg.asrModel : null },
+      ai: aiCapabilities(),
       ffmpeg: await hasFfmpeg(),
       limits: u.SIZE_LIMITS,
       chunk_size: CHUNK_SIZE,
@@ -267,7 +269,8 @@ export function createActivityRouter(pool, opts = {}) {
 
       const [countRows] = await pool.query(`SELECT COUNT(*) AS n FROM activities a WHERE ${where.join(' AND ')}`, params);
       const [rows] = await pool.query(
-        `SELECT a.*, u.name AS owner_name,
+        `SELECT a.id, a.title, a.activity_date, a.end_date, a.tags, a.location, a.organizer, a.status,
+                a.is_backfill, a.owner_user_id, a.need_signup, a.created_at, a.updated_at, u.name AS owner_name,
            (SELECT COUNT(*) FROM activity_assets x WHERE x.activity_id = a.id) AS asset_count,
            (SELECT COUNT(*) FROM activity_artifacts y WHERE y.activity_id = a.id) AS artifact_count,
            (SELECT COUNT(*) FROM activity_jobs j WHERE j.activity_id = a.id AND j.status IN ('queued','running')) AS pending_jobs,
@@ -287,7 +290,7 @@ export function createActivityRouter(pool, opts = {}) {
         page,
         page_size: pageSize,
         activities: rows.map((row) =>
-          serializeActivity({
+          activityListItem({
             ...row,
             _role: hasRole(req.user, 'admin') ? 'admin' : row.owner_user_id === req.user.id ? 'owner' : 'viewer',
             can_edit: activityEditable(req.user, row),
@@ -300,50 +303,46 @@ export function createActivityRouter(pool, opts = {}) {
   });
 
   router.post('/activities', auth, activityUser, async (req, res, next) => {
-    const conn = await pool.getConnection();
     try {
       const { errors, values } = u.validateActivityInput(req.body);
       if (errors.length) throw err(400, errors.join('；'));
 
-      await conn.beginTransaction();
-      const [ins] = await conn.query(
-        `INSERT INTO activities (title, activity_date, end_date, tags, ai_brief, location, organizer, is_backfill, owner_user_id, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          values.title,
-          values.activity_date,
-          values.end_date,
-          values.tags,
-          values.ai_brief,
-          values.location,
-          values.organizer,
-          values.is_backfill,
-          req.user.id,
-          req.user.id,
-        ]
-      );
-      const activityId = ins.insertId;
+      const activityId = await withTransaction(pool, async (conn) => {
+        const [ins] = await conn.query(
+          `INSERT INTO activities (title, activity_date, end_date, tags, ai_brief, location, organizer, is_backfill, owner_user_id, created_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            values.title,
+            values.activity_date,
+            values.end_date,
+            values.tags,
+            values.ai_brief,
+            values.location,
+            values.organizer,
+            values.is_backfill,
+            req.user.id,
+            req.user.id,
+          ]
+        );
+        const activityId = ins.insertId;
 
-      // 自动按日期跨度建日期分段（最多 60 天，防止误填）
-      const span = values.end_date ? Math.min(60, u.daysBetween(values.activity_date, values.end_date) + 1) : 1;
-      for (let i = 0; i < span; i++) {
-        const date = u.addDays(values.activity_date, i);
-        await conn.query('INSERT INTO activity_days (activity_id, day_index, label, day_date) VALUES (?, ?, ?, ?)', [
-          activityId,
-          i + 1,
-          u.dayLabel(i + 1, date),
-          date,
-        ]);
-      }
-      await conn.query("INSERT INTO activity_members (activity_id, user_id, role) VALUES (?, ?, 'owner')", [activityId, req.user.id]);
-      await conn.commit();
+        // 自动按日期跨度建日期分段（最多 60 天，防止误填）
+        const span = values.end_date ? Math.min(60, u.daysBetween(values.activity_date, values.end_date) + 1) : 1;
+        for (let i = 0; i < span; i++) {
+          const date = u.addDays(values.activity_date, i);
+          await conn.query('INSERT INTO activity_days (activity_id, day_index, label, day_date) VALUES (?, ?, ?, ?)', [
+            activityId,
+            i + 1,
+            u.dayLabel(i + 1, date),
+            date,
+          ]);
+        }
+        return activityId;
+      });
       await addLog(activityId, req.user.id, 'create', { title: values.title });
       res.json({ id: activityId });
     } catch (e) {
-      await conn.rollback().catch(() => {});
       next(e);
-    } finally {
-      conn.release();
     }
   });
 
@@ -414,7 +413,7 @@ export function createActivityRouter(pool, opts = {}) {
         jobs,
         signup,
         expenses: expenses.map((e) => serializeExpense(e, filesByExpense.get(e.id) || [])),
-        ai: aiConfig(),
+        ai: aiCapabilities(),
       });
     } catch (e) {
       next(e);
@@ -422,47 +421,43 @@ export function createActivityRouter(pool, opts = {}) {
   });
 
   router.put('/activities/:id', auth, loadMw('edit'), async (req, res, next) => {
-    const conn = await pool.getConnection();
     try {
       const { errors, values } = u.validateActivityInput({ ...req.body, title: req.body.title ?? req.activity.title });
       if (errors.length) throw err(400, errors.join('；'));
-      await conn.beginTransaction();
-      if (
-        req.activity.pub_enabled &&
-        (values.public_intro || '') !== String(req.activity.public_intro || '')
-      ) {
-        u.assertPublicSafe(values.public_intro || '', req.body?.confirm_sensitive);
-      }
-      await conn.query(
-        `UPDATE activities SET title = ?, activity_date = ?, end_date = ?, tags = ?, ai_brief = ?, public_intro = ?, location = ?, organizer = ?, is_backfill = ?
-         WHERE id = ?`,
-        [
-          values.title,
-          values.activity_date,
-          values.end_date,
-          values.tags,
-          values.ai_brief,
-          values.public_intro,
-          values.location,
-          values.organizer,
-          values.is_backfill,
-          req.activity.id,
-        ]
-      );
-      await u.rescheduleDays(conn, {
-        activityId: req.activity.id,
-        oldDate: req.activity.activity_date,
-        newDate: values.activity_date,
-        newEnd: values.end_date,
+      await withTransaction(pool, async (conn) => {
+        if (
+          req.activity.pub_enabled &&
+          (values.public_intro || '') !== String(req.activity.public_intro || '')
+        ) {
+          u.assertPublicSafe(values.public_intro || '', req.body?.confirm_sensitive);
+        }
+        await conn.query(
+          `UPDATE activities SET title = ?, activity_date = ?, end_date = ?, tags = ?, ai_brief = ?, public_intro = ?, location = ?, organizer = ?, is_backfill = ?
+           WHERE id = ?`,
+          [
+            values.title,
+            values.activity_date,
+            values.end_date,
+            values.tags,
+            values.ai_brief,
+            values.public_intro,
+            values.location,
+            values.organizer,
+            values.is_backfill,
+            req.activity.id,
+          ]
+        );
+        await u.rescheduleDays(conn, {
+          activityId: req.activity.id,
+          oldDate: req.activity.activity_date,
+          newDate: values.activity_date,
+          newEnd: values.end_date,
+        });
       });
-      await conn.commit();
       await addLog(req.activity.id, req.user.id, 'update', { title: values.title });
       res.json({ ok: true });
     } catch (e) {
-      await conn.rollback().catch(() => {});
       next(e);
-    } finally {
-      conn.release();
     }
   });
 
@@ -725,7 +720,9 @@ export function createActivityRouter(pool, opts = {}) {
   router.get('/activities/:id/expenses/files/:fileId/display', auth, async (req, res, next) => {
     try {
       const f = await loadExpenseFileForUser(req.params.fileId, req.user);
-      serveFile(req, res, path.join(assetDir(FILES_DIR, f.activity_id), f.stored_name), f.mime, f.original_name, 'inline');
+      const file = path.join(assetDir(FILES_DIR, f.activity_id), f.stored_name);
+      const mime = f.mime === 'application/pdf' && await isPdf(file) ? 'application/pdf' : await rasterMime(file);
+      serveFile(req, res, file, mime || 'application/octet-stream', f.original_name, mime ? 'inline' : 'attachment');
     } catch (e) {
       next(e);
     }
@@ -797,29 +794,30 @@ export function createActivityRouter(pool, opts = {}) {
         const fileBuf = await fsp.readFile(target);
         const exif = u.parseExifDate(fileBuf);
         const d = await makeImageDerivatives(target, dir, path.parse(storedName).name);
-        const adopted = await adoptSmallerFile(dir, storedName, d.display);
-        await pool.query(
-          'UPDATE activity_assets SET thumb_name = ?, playback_name = ?, status = ?, width = ?, height = ?, captured_at = COALESCE(?, captured_at), stored_name = ?, mime = ?, size = ? WHERE id = ?',
-          [
-            d.thumb,
-            adopted.replaced ? adopted.name : null,
-            'ready',
-            d.width,
-            d.height,
-            exif,
-            adopted.name,
-            adopted.replaced ? 'image/jpeg' : mime || null,
-            adopted.size,
-            assetId,
-          ]
-        );
+        await adoptSmallerFile(dir, storedName, d.display, async (adopted) => {
+          await pool.query(
+            'UPDATE activity_assets SET thumb_name = ?, playback_name = ?, status = ?, width = ?, height = ?, captured_at = COALESCE(?, captured_at), stored_name = ?, mime = ?, size = ? WHERE id = ?',
+            [
+              d.thumb,
+              adopted.replaced ? adopted.name : null,
+              'ready',
+              d.width,
+              d.height,
+              exif,
+              adopted.name,
+              adopted.replaced ? 'image/jpeg' : await rasterMime(target),
+              adopted.size,
+              assetId,
+            ]
+          );
+        });
+        if (aiConfig().vision) await enqueue(pool, 'image_describe', { activityId, assetId });
       } catch (e) {
-        await pool.query("UPDATE activity_assets SET status = 'ready', status_note = ? WHERE id = ?", [
+        await pool.query("UPDATE activity_assets SET status = 'failed', status_note = ? WHERE id = ?", [
           `缩略图生成失败：${e.message}`.slice(0, 250),
           assetId,
         ]);
       }
-      if (aiConfig().vision) await enqueue(pool, 'image_describe', { activityId, assetId });
     } else if (kind === 'audio') {
       await enqueue(pool, 'audio_transcribe', { activityId, assetId });
     } else if (kind === 'video') {
@@ -923,18 +921,24 @@ export function createActivityRouter(pool, opts = {}) {
     }
   });
 
+  async function resumeUpload(id, userId) {
+    const [updated] = await pool.query(
+      'UPDATE upload_sessions SET expires_at = DATE_ADD(NOW(), INTERVAL 3 DAY) WHERE id = ? AND created_by = ? AND expires_at > NOW()',
+      [id, userId]
+    );
+    if (!updated.affectedRows) throw err(404, '上传会话不存在或已过期');
+    const [[session]] = await pool.query('SELECT * FROM upload_sessions WHERE id = ? AND created_by = ?', [id, userId]);
+    if (!session) throw err(404, '上传会话不存在或已过期');
+    return session;
+  }
+
   router.put(
     '/uploads/:id/chunk/:index',
     auth,
     express.raw({ type: '*/*', limit: CHUNK_SIZE + 1024 * 1024 }),
     async (req, res, next) => {
       try {
-        const [rows] = await pool.query('SELECT * FROM upload_sessions WHERE id = ? AND created_by = ? AND expires_at > NOW()', [
-          str(req.params.id),
-          req.user.id,
-        ]);
-        const s = rows[0];
-        if (!s) throw err(404, '上传会话不存在或已过期');
+        const s = await resumeUpload(str(req.params.id), req.user.id);
         const index = Number(req.params.index);
         if (!Number.isInteger(index) || index < 0 || index >= s.total_chunks) throw err(400, '分片序号不合法');
         if (!Buffer.isBuffer(req.body) || !req.body.length) throw err(400, '分片内容为空');
@@ -954,32 +958,26 @@ export function createActivityRouter(pool, opts = {}) {
 
   router.post('/uploads/:id/complete', auth, async (req, res, next) => {
     try {
-      const [rows] = await pool.query('SELECT * FROM upload_sessions WHERE id = ? AND created_by = ? AND expires_at > NOW()', [
-        str(req.params.id),
-        req.user.id,
-      ]);
-      const s = rows[0];
-      if (!s) throw err(404, '上传会话不存在或已过期');
+      const s = await resumeUpload(str(req.params.id), req.user.id);
       const received = u.safeJson(s.received, []);
       if (received.length !== s.total_chunks) throw err(400, `分片不完整（${received.length}/${s.total_chunks}）`);
 
       await loadActivity(s.activity_id, req.user, 'edit');
       const dir = path.join(TMP_DIR, s.id);
       const assembled = path.join(TMP_DIR, `${s.id}-full`);
-      const out = fs.createWriteStream(assembled);
-      for (let i = 0; i < s.total_chunks; i++) {
-        const part = path.join(dir, `${i}.part`);
-        if (!fs.existsSync(part)) throw err(400, `缺少第 ${i} 个分片`);
-        await new Promise((resolve, reject) => {
-          const rs = fs.createReadStream(part);
-          rs.on('error', reject);
-          rs.on('end', resolve);
-          rs.pipe(out, { end: false });
-        });
+      async function* parts() {
+        for (let i = 0; i < s.total_chunks; i++) {
+          try {
+            yield* fs.createReadStream(path.join(dir, `${i}.part`));
+          } catch (error) {
+            if (error.code === 'ENOENT') throw err(400, `缺少第 ${i} 个分片`);
+            throw error;
+          }
+        }
       }
-      await new Promise((resolve) => out.end(resolve));
-
+      await pipeline(Readable.from(parts()), fs.createWriteStream(assembled));
       const stat = await fsp.stat(assembled);
+      if (stat.size !== Number(s.size)) throw err(400, '合并文件大小与上传声明不符');
       const dayId = int(req.body?.day_id);
       const asset = await createAsset({
         activityId: s.activity_id,
@@ -1013,41 +1011,43 @@ export function createActivityRouter(pool, opts = {}) {
     try {
       const asset = await loadAssetForUser(int(req.params.id), req.user);
       const file = path.join(assetDir(FILES_DIR, asset.activity_id), asset.stored_name);
-      serveFile(req, res, file, asset.mime, asset.original_name, 'attachment');
+      const inline = req.query.inline === '1' && asset.kind === 'audio' ? containerMime(await probe(file), 'audio') : null;
+      serveFile(req, res, file, inline || asset.mime || 'application/octet-stream', asset.original_name, inline ? 'inline' : 'attachment');
     } catch (e) {
       next(e);
     }
   });
 
-  router.get('/assets/:id/thumb', auth, async (req, res, next) => {
-    try {
-      const asset = await loadAssetForUser(int(req.params.id), req.user);
-      const dir = assetDir(FILES_DIR, asset.activity_id);
-      const name = asset.thumb_name || (asset.kind === 'image' ? asset.stored_name : null);
-      if (!name) throw err(404, '没有缩略图');
-      serveFile(req, res, path.join(dir, name), 'image/jpeg', `${asset.id}.jpg`, 'inline');
-    } catch (e) {
-      next(e);
+  async function serveImage(req, res, asset, variant, publicly = false) {
+    const dir = assetDir(FILES_DIR, asset.activity_id);
+    if (variant === 'thumb' && asset.kind === 'video' && asset.thumb_name && !publicly) {
+      const file = path.join(dir, asset.thumb_name);
+      if (await rasterMime(file) === 'image/jpeg') return serveFile(req, res, file, 'image/jpeg', 'thumb.jpg', 'inline');
     }
-  });
+    const image = await imageVariant(dir, asset, variant);
+    if (image) return serveFile(req, res, image.file, image.mime, asset.original_name, 'inline');
+    if (publicly || variant === 'thumb') throw err(404, '没有可展示的图片');
+    return serveFile(req, res, path.join(dir, asset.stored_name), 'application/octet-stream', asset.original_name);
+  }
 
-  router.get('/assets/:id/display', auth, async (req, res, next) => {
-    try {
-      const asset = await loadAssetForUser(int(req.params.id), req.user);
-      const dir = assetDir(FILES_DIR, asset.activity_id);
-      const name = asset.playback_name && asset.kind === 'image' ? asset.playback_name : asset.stored_name;
-      serveFile(req, res, path.join(dir, name), asset.mime, asset.original_name, 'inline');
-    } catch (e) {
-      next(e);
-    }
-  });
+  for (const variant of ['thumb', 'display']) {
+    router.get(`/assets/:id/${variant}`, auth, async (req, res, next) => {
+      try {
+        const asset = await loadAssetForUser(int(req.params.id), req.user);
+        await serveImage(req, res, asset, variant);
+      } catch (e) {
+        next(e);
+      }
+    });
+  }
 
   router.get('/assets/:id/play', auth, async (req, res, next) => {
     try {
       const asset = await loadAssetForUser(int(req.params.id), req.user);
-      const dir = assetDir(FILES_DIR, asset.activity_id);
-      const name = asset.playback_name || asset.stored_name;
-      serveFile(req, res, path.join(dir, name), 'video/mp4', `${asset.id}.mp4`, 'inline');
+      if (asset.kind !== 'video') throw err(404, '没有可播放的视频');
+      const file = path.join(assetDir(FILES_DIR, asset.activity_id), asset.playback_name || asset.stored_name);
+      const mime = containerMime(await probe(file), 'video');
+      serveFile(req, res, file, mime || 'application/octet-stream', asset.original_name, mime ? 'inline' : 'attachment');
     } catch (e) {
       next(e);
     }
@@ -1270,10 +1270,28 @@ export function createActivityRouter(pool, opts = {}) {
           created_at: art.created_at,
           updated_at: art.updated_at,
         },
-        html: String(art.html || '').replace(/__TOKEN__/g, encodeURIComponent(token)),
+        html: String(art.html || '').replace(imageUrlPattern, (url) => url.replace('__TOKEN__', encodeURIComponent(token))),
       });
     } catch (e) {
       next(e);
+    }
+  });
+
+  router.get('/artifacts/:id/html', auth, async (req, res, next) => {
+    try {
+      const [[art]] = await pool.query('SELECT * FROM activity_artifacts WHERE id = ?', [int(req.params.id)]);
+      if (!art) throw err(404, '生成物不存在');
+      await loadActivity(art.activity_id, req.user, 'view');
+      const dir = assetDir(FILES_DIR, art.activity_id);
+      const body = offlineHtml(art, async (id, variant) => {
+        const [[asset]] = await pool.query("SELECT * FROM activity_assets WHERE id = ? AND activity_id = ? AND kind = 'image'", [id, art.activity_id]);
+        return asset ? imageVariant(dir, asset, variant) : null;
+      });
+      res.attachment(`${art.title}.html`);
+      res.set('Cache-Control', 'no-store');
+      await pipeline(Readable.from(body), res);
+    } catch (e) {
+      if (!res.headersSent) next(e);
     }
   });
 
@@ -1329,32 +1347,24 @@ export function createActivityRouter(pool, opts = {}) {
   // ---------- 生成物公开访问（免登录）：发布后可通过固定链接查看，下架即失效 ----------
   async function loadAssetForPublic(assetId, pubToken) {
     if (!pubToken) throw err(404, '链接不存在或已下架');
-    // 两级 token：生成物级（published 产物）→ 活动级（公开主页）；都校验素材归属，防止跨活动盗链
-    let [rows] = await pool.query(
-      "SELECT activity_id, kind, html, content_json FROM activity_artifacts WHERE public_token = ? AND status = 'published' LIMIT 1",
-      [pubToken]
+    const [[artifact]] = await pool.query(
+      `SELECT art.activity_id, art.kind, art.html, art.content_json FROM activity_artifacts art
+       JOIN activities a ON a.id = art.activity_id AND a.deleted_at IS NULL
+       WHERE art.public_token = ? AND art.status = 'published'`, [pubToken]
     );
-    const artifact = rows[0] || null;
-    let ownerActId = artifact?.activity_id || null;
-    if (artifact?.kind === 'gov_report') throw err(404, '链接不存在或已下架');
-    if (!ownerActId) {
-      [rows] = await pool.query(
-        'SELECT id AS activity_id FROM activities WHERE public_token = ? AND pub_enabled = 1 AND deleted_at IS NULL LIMIT 1',
-        [pubToken]
-      );
-      ownerActId = rows[0]?.activity_id || null;
-    }
-    if (!ownerActId) throw err(404, '链接不存在或已下架');
-    const [assetRows] = await pool.query('SELECT * FROM activity_assets WHERE id = ?', [assetId]);
-    const asset = assetRows[0];
-    if (!asset || asset.activity_id !== ownerActId || asset.kind !== 'image') throw err(404, '素材不存在');
+    let activityId;
     if (artifact) {
-      const blob = `${artifact.html || ''}\n${u.flattenPublicText(u.safeJson(artifact.content_json, null))}`;
-      const mentioned = new RegExp(`(?:/assets/${asset.id}/|(?:^|[^0-9])${asset.id}(?:[^0-9]|$))`).test(blob);
-      if (!asset.pub_visible && !mentioned) throw err(404, '素材不存在');
-    } else if (!asset.pub_visible) {
-      throw err(404, '素材不存在');
+      if (!artifactImageIds(artifact).has(assetId)) throw err(404, '素材不存在');
+      activityId = artifact.activity_id;
+    } else {
+      const [[activity]] = await pool.query(
+        'SELECT id FROM activities WHERE public_token = ? AND pub_enabled = 1 AND deleted_at IS NULL', [pubToken]
+      );
+      if (!activity) throw err(404, '链接不存在或已下架');
+      activityId = activity.id;
     }
+    const [[asset]] = await pool.query("SELECT * FROM activity_assets WHERE id = ? AND activity_id = ? AND kind = 'image'", [assetId, activityId]);
+    if (!asset || (!artifact && !asset.pub_visible)) throw err(404, '素材不存在');
     return asset;
   }
 
@@ -1362,16 +1372,17 @@ export function createActivityRouter(pool, opts = {}) {
   router.get('/pub/a/:token', async (req, res, next) => {
     try {
       const token = str(req.params.token);
-      const [rows] = await pool.query("SELECT * FROM activity_artifacts WHERE public_token = ? AND status = 'published'", [token]);
+      const [rows] = await pool.query(`SELECT art.* FROM activity_artifacts art
+        JOIN activities a ON a.id = art.activity_id AND a.deleted_at IS NULL
+        WHERE art.public_token = ? AND art.status = 'published'`, [token]);
       const art = rows[0];
       if (!art || art.kind === 'gov_report') throw err(404, '链接不存在或已下架');
       res.set('Cache-Control', 'no-store');
       // 图片地址在落库 HTML 里指向鉴权版 /assets/:id/…?token=__TOKEN__：
       // 公开页没有会话 token，这里统一改写到 pub/assets 并把 __TOKEN__ 填成公开 token
       res.send(
-        String(art.html || '')
-          .replace(/\/api\/activity\/assets\//g, '/api/activity/pub/assets/')
-          .replace(/__TOKEN__/g, encodeURIComponent(token))
+        String(art.html || '').replace(imageUrlPattern, (_, id, variant) =>
+          `/api/activity/pub/assets/${id}/${variant}?token=${encodeURIComponent(token)}`)
       );
     } catch (e) {
       next(e);
@@ -1379,28 +1390,17 @@ export function createActivityRouter(pool, opts = {}) {
   });
 
   /** 公开分享页里的图片：?token=<生成物公开token>，只放行该已发布产物所属活动的素材 */
-  router.get('/pub/assets/:id/thumb', async (req, res, next) => {
-    try {
-      const asset = await loadAssetForPublic(int(req.params.id), str(req.query.token));
-      const dir = assetDir(FILES_DIR, asset.activity_id);
-      const name = asset.thumb_name || (asset.kind === 'image' ? asset.stored_name : null);
-      if (!name) throw err(404, '没有缩略图');
-      serveFile(req, res, path.join(dir, name), 'image/jpeg', `${asset.id}.jpg`, 'inline');
-    } catch (e) {
-      next(e);
-    }
-  });
-
-  router.get('/pub/assets/:id/display', async (req, res, next) => {
-    try {
-      const asset = await loadAssetForPublic(int(req.params.id), str(req.query.token));
-      const dir = assetDir(FILES_DIR, asset.activity_id);
-      const name = asset.playback_name && asset.kind === 'image' ? asset.playback_name : asset.stored_name;
-      serveFile(req, res, path.join(dir, name), asset.mime, asset.original_name, 'inline');
-    } catch (e) {
-      next(e);
-    }
-  });
+  for (const variant of ['thumb', 'display']) {
+    router.get(`/pub/assets/:id/${variant}`, async (req, res, next) => {
+      try {
+        const asset = await loadAssetForPublic(int(req.params.id), str(req.query.token));
+        res.set('Cache-Control', 'no-store');
+        await serveImage(req, res, asset, variant, true);
+      } catch (e) {
+        next(e);
+      }
+    });
+  }
 
   /**
    * 活动公开主页聚合数据（免登录）：活动信息 + 日程 + 照片墙 + 最新已发布总结 + 报名入口。
@@ -1518,7 +1518,7 @@ export function createActivityRouter(pool, opts = {}) {
       );
       res.json({
         jobs: rows.map((j) => ({ ...j, result: u.safeJson(j.result, null), payload: u.safeJson(j.payload, null) })),
-        ai: aiConfig(),
+        ai: aiCapabilities(),
       });
     } catch (e) {
       next(e);
@@ -1533,48 +1533,6 @@ export function createActivityRouter(pool, opts = {}) {
         [req.activity.id]
       );
       res.json({ logs: rows });
-    } catch (e) {
-      next(e);
-    }
-  });
-
-  // ---------- 成员 ----------
-  router.get('/activities/:id/members', auth, loadMw('view'), async (req, res, next) => {
-    try {
-      const [rows] = await pool.query(
-        `SELECT m.id, m.user_id, m.role, u.name, u.username FROM activity_members m
-         JOIN users u ON u.id = m.user_id WHERE m.activity_id = ? ORDER BY m.id`,
-        [req.activity.id]
-      );
-      res.json({ members: rows });
-    } catch (e) {
-      next(e);
-    }
-  });
-
-  router.post('/activities/:id/members', auth, loadMw('manage'), async (req, res, next) => {
-    try {
-      const { errors, values } = u.validateMemberInput(req.body);
-      if (errors.length) throw err(400, errors.join('；'));
-      const [users] = await pool.query("SELECT id, name FROM users WHERE username = ? AND status = 'active' LIMIT 1", [values.username]);
-      if (!users.length) throw err(400, '账号不存在或已停用');
-      if (users[0].id === req.activity.owner_user_id) throw err(400, '该用户已是活动负责人');
-      await pool.query(
-        `INSERT INTO activity_members (activity_id, user_id, role) VALUES (?, ?, ?)
-         ON DUPLICATE KEY UPDATE role = VALUES(role)`,
-        [req.activity.id, users[0].id, values.role]
-      );
-      await addLog(req.activity.id, req.user.id, 'member_add', { user: values.username, role: values.role });
-      res.json({ ok: true });
-    } catch (e) {
-      next(e);
-    }
-  });
-
-  router.delete('/activities/:id/members/:userId', auth, loadMw('manage'), async (req, res, next) => {
-    try {
-      await pool.query('DELETE FROM activity_members WHERE activity_id = ? AND user_id = ?', [req.activity.id, int(req.params.userId)]);
-      res.json({ ok: true });
     } catch (e) {
       next(e);
     }

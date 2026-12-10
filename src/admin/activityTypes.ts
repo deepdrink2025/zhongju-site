@@ -4,18 +4,14 @@ export type AssetKind = 'image' | 'audio' | 'video' | 'doc' | 'note' | 'link';
 export type AssetStatus = 'uploaded' | 'processing' | 'ready' | 'failed';
 export type ActivityStatus = 'ongoing' | 'ended' | 'archived';
 
-export interface Activity {
+export interface ActivityListItem {
   id: number;
   title: string;
   activity_date: string;
   end_date: string | null;
   tags: string[];
-  ai_brief: string | null;
-  /** 公开主页上的简介。和喂给 AI 的活动说明分开 */
-  public_intro?: string | null;
   location: string | null;
   organizer: string | null;
-  cover_asset_id: number | null;
   status: ActivityStatus;
   is_backfill: boolean;
   owner_user_id: number;
@@ -32,6 +28,15 @@ export interface Activity {
   signup_head?: number;
   signup_capacity?: number | null;
   signup_state?: 'draft' | 'open' | 'closed' | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Activity extends ActivityListItem {
+  cover_asset_id: number | null;
+  ai_brief: string | null;
+  /** 公开主页上的简介。和喂给 AI 的活动说明分开 */
+  public_intro?: string | null;
   /** 公开主页（M1.10）：token 固定不变，下架只关 pub_enabled */
   public_token?: string | null;
   pub_enabled?: boolean;
@@ -40,8 +45,6 @@ export interface Activity {
   budget_items?: Record<string, number>;
   /** true：数字仍跟策划方案走；false：已在台账里保存过 */
   budget_from_plan?: boolean | null;
-  created_at: string;
-  updated_at: string;
 }
 
 export type ExpenseCategory = '场地' | '物料' | '交通' | '餐饮' | '住宿' | '劳务' | '其他';
@@ -143,14 +146,6 @@ export interface JobRow {
   tokens?: number | null;
   created_at: string;
   finished_at?: string | null;
-}
-
-export interface Member {
-  id: number;
-  user_id: number;
-  role: 'owner' | 'editor' | 'viewer';
-  name: string;
-  username: string;
 }
 
 export interface AiConfig {

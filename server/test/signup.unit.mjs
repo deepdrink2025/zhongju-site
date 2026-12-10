@@ -123,8 +123,8 @@ test('报名设置校验：名额/时间/代报上限', () => {
   assert.equal(good.values.need_review, 1);
   assert.equal(good.values.group_enabled, 1);
   assert.equal(good.values.group_max, 8);
-  assert.equal(good.values.open_at, '2026-11-18 23:59:00');
-  assert.equal(good.values.close_at, '2026-11-19 23:59:00');
+  assert.equal(good.values.open_at, '2026-11-18 15:59:00');
+  assert.equal(good.values.close_at, '2026-11-19 15:59:00');
 });
 
 test('报名设置校验：代报上限夹到 2-50', () => {

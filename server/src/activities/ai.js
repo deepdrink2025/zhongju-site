@@ -18,14 +18,13 @@ const trimBase = (v) => String(v || '').trim().replace(/\/+$/, '');
 export const tagsOf = (a) => (Array.isArray(a?.tags) ? a.tags : tagsFromText(a?.tags));
 
 /**
- * 语音钥匙：转写地址和文本地址不同时，必须单独配置 ASR_KEY。
- * 避免把智谱的钥匙拿去调硅基流动，或反过来。
+ * 仅相同模型端点可共用凭证。视觉与语音端点单独配置时使用各自的密钥。
  */
-export function resolveAsrAuth({ base, key, asrBase, asrKey } = {}) {
+export function resolveModelAuth({ base, key, endpoint, endpointKey } = {}) {
   const textBase = trimBase(base);
   const textKey = String(key || '').trim();
-  const explicitBase = trimBase(asrBase);
-  const explicitKey = String(asrKey || '').trim();
+  const explicitBase = trimBase(endpoint);
+  const explicitKey = String(endpointKey || '').trim();
   const resolvedBase = explicitBase || textBase;
   const sameEndpoint = !explicitBase || explicitBase === textBase;
   const resolvedKey = explicitKey || (sameEndpoint ? textKey : '');
@@ -68,25 +67,19 @@ export function cleanAsrText(text) {
 export function aiConfig() {
   const base = trimBase(process.env.AI_BASE_URL);
   const key = String(process.env.AI_API_KEY || '').trim();
-  const visionBase = trimBase(process.env.AI_VISION_BASE_URL) || base;
-  const visionKey = String(process.env.AI_VISION_KEY || '').trim() || key;
+  const vision = resolveModelAuth({ base, key, endpoint: process.env.AI_VISION_BASE_URL, endpointKey: process.env.AI_VISION_KEY });
+  const asr = resolveModelAuth({ base, key, endpoint: process.env.ASR_BASE_URL, endpointKey: process.env.ASR_KEY });
   const asrProvider = String(process.env.ASR_PROVIDER || 'off').toLowerCase();
-  const asr = resolveAsrAuth({
-    base,
-    key,
-    asrBase: process.env.ASR_BASE_URL,
-    asrKey: process.env.ASR_KEY,
-  });
   const thinking = String(process.env.AI_THINKING || '').trim().toLowerCase();
   return {
     text: Boolean(base && key),
-    vision: Boolean(visionBase && visionKey && (process.env.AI_VISION_MODEL || process.env.AI_MODEL)),
+    vision: Boolean(vision.base && vision.key && (process.env.AI_VISION_MODEL || process.env.AI_MODEL)),
     asr: asrProvider === 'cloud' && Boolean(asr.base && asr.key),
     asrProvider,
     base,
     model: String(process.env.AI_MODEL || 'glm-4-flash'),
-    visionBase,
-    visionKey,
+    visionBase: vision.base,
+    visionKey: vision.key,
     visionModel: String(process.env.AI_VISION_MODEL || process.env.AI_MODEL || ''),
     asrBase: asr.base,
     asrKey: asr.key,
@@ -95,6 +88,11 @@ export function aiConfig() {
     thinking: thinking === 'enabled' || thinking === 'disabled' ? thinking : '',
     maxTokens: Number(process.env.AI_MAX_TOKENS || 4000),
   };
+}
+
+export function aiCapabilities() {
+  const cfg = aiConfig();
+  return { text: cfg.text, vision: cfg.vision, asr: cfg.asr, model: cfg.text ? cfg.model : null, asr_model: cfg.asr ? cfg.asrModel : null };
 }
 
 async function request(url, options, timeoutMs = 180000) {
@@ -116,7 +114,7 @@ async function request(url, options, timeoutMs = 180000) {
 export async function chat(messages, { model, json = false, temperature = 0.3, maxTokens, base, apiKey } = {}) {
   const cfg = aiConfig();
   const urlBase = trimBase(base) || cfg.base;
-  const key = String(apiKey || process.env.AI_API_KEY || '').trim();
+  const key = resolveModelAuth({ base: cfg.base, key: process.env.AI_API_KEY, endpoint: urlBase, endpointKey: apiKey }).key;
   if (!urlBase || !key) return { skipped: true, reason: '未配置 AI_API_KEY' };
   const body = {
     model: model || cfg.model,

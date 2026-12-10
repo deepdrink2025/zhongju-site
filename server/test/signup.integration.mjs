@@ -45,7 +45,7 @@ test.before(async () => {
     database: process.env.DB_NAME,
     charset: 'utf8mb4_unicode_ci',
     timezone: 'Z',
-    connectionLimit: 3,
+    connectionLimit: 1,
   });
   await ensureActivitySchema(pool);
 
@@ -311,4 +311,23 @@ test('关停报名入口后，公开链接失效但名单还在', { skip }, asyn
   const list = await api(`/api/activity/activities/${activityId}/entries`);
   assert.equal(list.status, 200);
   assert.ok(list.body.total > 0, '关停入口不清数据');
+});
+
+// 一个连接就能确定性地发现事务内再次向池借连接的问题。
+test('单连接池并发报名、北京时间往返及旧表日期迁移', { skip, timeout: 10000 }, async () => {
+  const close = '2099-12-10T09:00';
+  const form = await api(`/api/activity/activities/${activityId}/signup`, {
+    method: 'PUT', body: JSON.stringify({ close_at: close, capacity: 30 }),
+  });
+  assert.equal(form.status, 200);
+  assert.equal(form.body.form.close_at, '2099-12-10T01:00:00.000Z');
+  await pool.query("UPDATE activity_signup_forms SET close_at = '2099-12-10 09:00:00', times_utc = 0, status = 'open' WHERE activity_id = ?", [activityId]);
+  await ensureActivitySchema(pool);
+  await ensureActivitySchema(pool);
+  const fresh = await api(`/api/activity/activities/${activityId}/signup`);
+  assert.equal(fresh.body.form.close_at, form.body.form.close_at);
+  const submitted = await Promise.all(Array.from({ length: 5 }, (_, i) => api(`/api/activity/signup/${fresh.body.token}`, {
+    method: 'POST', body: JSON.stringify({ answers: { name: `并发报名${i}` }, _t: 5000 }),
+  })));
+  for (const result of submitted) assert.equal(result.status, 200, JSON.stringify(result.body));
 });

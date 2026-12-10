@@ -70,19 +70,6 @@ export async function ensureActivitySchema(pool) {
   }
 
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS activity_members (
-      id INT AUTO_INCREMENT PRIMARY KEY,
-      activity_id INT NOT NULL,
-      user_id INT NOT NULL,
-      role ENUM('owner','editor','viewer') NOT NULL DEFAULT 'editor',
-      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      UNIQUE KEY uk_act_member (activity_id, user_id),
-      CONSTRAINT fk_act_member_act FOREIGN KEY (activity_id) REFERENCES activities(id) ON DELETE CASCADE,
-      CONSTRAINT fk_act_member_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-  `);
-
-  await pool.query(`
     CREATE TABLE IF NOT EXISTS activity_assets (
       id INT AUTO_INCREMENT PRIMARY KEY,
       activity_id INT NOT NULL,
@@ -254,6 +241,7 @@ export async function ensureActivitySchema(pool) {
       group_max TINYINT NOT NULL DEFAULT 5,
       open_at DATETIME NULL,
       close_at DATETIME NULL,
+      times_utc TINYINT(1) NOT NULL DEFAULT 0,
       status ENUM('draft','open','closed') NOT NULL DEFAULT 'draft',
       success_note VARCHAR(200) NULL,
       created_by INT NULL,
@@ -263,6 +251,14 @@ export async function ensureActivitySchema(pool) {
       CONSTRAINT fk_signup_form_act FOREIGN KEY (activity_id) REFERENCES activities(id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   `);
+
+  // 旧版 DATETIME 保存的是北京时间。标志与两个时间在同一条 UPDATE 中迁移，可安全重跑。
+  if (!(await hasColumn(pool, 'activity_signup_forms', 'times_utc'))) {
+    await pool.query('ALTER TABLE activity_signup_forms ADD COLUMN times_utc TINYINT(1) NOT NULL DEFAULT 0');
+  }
+  await pool.query(`UPDATE activity_signup_forms
+    SET open_at = DATE_SUB(open_at, INTERVAL 8 HOUR), close_at = DATE_SUB(close_at, INTERVAL 8 HOUR), times_utc = 1
+    WHERE times_utc = 0`);
 
   // 手机号可为空：MySQL 唯一索引允许多个 NULL，正好实现"填了才去重"
   await pool.query(`

@@ -10,11 +10,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import sharp from 'sharp';
 import { pool, ensureSchema } from '../src/db.js';
 import { createApp } from '../src/app.js';
-import { createActivityWorker } from '../src/activities/worker.js';
+import { cleanExpiredUploads, createActivityWorker } from '../src/activities/worker.js';
 import { hashPassword } from '../src/contracts/util.js';
 
 if (process.env.RUN_ACTIVITY_INTEGRATION !== '1' || !/^zhongju_test_[a-f0-9]{8,}$/.test(process.env.DB_NAME || '')) {
@@ -26,6 +28,8 @@ process.env.FILES_DIR = FILES_DIR;
 process.env.ASR_PROVIDER = 'off';
 delete process.env.AI_API_KEY;
 
+const account = (name) => name + suffix;
+const suffix = randomBytes(4).toString('hex');
 const PASSWORD = 'integration-act-pass';
 let server;
 let base;
@@ -61,7 +65,7 @@ test.before(async () => {
     const { salt, hash } = hashPassword(PASSWORD);
     await pool.query('INSERT INTO users (name, username, role, salt, password_hash) VALUES (?, ?, ?, ?, ?)', [
       name,
-      username,
+      account(username),
       role,
       salt,
       hash,
@@ -69,14 +73,14 @@ test.before(async () => {
   }
 
   const app = createApp({ pool, dailyLimit: 5, loginLimit: 50 });
-  server = app.listen(0);
+  server = app.listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
   base = `http://127.0.0.1:${server.address().port}`;
 
   const res = await fetch(`${base}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'actadmin', password: PASSWORD }),
+    body: JSON.stringify({ username: account('actadmin'), password: PASSWORD }),
   });
   const data = await res.json();
   assert.ok(data.token, '登录应返回 token');
@@ -88,6 +92,25 @@ test.after(async () => {
   await pool.end().catch(() => {});
   fs.rmSync(FILES_DIR, { recursive: true, force: true });
 });
+
+async function fixture() {
+  const created = await api('/activities', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: '集成测试培训', activity_date: '2026-11-18' }),
+  });
+  assert.equal(created.status, 200);
+  const { body } = await api(`/activities/${created.body.id}`);
+  return { id: created.body.id, dayId: body.days[0].id };
+}
+
+async function uploadPhoto(id, dayId, note = '活动现场') {
+  const buf = await sharp({ create: { width: 1200, height: 800, channels: 3, background: '#3b6ea5' } }).jpeg().toBuffer();
+  const form = new FormData();
+  form.append('file', new Blob([buf], { type: 'image/jpeg' }), '现场照片.jpg');
+  form.append('day_id', String(dayId));
+  if (note) form.append('note', note);
+  return api(`/activities/${id}/assets`, { method: 'POST', body: form });
+}
 
 test('活动：只填名称与日期即可创建，自动生成日期分段', async () => {
   const created = await api('/activities', {
@@ -113,20 +136,12 @@ test('活动：只填名称与日期即可创建，自动生成日期分段', as
   });
   assert.equal(bad.status, 400);
 
-  globalThis.__activityId = created.body.id;
-  globalThis.__dayId = detail.body.days[0].id;
 });
 
-test('素材：图片直传后生成缩略图并可直接预览', async () => {
-  const id = globalThis.__activityId;
-  const buf = await sharp({ create: { width: 1200, height: 800, channels: 3, background: '#3b6ea5' } })
-    .jpeg()
-    .toBuffer();
-  const form = new FormData();
-  form.append('file', new Blob([buf], { type: 'image/jpeg' }), '现场照片.jpg');
-  form.append('day_id', String(globalThis.__dayId));
-
-  const up = await api(`/activities/${id}/assets`, { method: 'POST', body: form });
+test('素材：图片直传需要说明，成功后可以预览', async () => {
+  const { id, dayId } = await fixture();
+  assert.equal((await uploadPhoto(id, dayId, '')).status, 400);
+  const up = await uploadPhoto(id, dayId);
   assert.equal(up.status, 200, JSON.stringify(up.body));
   assert.equal(up.body.asset.kind, 'image');
   assert.equal(up.body.asset.status, 'ready');
@@ -138,11 +153,10 @@ test('素材：图片直传后生成缩略图并可直接预览', async () => {
   const bytes = Buffer.from(await thumb.arrayBuffer());
   assert.ok(bytes.length > 1000, '缩略图应有内容');
 
-  globalThis.__imageId = up.body.asset.id;
 });
 
 test('素材：6MB 文件走分片上传（2 片）并能断点续传', async () => {
-  const id = globalThis.__activityId;
+  const { id, dayId } = await fixture();
   const size = 6 * 1024 * 1024;
   const payload = Buffer.alloc(size, 7);
 
@@ -183,20 +197,21 @@ test('素材：6MB 文件走分片上传（2 片）并能断点续传', async ()
   const done = await api(`/uploads/${init.body.upload_id}/complete`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ day_id: globalThis.__dayId }),
+    body: JSON.stringify({ day_id: dayId }),
   });
   assert.equal(done.status, 200, JSON.stringify(done.body));
   assert.equal(done.body.asset.kind, 'doc');
   assert.equal(done.body.asset.size, size);
-  globalThis.__docId = done.body.asset.id;
 });
 
 test('生成物：无 AI key 时走降级骨架，仍产出可读 HTML', async () => {
-  const id = globalThis.__activityId;
+  const { id, dayId } = await fixture();
+  const photo = await uploadPhoto(id, dayId);
+  assert.equal(photo.status, 200);
   const req = await api(`/activities/${id}/summary`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ day_id: globalThis.__dayId }),
+    body: JSON.stringify({ day_id: dayId }),
   });
   assert.equal(req.status, 200, JSON.stringify(req.body));
 
@@ -214,15 +229,40 @@ test('生成物：无 AI key 时走降级骨架，仍产出可读 HTML', async (
   assert.ok(art.body.html.includes('/api/activity/assets/'), '应引用素材图');
   assert.ok(art.body.html.includes('noindex'));
   assert.ok(!art.body.html.includes('__TOKEN__'), '预览时应已替换 token 占位');
+  const exported = await fetch(`${base}/api/activity/artifacts/${artId}/html`, { headers: authHeaders() });
+  assert.equal(exported.status, 200);
+  const html = await exported.text();
+  assert.match(html, /data:image\/jpeg;base64,/);
+  assert.ok(!html.includes(token) && !html.includes('__TOKEN__') && !html.includes('/api/activity/assets/'));
+
+  const hidden = await uploadPhoto(id, dayId, '后台资料');
+  assert.equal(hidden.status, 200);
+  // 正文中的数字不能为另一张图片授权，即便这张图片另在活动主页公开。
+  const hiddenId = hidden.body.asset.id;
+  await pool.query('UPDATE activity_artifacts SET html = CONCAT(html, ?) WHERE id = ?', [`现场 ${hiddenId} 人`, artId]);
+  await pool.query('UPDATE activity_assets SET pub_visible = 1 WHERE id = ?', [hiddenId]);
+  const published = await api(`/artifacts/${artId}`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'published' }),
+  });
+  assert.equal(published.status, 200);
+  const pub = published.body.public_token;
+  const publicPhoto = (assetId) => fetch(`${base}/api/activity/pub/assets/${assetId}/display?token=${pub}`);
+  assert.equal((await publicPhoto(photo.body.asset.id)).status, 200);
+  assert.equal((await publicPhoto(hiddenId)).status, 404);
+  await api(`/activities/${id}`, { method: 'DELETE' });
+  assert.equal((await fetch(`${base}/api/activity/pub/a/${pub}`)).status, 404);
+  assert.equal((await publicPhoto(photo.body.asset.id)).status, 404);
+
 });
 
 test('权限：其他活动管理员只能在列表里看到，不能打开或修改', async () => {
-  const id = globalThis.__activityId;
+  const { id, dayId } = await fixture();
 
+  await pool.query('UPDATE activities SET budget_total = 125, budget_items = ?, budget_from_plan = 1 WHERE id = ?', ['{"其他":125}', id]);
   const login = await fetch(`${base}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'outsider', password: PASSWORD }),
+    body: JSON.stringify({ username: account('outsider'), password: PASSWORD }),
   });
   const outsider = await login.json();
   assert.equal(outsider.user.role, 'activity_admin');
@@ -239,18 +279,21 @@ test('权限：其他活动管理员只能在列表里看到，不能打开或�
   const row = listed.activities.find((item) => item.id === id);
   assert.ok(row, '列表里应能看到别人创建的活动');
   assert.equal(row.can_edit, false);
+  for (const key of ['budget_total', 'budget_items', 'budget_from_plan', 'ai_brief', 'public_token']) {
+    assert.ok(!Object.hasOwn(row, key), key);
+  }
 
   const add = await api(`/activities/${id}/members`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'viewer1', role: 'viewer' }),
+    body: JSON.stringify({ username: account('viewer1'), role: 'viewer' }),
   });
-  assert.equal(add.status, 200);
+  assert.equal(add.status, 404);
 
   const vlogin = await fetch(`${base}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'viewer1', password: PASSWORD }),
+    body: JSON.stringify({ username: account('viewer1'), password: PASSWORD }),
   });
   const viewer = await vlogin.json();
   const canView = await fetch(`${base}/api/activity/activities/${id}`, {
@@ -261,19 +304,21 @@ test('权限：其他活动管理员只能在列表里看到，不能打开或�
   const cannotGenerate = await fetch(`${base}/api/activity/activities/${id}/summary`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${viewer.token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ day_id: globalThis.__dayId }),
+    body: JSON.stringify({ day_id: dayId }),
   });
   assert.equal(cannotGenerate.status, 403);
 });
 
 test('列表、备注与删除', async () => {
-  const id = globalThis.__activityId;
+  const { id, dayId } = await fixture();
+  const photo = await uploadPhoto(id, dayId);
+  assert.equal(photo.status, 200);
   const list = await api('/activities?page=1&page_size=10');
   assert.equal(list.status, 200);
   assert.ok(list.body.total >= 1);
-  assert.equal(list.body.activities[0].asset_count, 2);
+  assert.equal(list.body.activities.find((row) => row.id === id).asset_count, 1);
 
-  const patch = await api(`/assets/${globalThis.__imageId}`, {
+  const patch = await api(`/assets/${photo.body.asset.id}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ note: '开班合影' }),
@@ -285,4 +330,103 @@ test('列表、备注与删除', async () => {
 
   const after = await api(`/activities/${id}`);
   assert.equal(after.status, 404);
+});
+
+test('旧素材的客户端 MIME 不参与内联展示，公开入口拒绝无效图片', async () => {
+  const { id } = await fixture();
+  const dir = path.join(FILES_DIR, 'activities', String(id));
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'sample.jpg'), 'ordinary text fixture');
+  const [row] = await pool.query(
+    "INSERT INTO activity_assets (activity_id, kind, original_name, stored_name, mime, pub_visible) VALUES (?, 'image', 'sample.jpg', 'sample.jpg', 'text/plain', 1)",
+    [id]
+  );
+  const display = await fetch(`${base}/api/activity/assets/${row.insertId}/display`, { headers: authHeaders() });
+  assert.match(display.headers.get('content-disposition'), /attachment/);
+  assert.match(display.headers.get('content-type'), /application\/octet-stream/);
+  const pub = await api(`/activities/${id}/pub`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"enabled":true}' });
+  assert.equal(pub.status, 200);
+  assert.equal((await fetch(`${base}/api/activity/pub/assets/${row.insertId}/display?token=${pub.body.public_token}`)).status, 404);
+});
+
+test('无音轨视频在中断重试后保存完整播放版', async () => {
+  const { id } = await fixture();
+  const file = path.join(FILES_DIR, 'silent.mp4');
+  execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=s=160x120:d=2', '-an', '-c:v', 'libx264', file]);
+  const form = new FormData();
+  form.append('file', new Blob([fs.readFileSync(file), Buffer.alloc(65536)], { type: 'video/mp4' }), 'silent.mp4');
+  form.append('note', '无声录像');
+  const uploaded = await api(`/activities/${id}/assets`, { method: 'POST', body: form });
+  assert.equal(uploaded.status, 200);
+  const assetId = uploaded.body.asset.id;
+  const [[job]] = await pool.query('SELECT id FROM activity_jobs WHERE asset_id = ?', [assetId]);
+  const dir = path.join(FILES_DIR, 'activities', String(id));
+  const [[original]] = await pool.query('SELECT stored_name FROM activity_assets WHERE id = ?', [assetId]);
+  fs.writeFileSync(path.join(dir, `p_${path.parse(original.stored_name).name}.mp4`), 'interrupted');
+  const staging = path.join(dir, 'tmp', `job-${job.id}`);
+  fs.mkdirSync(staging, { recursive: true });
+  fs.writeFileSync(path.join(staging, `video-${assetId}.mp4`), 'interrupted');
+  const worker = createActivityWorker(pool, { filesDir: FILES_DIR });
+  await worker.runOnce();
+  const [[asset]] = await pool.query('SELECT * FROM activity_assets WHERE id = ?', [assetId]);
+  assert.equal(asset.status, 'ready', asset.status_note);
+  assert.equal(asset.stored_name, `video-${assetId}.mp4`);
+  assert.match(asset.status_note, /没有音轨/);
+  assert.ok(Number(asset.duration) >= 1.9);
+  const play = await fetch(`${base}/api/activity/assets/${assetId}/play`, { headers: authHeaders() });
+  assert.equal(play.status, 200);
+  assert.ok((await play.arrayBuffer()).byteLength > 1000);
+});
+
+test('清理过期会话、孤立分片和合并文件，同时保留有效会话', async () => {
+  const { id } = await fixture();
+  const tmp = path.join(FILES_DIR, 'activities', '_tmp');
+  const ids = [];
+  for (const state of ['expired', 'active', 'orphan']) {
+    const session = randomBytes(16).toString('hex');
+    ids.push(session);
+    if (state !== 'orphan') {
+      await pool.query(`INSERT INTO upload_sessions
+        (id, activity_id, fingerprint, filename, size, chunk_size, total_chunks, expires_at)
+        VALUES (?, ?, ?, 'photo.jpg', 10, 10, 1, TIMESTAMPADD(DAY, ?, NOW()))`, [session, id, session, state === 'expired' ? -1 : 1]);
+    }
+    fs.mkdirSync(path.join(tmp, session));
+    fs.writeFileSync(path.join(tmp, session, '0.part'), 'part');
+    fs.writeFileSync(path.join(tmp, session + '-full'), 'assembled');
+    for (const name of [session, session + '-full']) fs.utimesSync(path.join(tmp, name), 1, 1);
+  }
+  await cleanExpiredUploads(pool, FILES_DIR);
+  await cleanExpiredUploads(pool, FILES_DIR);
+  for (const session of ids) {
+    assert.equal(fs.existsSync(path.join(tmp, session)), session === ids[1]);
+    assert.equal(fs.existsSync(path.join(tmp, session + '-full')), session === ids[1]);
+    const [rows] = await pool.query('SELECT id FROM upload_sessions WHERE id = ?', [session]);
+    assert.equal(rows.length, session === ids[1] ? 1 : 0);
+  }
+});
+
+test('双角色账号可以进入两个模块，活动设置仍按创建人授权', async () => {
+  const post = (data) => ({ method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(data) });
+  const username = account('dual');
+  const created = await fetch(`${base}/api/contract/users`, post({
+    name: '双角色账号', username, password: PASSWORD, roles: ['activity_admin', 'contract_admin'],
+  }));
+  assert.equal(created.status, 200);
+  const login = await fetch(`${base}/api/auth/login`, post({ username, password: PASSWORD }));
+  const dual = await login.json();
+  assert.deepEqual(dual.user.roles, ['contract_admin', 'activity_admin']);
+  const headers = { Authorization: `Bearer ${dual.token}` };
+  for (const url of ['/api/contract/contracts', '/api/activity/activities']) {
+    assert.equal((await fetch(base + url, { headers })).status, 200);
+  }
+  const other = await fixture();
+  assert.equal((await api(`/activities/${other.id}`, { headers })).status, 403);
+  const own = await api('/activities', {
+    method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: '双角色活动', activity_date: '2026-11-18' }),
+  });
+  assert.equal(own.status, 200);
+  const detail = await api(`/activities/${own.body.id}`, { headers });
+  assert.equal(detail.status, 200);
+  assert.deepEqual(Object.keys(detail.body.ai).sort(), ['asr', 'asr_model', 'model', 'text', 'vision']);
 });

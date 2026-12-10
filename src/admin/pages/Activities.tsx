@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { activityApi } from '../api';
 import Modal from '../components/Modal';
 import { STATUS_CLASS, STATUS_LABELS, fmtMonthDay, weekdayCN } from '../activityTypes';
-import type { Activity, ModuleConfig } from '../activityTypes';
+import type { ActivityListItem, ModuleConfig } from '../activityTypes';
 import { draftPayload, emptyDraft } from '../signupTypes';
 
 function CreateModal({ onClose, onCreated }: { onClose: () => void; onCreated: (id: number) => void }) {
@@ -200,7 +200,7 @@ function CreateModal({ onClose, onCreated }: { onClose: () => void; onCreated: (
   );
 }
 
-function ActivityRowBody({ activity: a, readOnly = false }: { activity: Activity; readOnly?: boolean }) {
+function ActivityRowBody({ activity: a, readOnly = false }: { activity: ActivityListItem; readOnly?: boolean }) {
   const d = a.activity_date;
   const multiDay = Boolean(a.end_date && a.end_date !== d);
   return (
@@ -262,7 +262,7 @@ function ActivityRowBody({ activity: a, readOnly = false }: { activity: Activity
 
 export default function ActivitiesPage() {
   const navigate = useNavigate();
-  const [data, setData] = useState<{ total: number; activities: Activity[] }>({ total: 0, activities: [] });
+  const [data, setData] = useState<{ total: number; activities: ActivityListItem[] }>({ total: 0, activities: [] });
   const [cfg, setCfg] = useState<ModuleConfig | null>(null);
   const [q, setQ] = useState('');
   const [status, setStatus] = useState('');
@@ -275,7 +275,7 @@ export default function ActivitiesPage() {
       const params = new URLSearchParams({ page: String(page), page_size: '24' });
       if (q) params.set('q', q);
       if (status) params.set('status', status);
-      const d = await activityApi<{ total: number; activities: Activity[] }>(`/activities?${params}`);
+      const d = await activityApi<{ total: number; activities: ActivityListItem[] }>(`/activities?${params}`);
       setData(d);
       setError('');
     } catch (e) {

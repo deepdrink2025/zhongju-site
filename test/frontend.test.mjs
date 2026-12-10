@@ -304,3 +304,10 @@ test('页签路由归一化：未知页签回落到概览', async () => {
   assert.equal(t.normalizeTab('unknown'), 'overview');
   assert.deepEqual(t.TAB_KEYS, ['overview', 'plan', 'promos', 'schedule', 'assets', 'signup', 'artifacts', 'expenses', 'settings']);
 });
+
+test('报名的 UTC 时间按北京时间回填与展示，跨日一致', async () => {
+  const { draftFromForm, fmtDateTimeCN } = await vite.ssrLoadModule('/src/admin/signupTypes.ts');
+  const instant = '2026-12-09T17:15:00.000Z';
+  assert.equal(draftFromForm({ close_at: instant }).close_at, '2026-12-10T01:15');
+  assert.equal(fmtDateTimeCN(instant), '12月10日 01:15');
+});

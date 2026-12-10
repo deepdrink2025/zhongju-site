@@ -1,0 +1,43 @@
+name: Regression
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: zhongju_test_1234abcd
+          MYSQL_USER: review
+          MYSQL_PASSWORD: local-test-only
+          MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: npm ci
+      - run: npm --prefix server ci --omit=dev
+      - name: Check API and worker health checks
+        run: |
+          docker compose --env-file deploy/.env.example -f deploy/docker-compose.yml config --format json |
+            jq -e '.services["activity-worker"].healthcheck.disable == true and (.services.api.healthcheck.test | length > 0)'
+      - run: npm run build
+      - run: npm test
+      - name: MySQL integration
+        run: npm --prefix server run test:mysql
+        env:
+          RUN_MYSQL_INTEGRATION: "1"
+          DB_NAME: zhongju_test_1234abcd
+          DB_HOST: 127.0.0.1
+          DB_PORT: 3306
+          DB_USER: review
+          DB_PASSWORD: local-test-only

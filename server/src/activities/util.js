@@ -127,14 +127,6 @@ export function validateActivityInput(body = {}) {
   };
 }
 
-export function validateMemberInput(body = {}) {
-  const errors = [];
-  const username = str(body.username);
-  if (!username) errors.push('请填写登录名');
-  const role = ['editor', 'viewer'].includes(str(body.role)) ? str(body.role) : 'editor';
-  return { errors, values: { username: username.slice(0, 50), role } };
-}
-
 /**
  * 统一成 YYYY-MM-DD。
  * MySQL 的 DATE 列经 mysql2 取出来是 Date 对象，直接 String() 会得到

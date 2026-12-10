@@ -5,7 +5,6 @@
  * 为什么单并发：视频抽帧/转码是 CPU 密集的，并发开大只会把整机拖慢；
  * 5-10 人量级每天几场活动，单并发足够，且失败可控。
  */
-import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -43,7 +42,7 @@ import {
   realLength,
 } from './plan.js';
 import { applyTimelinePlan, buildTimelinePageData, markTimelineHighlights, prependDayHighlights, renderArticleHtml, renderGovReportHtml, renderMediaSummaryHtml, renderTimelineHtml, timelineMaterialBriefs } from './render.js';
-import { adoptSmallerFile, probe, rmQuiet, sliceAudio, toAudio, toPlayback, videoPoster } from './media.js';
+import { adoptSmallerFile, probe, validateConversion, verifyLegacyPlayback, rmQuiet, sliceAudio, toAudio, toPlayback, videoPoster } from './media.js';
 import { applyPlanBudget, buildExpenseData, dateOnly, safeJson } from './util.js';
 
 const MAX_ATTEMPTS = 3;
@@ -107,10 +106,38 @@ export function assetDir(filesDir, activityId) {
   return path.join(filesDir, 'activities', String(activityId));
 }
 
+export async function cleanExpiredUploads(pool, filesDir) {
+  const tmp = path.join(filesDir, 'activities', '_tmp');
+  const [expired] = await pool.query('SELECT id FROM upload_sessions WHERE expires_at <= NOW() ORDER BY expires_at LIMIT 200');
+  for (const { id } of expired) {
+    if (!/^[a-f0-9]{32}$/.test(id)) continue;
+    await fsp.rm(path.join(tmp, id), { recursive: true, force: true });
+    await fsp.rm(path.join(tmp, `${id}-full`), { force: true });
+    await pool.query('DELETE FROM upload_sessions WHERE id = ? AND expires_at <= NOW()', [id]);
+  }
+  // 旧版本可能先删会话再退出，留下没有数据库记录的目录或合并文件。
+  const entries = await fsp.readdir(tmp).catch((error) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  for (const name of entries) {
+    const match = /^([a-f0-9]{32})(?:-full)?$/.exec(name);
+    if (!match) continue;
+    const file = path.join(tmp, name);
+    const stat = await fsp.stat(file).catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (!stat || Date.now() - stat.mtimeMs < 3 * 86400_000) continue;
+    const [rows] = await pool.query('SELECT id FROM upload_sessions WHERE id = ?', [match[1]]);
+    if (!rows.length) await fsp.rm(file, { recursive: true, force: true });
+  }
+}
+
 export function createActivityWorker(pool, { filesDir = process.env.FILES_DIR || '/data/files', intervalMs = 3000 } = {}) {
   let timer = null;
   let busy = false;
   let stopped = false;
+  let nextCleanup = 0;
 
   async function claim() {
     const conn = await pool.getConnection();
@@ -218,106 +245,60 @@ export function createActivityWorker(pool, { filesDir = process.env.FILES_DIR ||
     return { model: r.model, tokens: r.tokens, cost: r.cost };
   }
 
-  async function keepCompressedAudio(asset, compactName) {
-    const dir = assetDir(filesDir, asset.activity_id);
-    const adopted = await adoptSmallerFile(dir, asset.stored_name, compactName);
-    if (!adopted.replaced) return adopted;
-    await pool.query('UPDATE activity_assets SET stored_name = ?, mime = ?, size = ? WHERE id = ?', [
-      adopted.name,
-      'audio/mpeg',
-      adopted.size,
-      asset.id,
-    ]);
-    return adopted;
-  }
-
-  async function handleAudio(job, asset, tmpDir) {
+  async function handleMedia(asset, tmpDir, job) {
     const dir = assetDir(filesDir, asset.activity_id);
     const input = path.join(dir, asset.stored_name);
-    const compactName = `c_${path.parse(asset.stored_name).name}.mp3`;
-    await setStep(job, '压缩音轨');
-    const audio = path.join(dir, compactName);
-    await toAudio(input, audio);
-    await setStep(job, '语音转写');
-    const r = await transcribeLong(audio, tmpDir);
-    const adopted = await keepCompressedAudio(asset, compactName);
-    const kept = path.join(dir, adopted.name);
-    if (r.skipped) {
-      // ASR 未配置/不可用：压缩已完成，素材标记 ready 并说明原因，时长照常回填
-      const info = await probe(kept);
-      await pool.query("UPDATE activity_assets SET status = 'ready', status_note = ?, duration = COALESCE(?, duration) WHERE id = ?", [
-        r.reason || null,
-        info?.duration ?? null,
-        asset.id,
-      ]);
-      return { skipped: true, compressed: adopted.replaced, size: adopted.size };
-    }
-    await saveTranscript(asset.id, r);
-    const info = await probe(kept);
-    await pool.query("UPDATE activity_assets SET status = 'ready', status_note = NULL, ai_text = ?, duration = COALESCE(?, duration) WHERE id = ?", [
-      String(r.text || '').slice(0, 20000) || null,
-      info?.duration ?? null,
-      asset.id,
-    ]);
-    return { chars: (r.text || '').length, engine: r.engine, compressed: adopted.replaced, size: adopted.size };
-  }
+    const video = asset.kind === 'video';
+    const name = video ? `video-${asset.id}.mp4` : `audio-${asset.id}.mp3`;
+    const output = path.join(dir, name);
+    const info = await probe(input);
+    if (!info?.duration) throw new Error('无法读取素材时长');
 
-  async function handleVideo(job, asset, tmpDir) {
-    const dir = assetDir(filesDir, asset.activity_id);
-    const input = path.join(dir, asset.stored_name);
-    const base = path.parse(asset.stored_name).name;
-
-    await setStep(job, '生成 720p 播放版');
-    const playbackName = `p_${base}.mp4`;
-    const playback = path.join(dir, playbackName);
-    if (!fs.existsSync(playback)) await toPlayback(input, playback);
-    await pool.query('UPDATE activity_assets SET playback_name = ? WHERE id = ?', [playbackName, asset.id]);
-
-    await setStep(job, '抽取封面');
-    const posterName = `t_${base}.jpg`;
-    try {
-      await videoPoster(input, path.join(dir, posterName));
-      await pool.query('UPDATE activity_assets SET thumb_name = ? WHERE id = ?', [posterName, asset.id]);
-    } catch {
-      // 封面失败不影响主流程
+    // 只有成功编码并校验的文件才能进入主目录。重试时覆盖中断的临时文件。
+    if (asset.stored_name !== name) {
+      const staged = path.join(tmpDir, name);
+      await setStep(job, video ? '生成播放版' : '压缩音轨');
+      if (video) await toPlayback(input, staged);
+      else await toAudio(input, staged);
+      await validateConversion(info, staged, asset.kind);
+      await fsp.rename(staged, output);
     }
 
-    await setStep(job, '抽取音轨');
-    const audio = path.join(tmpDir, 'audio.mp3');
-    await toAudio(input, audio);
+    let poster = asset.thumb_name;
+    if (video && !poster) {
+      const posterName = `t_${asset.id}.jpg`;
+      try {
+        const staged = path.join(tmpDir, posterName);
+        await videoPoster(output, staged);
+        await fsp.rename(staged, path.join(dir, posterName));
+        poster = posterName;
+      } catch {
+        // 封面是可选的
+      }
+    }
+    let transcript = { skipped: true, reason: info.hasAudio ? '未配置云端语音转写' : '视频没有音轨' };
+    if (info.hasAudio && aiConfig().asr) {
+      await setStep(job, '语音转写');
+      let audio = output;
+      if (video) {
+        audio = path.join(tmpDir, 'speech.mp3');
+        await toAudio(input, audio);
+      }
+      transcript = await transcribeLong(audio, tmpDir);
+      if (!transcript.skipped) await saveTranscript(asset.id, transcript);
+    }
 
-    await setStep(job, '语音转写');
-    const r = await transcribeLong(audio, tmpDir);
-    await setStep(job, '去掉较大的视频文件');
-    const adopted = await adoptSmallerFile(dir, asset.stored_name, playbackName);
-    const keptName = adopted.name;
-    if (adopted.replaced) {
-      await pool.query('UPDATE activity_assets SET stored_name = ?, mime = ?, size = ?, playback_name = ? WHERE id = ?', [
-        playbackName,
-        'video/mp4',
-        adopted.size,
-        playbackName,
-        asset.id,
-      ]);
-    } else {
-      await pool.query('UPDATE activity_assets SET playback_name = NULL, size = ? WHERE id = ?', [adopted.size, asset.id]);
-    }
-    const info = await probe(path.join(dir, keptName));
-    if (r.skipped) {
-      await pool.query("UPDATE activity_assets SET status = 'ready', status_note = ?, duration = COALESCE(?, duration) WHERE id = ?", [
-        r.reason || null,
-        info?.duration ?? null,
-        asset.id,
-      ]);
-      return { skipped: true, transcoded: true, compressed: adopted.replaced, size: adopted.size };
-    }
-    await saveTranscript(asset.id, r);
-    await pool.query("UPDATE activity_assets SET status = 'ready', status_note = NULL, ai_text = ?, duration = COALESCE(?, duration) WHERE id = ?", [
-      String(r.text || '').slice(0, 20000) || null,
-      info?.duration ?? null,
-      asset.id,
-    ]);
-    return { chars: (r.text || '').length, transcoded: true, compressed: adopted.replaced, duration: info?.duration ?? null, size: adopted.size };
+    const adopted = await adoptSmallerFile(dir, asset.stored_name, name, async (chosen) => {
+      const converted = chosen.name === name;
+      await pool.query(
+        `UPDATE activity_assets SET stored_name = ?, size = ?, mime = ?, playback_name = ?, thumb_name = ?,
+         duration = ?, status = 'ready', status_note = ?, ai_text = COALESCE(?, ai_text) WHERE id = ?`,
+        [chosen.name, chosen.size, converted ? (video ? 'video/mp4' : 'audio/mpeg') : asset.mime,
+          video && converted ? name : null, poster, info.duration, transcript.reason || null,
+          transcript.text?.slice(0, 20000) || null, asset.id]
+      );
+    });
+    return { skipped: Boolean(transcript.skipped), compressed: adopted.replaced, size: adopted.size, duration: info.duration };
   }
 
   async function handleSummary(job) {
@@ -1051,8 +1032,7 @@ export function createActivityWorker(pool, { filesDir = process.env.FILES_DIR ||
     await fsp.mkdir(tmpDir, { recursive: true });
     try {
       if (job.kind === 'image_describe') return await handleImage(job, asset);
-      if (job.kind === 'audio_transcribe') return await handleAudio(job, asset, tmpDir);
-      if (job.kind === 'video_prepare') return await handleVideo(job, asset, tmpDir);
+      if (job.kind === 'audio_transcribe' || job.kind === 'video_prepare') return await handleMedia(asset, tmpDir, job);
       if (job.kind === 'doc_extract') return await handleDocExtract(job, asset);
       throw new Error(`未知任务类型：${job.kind}`);
     } finally {
@@ -1078,23 +1058,23 @@ export function createActivityWorker(pool, { filesDir = process.env.FILES_DIR ||
     const [rows] = await pool.query(
       `SELECT id, activity_id, kind, stored_name, playback_name
        FROM activity_assets
-       WHERE playback_name IS NOT NULL AND playback_name <> stored_name AND kind IN ('image','video')`
+       WHERE status = 'ready' AND playback_name IS NOT NULL AND playback_name <> stored_name AND kind IN ('image','video')`
     );
     for (const row of rows) {
       const dir = assetDir(filesDir, row.activity_id);
       try {
-        const adopted = await adoptSmallerFile(dir, row.stored_name, row.playback_name);
-        if (adopted.replaced) {
-          await pool.query('UPDATE activity_assets SET stored_name = ?, mime = ?, size = ?, playback_name = ? WHERE id = ?', [
-            adopted.name,
-            row.kind === 'image' ? 'image/jpeg' : 'video/mp4',
-            adopted.size,
-            adopted.name,
-            row.id,
-          ]);
-        } else {
-          await pool.query('UPDATE activity_assets SET playback_name = NULL, size = ? WHERE id = ?', [adopted.size, row.id]);
+        const candidate = path.join(dir, row.playback_name);
+        if (row.kind === 'video') {
+          await validateConversion(await probe(path.join(dir, row.stored_name)), candidate, 'video');
         }
+        await verifyLegacyPlayback(candidate, row.kind);
+        await adoptSmallerFile(dir, row.stored_name, row.playback_name, async (chosen) => {
+          await pool.query(
+            'UPDATE activity_assets SET stored_name = ?, mime = COALESCE(?, mime), size = ?, playback_name = ? WHERE id = ?',
+            [chosen.name, chosen.replaced ? (row.kind === 'image' ? 'image/jpeg' : 'video/mp4') : null,
+              chosen.size, chosen.replaced ? chosen.name : null, row.id]
+          );
+        });
       } catch (e) {
         console.warn('[activity-ai] 压缩去重跳过', row.id, e.message);
       }
@@ -1105,6 +1085,10 @@ export function createActivityWorker(pool, { filesDir = process.env.FILES_DIR ||
     if (busy || stopped) return;
     busy = true;
     try {
+      if (Date.now() >= nextCleanup) {
+        nextCleanup = Date.now() + 3600_000;
+        await cleanExpiredUploads(pool, filesDir).catch((e) => console.warn('[activity-worker] 分片清理失败', e.message));
+      }
       // 一次最多连做 3 个任务，避免长时间占用事件循环
       for (let i = 0; i < 3; i++) {
         const worked = await tick();

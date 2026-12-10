@@ -62,6 +62,8 @@ services:
   activity-worker:
     image: zhongju-card-api
     command: ["node", "src/worker.js"]
+    healthcheck:
+      disable: true
     container_name: zhongju-activity-worker
     restart: unless-stopped
     depends_on:

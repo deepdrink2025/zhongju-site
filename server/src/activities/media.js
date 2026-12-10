@@ -136,28 +136,93 @@ export async function probe(file) {
     const bin = await requireFfprobe();
     const { out } = await run(
       bin,
-      ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-show_entries', 'format=duration', '-of', 'json', file],
+      ['-v', 'error', '-show_entries', 'stream=codec_type,width,height:format=duration,format_name', '-of', 'json', file],
       60000
     );
-    const data = JSON.parse(out || '{}');
-    const v = (data.streams || [])[0] || {};
+    const data = JSON.parse(out);
+    const streams = data.streams || [];
+    const video = streams.find((stream) => stream.codec_type === 'video');
     const duration = Number(data.format?.duration);
     return {
-      duration: Number.isFinite(duration) ? Math.round(duration * 100) / 100 : null,
-      width: v.width || null,
-      height: v.height || null,
+      duration: Number.isFinite(duration) ? duration : null,
+      width: video?.width || null,
+      height: video?.height || null,
+      hasAudio: streams.some((stream) => stream.codec_type === 'audio'),
+      format: data.format?.format_name || '',
     };
   } catch {
-    // 纯音频没有视频流时 ffprobe 可能返回空，再试一次只取时长
-    try {
-      const bin = await requireFfprobe();
-      const { out } = await run(bin, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'json', file], 60000);
-      const duration = Number(JSON.parse(out || '{}').format?.duration);
-      return { duration: Number.isFinite(duration) ? Math.round(duration * 100) / 100 : null, width: null, height: null };
-    } catch {
-      return null;
-    }
+    return null;
   }
+}
+
+export async function validateConversion(inputInfo, output, kind) {
+  const info = await probe(output);
+  if (!inputInfo?.duration || !info?.duration ||
+      Math.abs(info.duration - inputInfo.duration) > Math.min(1, inputInfo.duration * 0.1) + 0.1 ||
+      (kind === 'video' && (!info.width || inputInfo.hasAudio !== info.hasAudio)) ||
+      (kind === 'audio' && !info.hasAudio)) {
+    throw new MediaError('invalid_conversion', '转码后的媒体流或时长不完整');
+  }
+}
+
+// 旧版直接写最终路径，进程中断时可能留下有完整头部、但媒体数据残缺的文件。
+export async function verifyLegacyPlayback(file, kind) {
+  if (kind === 'image') {
+    if (await rasterMime(file) !== 'image/jpeg') throw new MediaError('invalid_conversion', '缺少 JPEG 展示图');
+    await sharp(file, { failOn: 'warning' }).stats();
+    return;
+  }
+  const bin = await requireFfmpeg();
+  await run(bin, ['-v', 'error', '-xerror', '-i', file, '-map', '0:v:0', '-map', '0:a?', '-f', 'null', '-'], 60 * 60 * 1000);
+}
+
+/** 只按解码器识别的栅格格式设置内联响应类型，旧数据走同样的检查。 */
+export async function rasterMime(file) {
+  const types = { jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', heif: 'image/heif' };
+  try {
+    const { format } = await sharp(file).metadata();
+    return types[format] || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function isPdf(file) {
+  const handle = await fsp.open(file, 'r');
+  try {
+    const header = Buffer.alloc(8);
+    const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    return bytesRead === 8 && /^%PDF-[12]\.\d$/.test(header.toString('ascii'));
+  } finally {
+    await handle.close();
+  }
+}
+
+export function containerMime(info, kind) {
+  const formats = (info?.format || '').split(',');
+  if (kind === 'video' && info?.width) {
+    if (formats.includes('mp4')) return 'video/mp4';
+    if (formats.includes('webm')) return 'video/webm';
+    if (formats.includes('avi')) return 'video/x-msvideo';
+  }
+  if (kind === 'audio' && info?.hasAudio) {
+    if (formats.includes('mp4')) return 'audio/mp4';
+    if (formats.includes('mp3')) return 'audio/mpeg';
+    if (formats.includes('wav')) return 'audio/wav';
+    if (formats.includes('ogg')) return 'audio/ogg';
+    if (formats.includes('flac')) return 'audio/flac';
+    if (formats.includes('aac')) return 'audio/aac';
+    if (formats.includes('webm')) return 'audio/webm';
+  }
+  return null;
+}
+
+export async function imageVariant(dir, asset, variant) {
+  if (asset.kind !== 'image') return null;
+  const name = (variant === 'thumb' ? asset.thumb_name : asset.playback_name) || asset.stored_name;
+  const file = path.join(dir, name);
+  const mime = await rasterMime(file);
+  return mime ? { file, mime } : null;
 }
 
 /** 生成 720p H.264 播放版：浏览器可直接播放，移动端流量友好 */
@@ -203,16 +268,17 @@ export async function sliceAudio(input, outDir, seconds = 600) {
  * 压缩结果明显更小才留下，并删掉更大的那一份。
  * 图片、录音、视频都只保留一份主文件，避免原片和压缩版叠在磁盘上。
  */
-export async function adoptSmallerFile(dir, originalName, smallerName) {
+export async function adoptSmallerFile(dir, originalName, smallerName, persist) {
   const original = path.join(dir, originalName);
   const smaller = path.join(dir, smallerName);
   const [rawStat, smallStat] = await Promise.all([fsp.stat(original), fsp.stat(smaller)]);
-  if (!smallStat.size || smallStat.size >= rawStat.size) {
-    if (smallerName !== originalName) await fsp.unlink(smaller).catch(() => {});
-    return { replaced: false, size: rawStat.size, name: originalName };
-  }
-  await fsp.unlink(original);
-  return { replaced: true, size: smallStat.size, name: smallerName };
+  const replaced = smallerName !== originalName && smallStat.size > 0 && smallStat.size < rawStat.size;
+  const chosen = replaced
+    ? { replaced, size: smallStat.size, name: smallerName }
+    : { replaced, size: rawStat.size, name: originalName };
+  await persist(chosen);
+  if (smallerName !== originalName) await fsp.rm(replaced ? original : smaller, { force: true });
+  return chosen;
 }
 
 /** 图片两档尺寸：缩略图 / 展示图。展示图更小则替换原图 */

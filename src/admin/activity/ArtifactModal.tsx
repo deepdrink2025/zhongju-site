@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import Modal from '../components/Modal';
-import { activityApi, artifactDocxUrl, artifactPdfUrl, artifactPublicUrl, needsSensitiveConfirm } from '../api';
+import { activityApi, downloadActivityFile, artifactDocxUrl, artifactPdfUrl, artifactPublicUrl, needsSensitiveConfirm } from '../api';
 
 interface ArtifactPreview {
   html: string;
@@ -145,14 +145,13 @@ export default function ArtifactModal({
   }
 
   /** 把整页 HTML 存成本地文件：宣传页可直接发群/挂官网，汇报材料可打印附报 */
-  function downloadHtml() {
+  async function downloadHtml() {
     if (!artifact) return;
-    const blob = new Blob([artifact.html], { type: 'text/html;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `${artifact.title}.html`;
-    a.click();
-    URL.revokeObjectURL(a.href);
+    try {
+      await downloadActivityFile(`/artifacts/${artifact.id}/html`, `${artifact.title}.html`);
+    } catch (error) {
+      setMsg((error as Error).message);
+    }
   }
 
   /** 复制公开分享链接：免登录可访问，下架后自动失效（gov_report 只做下载，不提供公开链接） */

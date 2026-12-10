@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api as apiRoot, contractApi as api } from '../api';
 import Modal from '../components/Modal';
-import { ROLE_LABELS, roleText, rolesOf } from '../types';
+import { roleText, rolesOf } from '../types';
 import type { LoginLogRow, UserRow } from '../types';
 import { useAuth } from '../auth';
 

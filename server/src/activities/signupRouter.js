@@ -6,11 +6,11 @@
  */
 import express from 'express';
 import path from 'node:path';
-import fs from 'node:fs';
 import ExcelJS from 'exceljs';
 import * as a from '../auth.js';
 import { WindowLimiter } from '../security.js';
-import { createAccess } from './access.js';
+import { createAccess, withTransaction } from './access.js';
+import { imageVariant } from './media.js';
 import { assetDir } from './worker.js';
 import * as s from './signup.js';
 
@@ -94,8 +94,8 @@ export function createSignupRouter(pool, opts = {}) {
   const clientIp = (req) => str(req.headers['x-forwarded-for']).split(',')[0].trim() || req.ip || '';
 
   // ---------- 内部工具 ----------
-  async function loadForm(activityId) {
-    const [rows] = await pool.query('SELECT * FROM activity_signup_forms WHERE activity_id = ?', [activityId]);
+  async function loadForm(activityId, db = pool) {
+    const [rows] = await db.query('SELECT * FROM activity_signup_forms WHERE activity_id = ?', [activityId]);
     return rows[0] || null;
   }
 
@@ -167,64 +167,65 @@ export function createSignupRouter(pool, opts = {}) {
 
   // 保存报名设置：POST / PUT 同一套语义（upsert）
   const saveSignupForm = async (req, res, next) => {
-    const conn = await pool.getConnection();
     try {
-      const prev = await loadForm(req.activity.id);
-      const [[{ n }]] = await pool.query(
-        'SELECT COUNT(*) AS n FROM activity_signup_entries WHERE activity_id = ? AND deleted_at IS NULL',
-        [req.activity.id]
-      );
-      const hasEntries = Number(n) > 0;
-      const { errors, values } = s.validateFormInput(req.body, {
-        prevFields: prev ? s.safeParseFields(prev.fields) : [],
-        hasEntries,
+      const { token, values } = await withTransaction(pool, async (conn) => {
+        const [[activity]] = await conn.query('SELECT signup_token FROM activities WHERE id = ? FOR UPDATE', [req.activity.id]);
+        const prev = await loadForm(req.activity.id, conn);
+        const [[{ n }]] = await conn.query(
+          'SELECT COUNT(*) AS n FROM activity_signup_entries WHERE activity_id = ? AND deleted_at IS NULL',
+          [req.activity.id]
+        );
+        const hasEntries = Number(n) > 0;
+        const { errors, values } = s.validateFormInput(req.body, {
+          prevFields: prev ? s.safeParseFields(prev.fields) : [],
+          hasEntries,
+        });
+        if (errors.length) throw err(400, errors.join('；'));
+
+        const token = activity.signup_token || s.makeSignupToken();
+        const status = prev ? prev.status : 'open';
+
+        if (!prev) {
+          await conn.query(
+            `INSERT INTO activity_signup_forms
+               (activity_id, intro, fields, capacity, need_review, group_enabled, group_max, open_at, close_at, times_utc, status, success_note, created_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+            [
+              req.activity.id,
+              values.intro,
+              JSON.stringify(values.fields),
+              values.capacity,
+              values.need_review,
+              values.group_enabled,
+              values.group_max,
+              values.open_at,
+              values.close_at,
+              status,
+              values.success_note,
+              req.user.id,
+            ]
+          );
+        } else {
+          await conn.query(
+            `UPDATE activity_signup_forms SET intro = ?, fields = ?, capacity = ?, need_review = ?, group_enabled = ?,
+               group_max = ?, open_at = ?, close_at = ?, times_utc = 1, success_note = ? WHERE id = ?`,
+            [
+              values.intro,
+              JSON.stringify(values.fields),
+              values.capacity,
+              values.need_review,
+              values.group_enabled,
+              values.group_max,
+              values.open_at,
+              values.close_at,
+              values.success_note,
+              prev.id,
+            ]
+          );
+        }
+        await conn.query('UPDATE activities SET need_signup = 1, signup_token = ? WHERE id = ?', [token, req.activity.id]);
+        return { token, values };
       });
-      if (errors.length) throw err(400, errors.join('；'));
-
-      const token = await ensureToken(req.activity);
-      const status = prev ? prev.status : 'open';
-
-      await conn.beginTransaction();
-      if (!prev) {
-        await conn.query(
-          `INSERT INTO activity_signup_forms
-             (activity_id, intro, fields, capacity, need_review, group_enabled, group_max, open_at, close_at, status, success_note, created_by)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            req.activity.id,
-            values.intro,
-            JSON.stringify(values.fields),
-            values.capacity,
-            values.need_review,
-            values.group_enabled,
-            values.group_max,
-            values.open_at,
-            values.close_at,
-            status,
-            values.success_note,
-            req.user.id,
-          ]
-        );
-      } else {
-        await conn.query(
-          `UPDATE activity_signup_forms SET intro = ?, fields = ?, capacity = ?, need_review = ?, group_enabled = ?,
-             group_max = ?, open_at = ?, close_at = ?, success_note = ? WHERE id = ?`,
-          [
-            values.intro,
-            JSON.stringify(values.fields),
-            values.capacity,
-            values.need_review,
-            values.group_enabled,
-            values.group_max,
-            values.open_at,
-            values.close_at,
-            values.success_note,
-            prev.id,
-          ]
-        );
-      }
-      await conn.query('UPDATE activities SET need_signup = 1, signup_token = ? WHERE id = ?', [token, req.activity.id]);
-      await conn.commit();
 
       await addLog(req.activity.id, req.user.id, 'signup_save', {
         fields: values.fields.length,
@@ -240,10 +241,7 @@ export function createSignupRouter(pool, opts = {}) {
         url: `${publicBase(req)}/signup/${token}`,
       });
     } catch (e) {
-      await conn.rollback().catch(() => {});
       next(e);
-    } finally {
-      conn.release();
     }
   };
 
@@ -628,12 +626,12 @@ export function createSignupRouter(pool, opts = {}) {
       const asset = assets[0];
       if (!asset) throw err(404, '没有封面图');
       const dir = assetDir(FILES_DIR, asset.activity_id);
-      const name = asset.playback_name || asset.stored_name;
-      const file = path.join(dir, name);
-      if (!fs.existsSync(file)) throw err(404, '封面图已丢失');
-      res.setHeader('Content-Type', 'image/jpeg');
-      res.setHeader('Cache-Control', 'public, max-age=600');
-      fs.createReadStream(file).pipe(res);
+      const image = await imageVariant(dir, asset, 'display');
+      if (!image) throw err(404, '没有可展示的封面');
+      res.set('Content-Type', image.mime);
+      res.set('X-Content-Type-Options', 'nosniff');
+      res.set('Cache-Control', 'no-store');
+      res.sendFile(path.resolve(image.file), (error) => { if (error) next(error); });
     } catch (e) {
       next(e);
     }
@@ -681,7 +679,7 @@ export function createSignupRouter(pool, opts = {}) {
         // 锁表单行，串行化名额判断，避免并发超卖
         const [lockRows] = await conn.query('SELECT * FROM activity_signup_forms WHERE id = ? FOR UPDATE', [row.id]);
         const locked = lockRows[0];
-        if (!locked || locked.status !== 'open') throw err(400, '报名已结束');
+        if (!s.signupState(locked).open) throw err(400, '报名已结束');
 
         if (locked.capacity != null) {
           const [[{ used }]] = await conn.query(
@@ -741,18 +739,19 @@ export function createSignupRouter(pool, opts = {}) {
           codes.push(code);
         }
         await conn.commit();
-        await addLog(row.activity_id, null, 'signup_submit', {
-          codes,
-          count,
-          names: rows.map((r) => r.name),
-          batch: batchCode,
-        });
       } catch (e) {
         await conn.rollback().catch(() => {});
         throw e;
       } finally {
         conn.release();
       }
+
+      await addLog(row.activity_id, null, 'signup_submit', {
+        codes,
+        count,
+        names: rows.map((r) => r.name),
+        batch: batchCode,
+      });
 
       const stats = await statsOf(row.activity_id, row);
       res.json({

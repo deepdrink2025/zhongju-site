@@ -22,6 +22,21 @@ export function activityEditable(user, row) {
   return hasRole(user, 'activity_admin') && row.owner_user_id === user.id;
 }
 
+export async function withTransaction(pool, operation) {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const result = await operation(conn);
+    await conn.commit();
+    return result;
+  } catch (error) {
+    await conn.rollback().catch(() => {});
+    throw error;
+  } finally {
+    conn.release();
+  }
+}
+
 export function createAccess(pool) {
   /**
    * 打开某一场活动：主管理员任意场次；活动管理员只能打开自己创建的。

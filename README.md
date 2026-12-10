@@ -64,7 +64,7 @@ npm install && npm --prefix server install
 | 名片管理 | `/admin/cards` | 主管理员与业务员可用；生成/编辑本人名片，主管理员另有「全部名片」 |
 | 合同管理 | `/admin/contracts` | 合同台账、统计看板、附件、回收站 |
 | 合同详情 | `/admin/contracts/:id` | 单个合同的信息、附件、日志 |
-| 用户管理 | `/admin/users` | 主管理员与合同管理员可用（新建账号仅主管理员） |
+| 用户管理 | `/admin/users` | 仅主管理员可用 |
 
 后台不在官网任何导航中展示（`noindex`），直接输入网址或收藏进入。登录后 **12 小时内免登录**，会话保存在服务端，退出可撤销。
 
@@ -95,7 +95,7 @@ npm install && npm --prefix server install
 | 活动管理员 `activity_admin` | 活动管理 | 登录后直接进入活动列表。可以创建并管理自己的活动；别人创建的活动只在列表里查看 |
 | 两个角色同时授予 | 合同管理、活动管理 | 两个菜单都能看到。活动仍只能修改自己创建的 |
 
-> 账号管理：主管理员可新建账号、改角色、重置密码、停用账号；合同管理员可查看账号列表与登录日志。合同业务负责人在 `contract_owners` 档案里，不是登录账号。
+> 账号管理：主管理员可新建账号、改角色、重置密码、停用账号、查看账号列表与登录日志。合同业务负责人在 `contract_owners` 档案里，不是登录账号。
 
 ---
 
@@ -280,7 +280,7 @@ python3 verify-deployment.py --base-url https://example.com
 | GET | /api/auth/me | 登录 | 当前账号信息 |
 | POST | /api/auth/password | 登录 | 修改本人密码（原密码校验） |
 | POST | /api/auth/logout | 登录 | 撤销当前会话 |
-| GET | /api/auth/login-logs | admin / contract_admin | 最近 100 条登录日志 |
+| GET | /api/auth/login-logs | admin | 最近 100 条登录日志 |
 
 名片（`/api/*`）：
 
@@ -297,7 +297,7 @@ python3 verify-deployment.py --base-url https://example.com
 | GET | /api/quota | 登录 | 本账号当日配额与重置时间 |
 | GET | /api/health | 公开 | 健康检查 |
 
-合同（`/api/contract/*`）：合同与客户 CRUD、`/contracts/stats` 统计、`/contracts/export` 导出、附件上传下载、`/users` 账号管理。业务员只能看到本人负责的合同，金额字段脱敏。
+合同（`/api/contract/*`）：合同与客户 CRUD、`/contracts/stats` 统计、`/contracts/export` 导出、附件上传下载、`/users` 账号管理。合同管理员可查看全部合同及金额。
 
 ---
 
@@ -305,15 +305,17 @@ python3 verify-deployment.py --base-url https://example.com
 
 公司内部业务合同台账，与本项目**共用同一个 Express 进程（`/api/contract/*`）、同一个 MySQL 库（zhongju_cards）、同一套前端构建与同一套账号体系**，入口在后台「合同管理」。
 
-- **角色**：见「四、角色与权限」；业务员（`staff`）现在也可登录，只能看到本人负责的合同且金额脱敏
+- **角色**：见「四、角色与权限」；业务负责人由合同模块单独维护，不作为登录账号
 - **数据表**：`users`、`contract_sessions`、`contract_customers`、`contracts`、`contract_files`、`contract_logs`、`contract_login_logs`（服务端启动时自动建表）
 - **附件**：Docker volume `contract-files`（api 容器 `/data/files`），单文件 ≤10MB，仅 PDF/JPG/PNG
 - **功能**：合同台账（搜索/类型/状态/负责人筛选、导出 Excel）、统计看板（在履行/本月新签/30天内到期/已到期 + 三大类分类）、附件在线预览（PDF/图片）与下载、回收站（删除合同仅管理员可见、可恢复）、操作日志、登录日志与账号锁定
 
-**首次初始化**：部署脚本已自动创建主管理员（`INIT_ADMIN_*`）。之后用该账号登录 `网址/admin`，在「用户管理」里创建合同管理员与业务员账号。
+**首次初始化**：部署脚本已自动创建主管理员（`INIT_ADMIN_*`）。之后用该账号登录 `网址/admin`，在「用户管理」里分配合同管理员和活动管理员权限。
 
 ---
 
 ## 十、安全修复与升级
 
 统一后台方案见 [`docs/unified-admin-plan.md`](docs/unified-admin-plan.md)，历史修复与数据迁移记录见 [`docs/security-fixes.md`](docs/security-fixes.md)。开发环境需 Node.js 22.12+；Docker 使用 Node.js 24。运行 `npm ci`、`npm --prefix server ci` 后执行 `npm test` 与 `npm run build`。
+
+运行完整 MySQL 集成测试需要 ffmpeg、ffprobe 和一个空的 MySQL 测试库。设置 `DB_HOST`、`DB_PORT`、`DB_USER`、`DB_PASSWORD` 和 `DB_NAME`（格式为 `zhongju_test_` 加至少八位十六进制字符），然后执行 `RUN_MYSQL_INTEGRATION=1 npm --prefix server run test:mysql`。测试依次验证历史数据迁移、名片、合同、活动和报名。

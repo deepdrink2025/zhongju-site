@@ -9,7 +9,7 @@
     "worker": "node src/worker.js",
     "dev": "node --watch src/index.js",
     "test": "node test/smoke.mjs && node --test test/security.test.mjs && node --test test/contracts.smoke.mjs && node --test test/activities.unit.mjs && node --test test/signup.unit.mjs && node --test test/plan.unit.mjs",
-    "test:mysql": "node test/mysql-integration.mjs"
+    "test:mysql": "node test/mysql-integration.mjs && RUN_ACTIVITY_INTEGRATION=1 RUN_SIGNUP_INTEGRATION=1 node --test --test-concurrency=1 test/activities.integration.mjs test/signup.integration.mjs"
   },
   "dependencies": {
     "docx": "^9.16.0",

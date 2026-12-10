@@ -65,7 +65,7 @@ ASR_FORMAT=text
 
 `ASR_FORMAT=text` 时请求里只有音频文件和模型名。SenseVoice 多带 `language` 或 `response_format` 会直接拒绝。它返回整段文字，没有逐句时间。录音会先压成 64kbps 单声道 MP3，再按 10 分钟切开，单段低于它的 1 小时、50MB 限制。
 
-转写地址和文本地址不同时，必须单独填写 `ASR_KEY`。程序不会把智谱的钥匙拿去调用硅基流动。没有钥匙时保持 `ASR_PROVIDER=off`。
+转写地址和文本地址不同时，必须单独填写 `ASR_KEY`。视觉地址和文本地址不同时，也要填写 `AI_VISION_KEY`。程序不会把智谱的钥匙拿去调用硅基流动。没有钥匙时保持 `ASR_PROVIDER=off`。
 
 本机预览的 `server/.env.run` 里，语音几行是注释。填入钥匙并去掉注释后，重启接口和活动处理进程才会开始转写。
 
