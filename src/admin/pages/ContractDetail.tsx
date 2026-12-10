@@ -11,6 +11,7 @@ import {
   fmtDate,
   fmtMoney,
   fmtSize,
+  rolesOf,
 } from '../types';
 import type { Contract, FileRow, LogRow } from '../types';
 import { useAuth } from '../auth';
@@ -174,7 +175,7 @@ export default function ContractDetail() {
   const [preview, setPreview] = useState<{ url: string; name: string; kind: 'pdf' | 'img' } | null>(null);
 
   // 管理级角色：主管理员 / 合同管理员，可执行全部合同操作
-  const isAdmin = user!.role === 'admin' || user!.role === 'contract_admin';
+  const isAdmin = rolesOf(user).includes('admin') || rolesOf(user).includes('contract_admin');
   const canEdit = isAdmin;
   // 生效中 / 已续签的合同都可编辑、终止；已终止的合同只保留删除/查看
   const isActiveLike = contract?.status === 'active' || contract?.status === 'renewed';

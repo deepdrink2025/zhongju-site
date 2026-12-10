@@ -21,6 +21,8 @@ export interface Activity {
   owner_user_id: number;
   owner_name: string | null;
   role: string | null;
+  /** 主管理员恒为 true；活动管理员只有自己创建的活动为 true */
+  can_edit?: boolean;
   asset_count: number;
   artifact_count: number;
   pending_jobs: number;

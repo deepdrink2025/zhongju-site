@@ -123,7 +123,7 @@ export default function AdminCardList() {
     setUsersError('');
     try {
       const data = await contractApi<{ users: UserRow[] }>('/users');
-      setUsers(data.users.filter((u) => u.status === 'active' && u.role !== 'contract_admin'));
+      setUsers(data.users.filter((u) => u.status === 'active' && u.role === 'admin'));
     } catch (e) {
       setUsersError((e as Error).message || '账号列表加载失败');
     }

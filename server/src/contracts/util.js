@@ -1,9 +1,32 @@
 import crypto from 'node:crypto';
 
-// 账号角色：仅两种登录角色；业务员（合同业务负责人）档案在 contract_owners 表，不属于账号体系
-export const ROLES = ['admin', 'contract_admin'];
+// 能登录的角色。合同管理员与活动管理员可以同时授予，存在 users.role 里，用逗号分隔。
+// 主管理员独占，不和其他角色组合。业务员档案在 contract_owners，不属于账号。
+export const ROLES = ['admin', 'contract_admin', 'activity_admin'];
+export const MODULE_ROLES = ['contract_admin', 'activity_admin'];
 export const LOGIN_ROLES = ROLES;
-export const ROLE_LABELS = { admin: '主管理员', contract_admin: '合同管理员' };
+export const ROLE_LABELS = { admin: '主管理员', contract_admin: '合同管理员', activity_admin: '活动管理员' };
+
+/** 把库存的角色串或前端传来的数组收成有序列表。主管理员不和其他角色并存。 */
+export function parseRoles(value) {
+  const raw = Array.isArray(value) ? value : String(value || '').split(',');
+  const found = new Set(raw.map((item) => String(item || '').trim()).filter((item) => ROLES.includes(item)));
+  if (found.has('admin')) return ['admin'];
+  return MODULE_ROLES.filter((role) => found.has(role));
+}
+
+export function serializeRoles(value) {
+  return parseRoles(value).join(',');
+}
+
+export function hasRole(userOrRole, role) {
+  const value = userOrRole && typeof userOrRole === 'object' ? userOrRole.role : userOrRole;
+  return parseRoles(value).includes(role);
+}
+
+export function hasAnyRole(userOrRole, roles) {
+  return roles.some((role) => hasRole(userOrRole, role));
+}
 export const CONTRACT_TYPES = [
   '劳务派遣',
   '劳务外包',
@@ -55,7 +78,7 @@ export function sha256(data) {
 }
 
 export function canSeeMoney(role) {
-  return role === 'admin' || role === 'contract_admin';
+  return hasAnyRole(role, ['admin', 'contract_admin']);
 }
 
 function daysToExpiry(endDate, now) {

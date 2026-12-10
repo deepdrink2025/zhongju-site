@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, Navigate } from 'react-router-dom';
 import { api, contractApi } from '../api';
+import { adminHome, rolesOf } from '../types';
 import { useAuth } from '../auth';
 import type { StatsResponse } from '../types';
 
@@ -19,7 +20,8 @@ export default function Dashboard() {
 
   useEffect(() => {
     const tasks: Promise<unknown>[] = [];
-    if (user?.role === 'admin') {
+    const roles = rolesOf(user);
+    if (roles.includes('admin')) {
       tasks.push(
         api<{ quota: Quota }>('/quota')
           .then((d) => setQuota(d.quota))
@@ -32,11 +34,13 @@ export default function Dashboard() {
           .catch(() => setAllCards(null))
       );
     }
-    tasks.push(
-      contractApi<StatsResponse>('/contracts/stats')
-        .then(setStats)
-        .catch(() => setStats(null))
-    );
+    if (roles.includes('admin') || roles.includes('contract_admin')) {
+      tasks.push(
+        contractApi<StatsResponse>('/contracts/stats')
+          .then(setStats)
+          .catch(() => setStats(null))
+      );
+    }
     void Promise.allSettled(tasks);
   }, [user]);
 
@@ -48,12 +52,14 @@ export default function Dashboard() {
     </div>
   );
 
+  if (user && !rolesOf(user).includes('admin')) return <Navigate to={adminHome(user)} replace />;
+
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-xl font-bold text-slate-900">工作台</h1>
         <p className="mt-1 text-sm text-slate-500">
-          {user?.name}，欢迎回来。名片、合同与活动都在这个后台，右上角可修改密码。
+          {user?.name}，欢迎回来。右上角可修改密码。
         </p>
       </div>
 
@@ -66,24 +72,28 @@ export default function Dashboard() {
       </div>
 
       <div className="grid gap-4 lg:grid-cols-3">
-        {user?.role === 'admin' && (
+        {rolesOf(user).includes('admin') && (
           <Link to="/admin/cards" className="rounded-xl bg-white p-5 shadow-sm transition hover:shadow-md">
             <p className="font-semibold text-slate-900">名片管理</p>
             <p className="mt-1 text-sm text-slate-500">生成专属名片、编辑资料、管理短链与二维码</p>
           </Link>
         )}
-        <Link to="/admin/contracts" className="rounded-xl bg-white p-5 shadow-sm transition hover:shadow-md">
-          <p className="font-semibold text-slate-900">合同管理</p>
-          <p className="mt-1 text-sm text-slate-500">合同台账、续签、终止与附件归档</p>
-        </Link>
-        <Link to="/admin/activities" className="rounded-xl bg-white p-5 shadow-sm transition hover:shadow-md">
-          <p className="font-semibold text-slate-900">活动管理</p>
-          <p className="mt-1 text-sm text-slate-500">策划、素材、报名、总结与公开页</p>
-        </Link>
-        {(user?.role === 'admin' || user?.role === 'contract_admin') && (
+        {(rolesOf(user).includes('admin') || rolesOf(user).includes('contract_admin')) && (
+          <Link to="/admin/contracts" className="rounded-xl bg-white p-5 shadow-sm transition hover:shadow-md">
+            <p className="font-semibold text-slate-900">合同管理</p>
+            <p className="mt-1 text-sm text-slate-500">合同台账、续签、终止与附件归档</p>
+          </Link>
+        )}
+        {rolesOf(user).includes('admin') && (
+          <Link to="/admin/activities" className="rounded-xl bg-white p-5 shadow-sm transition hover:shadow-md">
+            <p className="font-semibold text-slate-900">活动管理</p>
+            <p className="mt-1 text-sm text-slate-500">策划、素材、报名、总结与公开页</p>
+          </Link>
+        )}
+        {(rolesOf(user).includes('admin') || rolesOf(user).includes('contract_admin')) && (
           <Link to="/admin/users" className="rounded-xl bg-white p-5 shadow-sm transition hover:shadow-md">
             <p className="font-semibold text-slate-900">用户管理</p>
-            <p className="mt-1 text-sm text-slate-500">登录账号与角色（主管理员 / 合同管理员）</p>
+            <p className="mt-1 text-sm text-slate-500">登录账号与角色（主管理员 / 合同管理员 / 活动管理员）</p>
           </Link>
         )}
       </div>

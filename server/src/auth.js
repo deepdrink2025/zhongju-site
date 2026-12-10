@@ -5,9 +5,9 @@
  * - 防护：IP 限流 + 账号级失败锁定 + 登录日志
  */
 import crypto from 'node:crypto';
-import { sha256, verifyPassword, TOKEN_EXPIRE_HOURS, ROLES } from './contracts/util.js';
+import { sha256, verifyPassword, TOKEN_EXPIRE_HOURS, ROLES, parseRoles, hasAnyRole } from './contracts/util.js';
 
-export const LOGIN_ROLES = ROLES; // 三种角色均可登录
+export const LOGIN_ROLES = ROLES; // 主管理员、合同管理员、活动管理员均可登录
 
 const WINDOW = 10 * 60 * 1000;
 const MAX_FAILS = Number(process.env.LOGIN_LIMIT || 10);
@@ -79,7 +79,7 @@ export async function doLogin(pool, username, password) {
   const ok =
     user &&
     user.status === 'active' &&
-    LOGIN_ROLES.includes(user.role) &&
+    parseRoles(user.role).some((role) => LOGIN_ROLES.includes(role)) &&
     verifyPassword(password, user.salt, user.password_hash);
   return ok ? user : null;
 }
@@ -138,6 +138,7 @@ export function authRequired(pool) {
         name: row.name,
         username: row.username,
         role: row.role,
+        roles: parseRoles(row.role),
         session_id: row.session_id,
       };
       next();
@@ -149,7 +150,7 @@ export function authRequired(pool) {
 
 export function requireRole(...roles) {
   return (req, res, next) => {
-    if (!req.user || !roles.includes(req.user.role)) {
+    if (!req.user || !hasAnyRole(req.user, roles)) {
       return res.status(403).json({ error: '没有权限执行此操作' });
     }
     next();

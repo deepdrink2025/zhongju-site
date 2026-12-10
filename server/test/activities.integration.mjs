@@ -52,11 +52,11 @@ async function api(pathName, opts = {}) {
 
 test.before(async () => {
   await ensureSchema();
-  // 只有 admin 是全局角色；另外两个用 contract_admin（非全局，必须靠成员关系才能看活动）
+  // 另外两个是活动管理员：能在列表里看到别人的活动，但不能打开
   for (const [name, username, role] of [
     ['主管理员', 'actadmin', 'admin'],
-    ['普通同事', 'outsider', 'contract_admin'],
-    ['只读同事', 'viewer1', 'contract_admin'],
+    ['活动管理员甲', 'outsider', 'activity_admin'],
+    ['活动管理员乙', 'viewer1', 'activity_admin'],
   ]) {
     const { salt, hash } = hashPassword(PASSWORD);
     await pool.query('INSERT INTO users (name, username, role, salt, password_hash) VALUES (?, ?, ?, ?, ?)', [
@@ -216,22 +216,30 @@ test('生成物：无 AI key 时走降级骨架，仍产出可读 HTML', async (
   assert.ok(!art.body.html.includes('__TOKEN__'), '预览时应已替换 token 占位');
 });
 
-test('权限：非成员看不到活动，只读成员不能生成内容', async () => {
+test('权限：其他活动管理员只能在列表里看到，不能打开或修改', async () => {
   const id = globalThis.__activityId;
 
-  // 换一个非成员账号
   const login = await fetch(`${base}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username: 'outsider', password: PASSWORD }),
   });
   const outsider = await login.json();
+  assert.equal(outsider.user.role, 'activity_admin');
   const res = await fetch(`${base}/api/activity/activities/${id}`, {
     headers: { Authorization: `Bearer ${outsider.token}` },
   });
   assert.equal(res.status, 403);
 
-  // 加为只读成员
+  const list = await fetch(`${base}/api/activity/activities?page=1&page_size=10`, {
+    headers: { Authorization: `Bearer ${outsider.token}` },
+  });
+  const listed = await list.json();
+  assert.equal(list.status, 200);
+  const row = listed.activities.find((item) => item.id === id);
+  assert.ok(row, '列表里应能看到别人创建的活动');
+  assert.equal(row.can_edit, false);
+
   const add = await api(`/activities/${id}/members`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -245,11 +253,10 @@ test('权限：非成员看不到活动，只读成员不能生成内容', async
     body: JSON.stringify({ username: 'viewer1', password: PASSWORD }),
   });
   const viewer = await vlogin.json();
-
   const canView = await fetch(`${base}/api/activity/activities/${id}`, {
     headers: { Authorization: `Bearer ${viewer.token}` },
   });
-  assert.equal(canView.status, 200);
+  assert.equal(canView.status, 403);
 
   const cannotGenerate = await fetch(`${base}/api/activity/activities/${id}/summary`, {
     method: 'POST',

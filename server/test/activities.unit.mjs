@@ -25,6 +25,7 @@ import { applyTimelinePlan, applyTimelineSummaries, buildTimelinePageData, prepe
 import { sanitizeDesignCss } from '../src/activities/design.js';
 import { adoptSmallerFile } from '../src/activities/media.js';
 import { recoverStuckJobs } from '../src/activities/worker.js';
+import { activityEditable, assertActivityUser } from '../src/activities/access.js';
 
 test('压缩去重：只留下更小的那份主文件', async () => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'zj-compact-'));
@@ -645,6 +646,19 @@ test('语音请求：SenseVoice 只带 file 和 model，Whisper 才要时间轴'
   assert.equal(whisper.fields.language, 'zh');
   assert.equal(whisper.fields.response_format, 'verbose_json');
   assert.equal(cleanAsrText('<|zh|><|NEUTRAL|>今天的签到已经开始'), '今天的签到已经开始');
+});
+
+test('活动管理员只能改自己创建的活动，合同管理员进不了模块', () => {
+  const own = { owner_user_id: 7 };
+  const other = { owner_user_id: 8 };
+  assert.equal(activityEditable({ id: 1, role: 'admin' }, other), true);
+  assert.equal(activityEditable({ id: 7, role: 'activity_admin' }, own), true);
+  assert.equal(activityEditable({ id: 7, role: 'activity_admin' }, other), false);
+  assert.equal(activityEditable({ id: 7, role: 'contract_admin,activity_admin' }, own), true);
+  assert.equal(activityEditable({ id: 7, role: 'contract_admin,activity_admin' }, other), false);
+  assert.equal(activityEditable({ id: 3, role: 'contract_admin' }, own), false);
+  assert.doesNotThrow(() => assertActivityUser({ role: 'activity_admin' }));
+  assert.throws(() => assertActivityUser({ role: 'contract_admin' }), /没有活动管理权限/);
 });
 
 test('语音钥匙：转写地址不同时不借用文本钥匙', () => {

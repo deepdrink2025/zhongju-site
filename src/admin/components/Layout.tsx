@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { api } from '../api';
-import { ROLE_LABELS } from '../types';
+import { adminHome, roleText, rolesOf } from '../types';
 import { useAuth } from '../auth';
 import Modal from './Modal';
 
@@ -55,8 +55,12 @@ export default function Layout({ children }: { children: ReactNode }) {
   const [showPw, setShowPw] = useState(false);
   if (!user) return null;
 
-  const canCards = user.role === 'admin';
-  const canUsers = user.role === 'admin' || user.role === 'contract_admin';
+  const roles = rolesOf(user);
+  const showWorkbench = roles.includes('admin');
+  const canCards = roles.includes('admin');
+  const canContracts = roles.includes('admin') || roles.includes('contract_admin');
+  const canActivities = roles.includes('admin') || roles.includes('activity_admin');
+  const canUsers = roles.includes('admin');
 
   async function logout() {
     try {
@@ -85,19 +89,19 @@ export default function Layout({ children }: { children: ReactNode }) {
     <div className="min-h-screen bg-slate-100">
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-3 px-4 py-3">
-          <Link to="/admin" className="text-base font-bold text-ct-700">
+          <Link to={adminHome(user)} className="text-base font-bold text-ct-700">
             中聚人力 · 内部管理后台
           </Link>
           <nav className="flex items-center gap-1">
-            {link('/admin', '工作台', true)}
+            {showWorkbench && link('/admin', '工作台', true)}
             {canCards && link('/admin/cards', '名片管理')}
-            {link('/admin/contracts', '合同管理')}
-            {link('/admin/activities', '活动管理')}
+            {canContracts && link('/admin/contracts', '合同管理')}
+            {canActivities && link('/admin/activities', '活动管理')}
             {canUsers && link('/admin/users', '用户管理')}
           </nav>
           <div className="ml-auto flex items-center gap-3 text-sm">
             <span className="text-slate-500">
-              {user.name}（{ROLE_LABELS[user.role]}）
+              {user.name}（{roleText(user)}）
             </span>
             <button className="btn-plain" onClick={() => setShowPw(true)}>
               修改密码

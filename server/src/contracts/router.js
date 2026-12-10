@@ -46,9 +46,11 @@ export function createContractRouter(pool, opts = {}) {
     );
   }
 
+  const contractUser = a.requireRole('admin', 'contract_admin');
+
   function canEditContract(user) {
     // 主管理员 / 合同管理员可编辑全部合同（业务员已退出账号体系）
-    return user.role === 'admin' || user.role === 'contract_admin';
+    return u.hasAnyRole(user, ['admin', 'contract_admin']);
   }
 
   async function nextCode(conn, year) {
@@ -101,10 +103,10 @@ export function createContractRouter(pool, opts = {}) {
   // 登录 / 会话 / 改密接口统一在 server/src/app.js 提供（/api/auth/*）
 
   // ---------- 用户与账号（仅主管理员 / 合同管理员两种登录角色） ----------
-  router.get('/users', auth, a.requireRole('admin', 'contract_admin'), async (req, res, next) => {
+  router.get('/users', auth, a.requireRole('admin'), async (req, res, next) => {
     try {
       const [rows] = await pool.query(
-        "SELECT id, name, username, role, status, created_at FROM users WHERE role IN ('admin','contract_admin') ORDER BY id"
+        "SELECT id, name, username, role, status, created_at FROM users WHERE role <> 'staff' ORDER BY id"
       );
       res.json({ users: rows });
     } catch (e) {
@@ -114,11 +116,11 @@ export function createContractRouter(pool, opts = {}) {
 
   router.post('/users', auth, a.requireRole('admin'), async (req, res, next) => {
     try {
-      const { name, username, role, password } = req.body || {};
+      const { name, username, password } = req.body || {};
       const n = String(name || '').trim();
-      const r = String(role || '');
+      const storedRole = u.serializeRoles(req.body?.roles ?? req.body?.role);
       if (!n || n.length > 50) return res.status(400).json({ error: '姓名必填且不超过 50 字' });
-      if (!u.ROLES.includes(r)) return res.status(400).json({ error: '角色不合法' });
+      if (!storedRole) return res.status(400).json({ error: '请至少选择合同管理员或活动管理员' });
 
       const un = String(username || '').trim();
       if (!/^[a-zA-Z0-9_-]{3,30}$/.test(un)) {
@@ -132,7 +134,7 @@ export function createContractRouter(pool, opts = {}) {
       const { salt, hash } = u.hashPassword(pw);
       const [ins] = await pool.query(
         'INSERT INTO users (name, username, role, salt, password_hash) VALUES (?, ?, ?, ?, ?)',
-        [n, un, r, salt, hash]
+        [n, un, storedRole, salt, hash]
       );
       const [rows] = await pool.query('SELECT id, name, username, role, status, created_at FROM users WHERE id = ?', [ins.insertId]);
       res.json({ user: rows[0] });
@@ -150,7 +152,9 @@ export function createContractRouter(pool, opts = {}) {
       const target = rows[0];
       const body = req.body || {};
       const isSelf = id === req.user.id;
-      if (isSelf && (body.status === 'disabled' || (body.role !== undefined && body.role !== target.role))) {
+      const nextRole = body.roles !== undefined || body.role !== undefined ? u.serializeRoles(body.roles ?? body.role) : null;
+      if (nextRole === '') return res.status(400).json({ error: '请至少选择合同管理员或活动管理员' });
+      if (isSelf && (body.status === 'disabled' || (nextRole && nextRole !== target.role))) {
         return res.status(400).json({ error: '不能停用自己或修改自己的角色' });
       }
 
@@ -162,10 +166,9 @@ export function createContractRouter(pool, opts = {}) {
         sets.push('name = ?');
         params.push(n);
       }
-      if (body.role !== undefined && body.role !== target.role) {
-        if (!u.ROLES.includes(body.role)) return res.status(400).json({ error: '角色不合法' });
+      if (nextRole && nextRole !== target.role) {
         sets.push('role = ?');
-        params.push(body.role);
+        params.push(nextRole);
       }
       if (body.password !== undefined && body.password !== '') {
         if (String(body.password).length < 8) return res.status(400).json({ error: '密码至少 8 位' });
@@ -191,7 +194,7 @@ export function createContractRouter(pool, opts = {}) {
 
 
   // ---------- 客户（用工单位） ----------
-  router.get('/customers', auth, async (req, res, next) => {
+  router.get('/customers', auth, contractUser, async (req, res, next) => {
     try {
       const q = String(req.query.q || '').trim();
       let sql = 'SELECT id, name, contact, phone, address, status, created_at FROM contract_customers';
@@ -264,7 +267,7 @@ export function createContractRouter(pool, opts = {}) {
     LEFT JOIN contract_owners o ON o.id = c.owner_user_id
   `;
 
-  router.get('/contracts', auth, async (req, res, next) => {
+  router.get('/contracts', auth, contractUser, async (req, res, next) => {
     try {
       const page = Math.max(1, Number(req.query.page) || 1);
       const pageSize = Math.min(100, Math.max(1, Number(req.query.page_size) || 20));
@@ -334,7 +337,7 @@ export function createContractRouter(pool, opts = {}) {
   }
 
   // ---------- 业务负责人列表（合同表单下拉数据源，所有登录用户可查） ----------
-  router.get('/owners', auth, async (req, res, next) => {
+  router.get('/owners', auth, contractUser, async (req, res, next) => {
     try {
       const q = String(req.query.q || '').trim();
       let sql = 'SELECT id, name FROM contract_owners';
@@ -415,7 +418,7 @@ export function createContractRouter(pool, opts = {}) {
     }
   });
 
-  router.get('/contracts/stats', auth, async (req, res, next) => {
+  router.get('/contracts/stats', auth, contractUser, async (req, res, next) => {
     try {
       const [rows] = await pool.query(
         `
@@ -467,7 +470,7 @@ export function createContractRouter(pool, opts = {}) {
     }
   });
 
-  router.get('/contracts/:id', auth, async (req, res, next) => {
+  router.get('/contracts/:id', auth, contractUser, async (req, res, next) => {
     try {
       const id = Number(req.params.id);
       const [rows] = await pool.query(`${CONTRACT_SELECT} WHERE c.id = ?`, [id]);
@@ -532,7 +535,7 @@ export function createContractRouter(pool, opts = {}) {
     }
   });
 
-  router.put('/contracts/:id', auth, async (req, res, next) => {
+  router.put('/contracts/:id', auth, contractUser, async (req, res, next) => {
     try {
       const id = Number(req.params.id);
       const [rows] = await pool.query('SELECT * FROM contracts WHERE id = ?', [id]);
@@ -570,7 +573,7 @@ export function createContractRouter(pool, opts = {}) {
     }
   });
 
-  router.patch('/contracts/:id/status', auth, async (req, res, next) => {
+  router.patch('/contracts/:id/status', auth, contractUser, async (req, res, next) => {
     try {
       const id = Number(req.params.id);
       const [rows] = await pool.query('SELECT * FROM contracts WHERE id = ?', [id]);
@@ -578,7 +581,7 @@ export function createContractRouter(pool, opts = {}) {
       if (!row) return res.status(404).json({ error: '合同不存在' });
       const action = String((req.body || {}).action || '');
       if (action === 'restore') {
-        if (!['admin', 'contract_admin'].includes(req.user.role)) return res.status(403).json({ error: '只有主管理员或合同管理员可以恢复合同' });
+        if (!canEditContract(req.user)) return res.status(403).json({ error: '只有主管理员或合同管理员可以恢复合同' });
         if (!row.deleted_at) return res.status(400).json({ error: '合同未被删除' });
         await pool.query('UPDATE contracts SET deleted_at = NULL WHERE id = ?', [id]);
         await addLog(id, req.user.id, 'restore', null);
@@ -586,7 +589,7 @@ export function createContractRouter(pool, opts = {}) {
       }
       if (row.deleted_at) return res.status(400).json({ error: '合同已被删除，请先恢复' });
       if (action === 'terminate') {
-        const canTerminate = req.user.role === 'admin' || req.user.role === 'contract_admin';
+        const canTerminate = canEditContract(req.user);
         if (!canTerminate) return res.status(403).json({ error: '只有主管理员或合同管理员可以终止合同' });
         const reason = String((req.body || {}).reason || '').trim().slice(0, 255);
         if (!reason) return res.status(400).json({ error: '请选择终止原因' });
@@ -598,7 +601,7 @@ export function createContractRouter(pool, opts = {}) {
         return res.json({ ok: true });
       }
       if (action === 'renew') {
-        if (!['admin', 'contract_admin'].includes(req.user.role)) return res.status(403).json({ error: '只有主管理员或合同管理员可以标记续签' });
+        if (!canEditContract(req.user)) return res.status(403).json({ error: '只有主管理员或合同管理员可以标记续签' });
         const pick = (v) => {
           const s = String(v || '').trim();
           return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
@@ -620,7 +623,7 @@ export function createContractRouter(pool, opts = {}) {
         return res.json({ ok: true });
       }
       if (action === 'reactivate') {
-        const canReactivate = req.user.role === 'admin' || req.user.role === 'contract_admin';
+        const canReactivate = canEditContract(req.user);
         if (!canReactivate) return res.status(403).json({ error: '只有主管理员或合同管理员可以恢复合作' });
         if (row.status !== 'terminated') return res.status(400).json({ error: '只有已终止的合同可以恢复合作' });
         await pool.query(
@@ -650,7 +653,7 @@ export function createContractRouter(pool, opts = {}) {
   });
 
   // ---------- 附件 ----------
-  router.get('/contracts/:id/files', auth, async (req, res, next) => {
+  router.get('/contracts/:id/files', auth, contractUser, async (req, res, next) => {
     try {
       const id = Number(req.params.id);
       const [own] = await pool.query('SELECT owner_user_id, deleted_at FROM contracts WHERE id = ?', [id]);
@@ -667,7 +670,7 @@ export function createContractRouter(pool, opts = {}) {
     }
   });
 
-  router.post('/contracts/:id/files', auth, (req, res, next) => {
+  router.post('/contracts/:id/files', auth, contractUser, (req, res, next) => {
     upload.single('file')(req, res, (err) => {
       if (err?.code === 'LIMIT_FILE_SIZE') {
         return res.status(400).json({
@@ -704,7 +707,7 @@ export function createContractRouter(pool, opts = {}) {
     }
   });
 
-  router.get('/files/:id/download', auth, async (req, res, next) => {
+  router.get('/files/:id/download', auth, contractUser, async (req, res, next) => {
     try {
       const id = Number(req.params.id);
       const [rows] = await pool.query(
@@ -729,7 +732,7 @@ export function createContractRouter(pool, opts = {}) {
     }
   });
 
-  router.delete('/files/:id', auth, async (req, res, next) => {
+  router.delete('/files/:id', auth, contractUser, async (req, res, next) => {
     try {
       const id = Number(req.params.id);
       const [rows] = await pool.query(
@@ -752,7 +755,7 @@ export function createContractRouter(pool, opts = {}) {
   });
 
   // ---------- 操作日志 ----------
-  router.get('/contracts/:id/logs', auth, async (req, res, next) => {
+  router.get('/contracts/:id/logs', auth, contractUser, async (req, res, next) => {
     try {
       const id = Number(req.params.id);
       const [exists] = await pool.query('SELECT id FROM contracts WHERE id = ?', [id]);

@@ -200,6 +200,66 @@ function CreateModal({ onClose, onCreated }: { onClose: () => void; onCreated: (
   );
 }
 
+function ActivityRowBody({ activity: a, readOnly = false }: { activity: Activity; readOnly?: boolean }) {
+  const d = a.activity_date;
+  const multiDay = Boolean(a.end_date && a.end_date !== d);
+  return (
+    <>
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <span
+            className={`min-w-0 max-w-full truncate text-[15px] font-medium ${
+              a.status === 'archived' ? 'text-slate-600' : 'text-slate-800'
+            }`}
+            title={a.title}
+          >
+            {a.title}
+          </span>
+          {readOnly && <span className="badge shrink-0 bg-slate-100 text-slate-500">仅查看</span>}
+          {a.is_backfill && <span className="badge shrink-0 bg-slate-100 text-slate-500">补录</span>}
+          <span className={`badge shrink-0 ${STATUS_CLASS[a.status]}`}>{STATUS_LABELS[a.status]}</span>
+          {a.need_signup && (
+            <span className="badge shrink-0 bg-ct-50 tabular-nums text-ct-700">
+              报名 {a.signup_head || 0}
+              {a.signup_capacity ? `/${a.signup_capacity}` : ''}
+            </span>
+          )}
+          {a.pending_jobs > 0 && (
+            <span className="badge hidden shrink-0 bg-amber-100 text-amber-700 sm:inline-block">处理中 {a.pending_jobs}</span>
+          )}
+        </div>
+        <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+          {multiDay && <span className="shrink-0 text-slate-400">至 {fmtMonthDay(a.end_date)}</span>}
+          {a.location && (
+            <span className="min-w-0 max-w-[220px] truncate" title={a.location}>
+              {a.location}
+            </span>
+          )}
+          <span className="shrink-0 text-slate-400">负责人 {a.owner_name || '—'}</span>
+          {a.tags.length > 0 && (
+            <span className="flex min-w-0 flex-wrap items-center gap-1">
+              {a.tags.slice(0, 4).map((t) => (
+                <span key={t} className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600">
+                  {t}
+                </span>
+              ))}
+              {a.tags.length > 4 && <span className="text-[11px] text-slate-400">+{a.tags.length - 4}</span>}
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="hidden w-[96px] shrink-0 flex-col items-end gap-0.5 text-[11px] leading-4 text-slate-400 sm:flex">
+        <span className="whitespace-nowrap tabular-nums">
+          <span className="font-medium text-slate-600">{a.asset_count}</span> 件素材
+        </span>
+        <span className="whitespace-nowrap tabular-nums">
+          <span className="font-medium text-slate-600">{a.artifact_count}</span> 篇生成物
+        </span>
+      </div>
+    </>
+  );
+}
+
 export default function ActivitiesPage() {
   const navigate = useNavigate();
   const [data, setData] = useState<{ total: number; activities: Activity[] }>({ total: 0, activities: [] });
@@ -296,7 +356,7 @@ export default function ActivitiesPage() {
           <ul className="divide-y divide-slate-100">
             {data.activities.map((a) => {
               const d = a.activity_date;
-              const multiDay = Boolean(a.end_date && a.end_date !== d);
+              const readOnly = a.can_edit === false;
               return (
                 <li key={a.id} className="group flex items-stretch transition-colors hover:bg-slate-50/80">
                   <div className="w-[96px] shrink-0 py-4 pl-3 pr-2 text-right sm:w-[102px] sm:pl-5 sm:pr-3">
@@ -317,71 +377,21 @@ export default function ActivitiesPage() {
                     />
                   </div>
 
-                  <Link
-                    to={`/admin/activities/${a.id}`}
-                    className="flex min-w-0 flex-1 items-center gap-3 py-3.5 pl-3 pr-4"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                        <span
-                          className={`min-w-0 max-w-full truncate text-[15px] font-medium ${
-                            a.status === 'archived' ? 'text-slate-600' : 'text-slate-800'
-                          }`}
-                          title={a.title}
-                        >
-                          {a.title}
-                        </span>
-                        {a.is_backfill && <span className="badge shrink-0 bg-slate-100 text-slate-500">补录</span>}
-                        <span className={`badge shrink-0 ${STATUS_CLASS[a.status]}`}>{STATUS_LABELS[a.status]}</span>
-                        {a.need_signup && (
-                          <span className="badge shrink-0 bg-ct-50 tabular-nums text-ct-700">
-                            报名 {a.signup_head || 0}
-                            {a.signup_capacity ? `/${a.signup_capacity}` : ''}
-                          </span>
-                        )}
-                        {a.pending_jobs > 0 && (
-                          <span className="badge hidden shrink-0 bg-amber-100 text-amber-700 sm:inline-block">
-                            处理中 {a.pending_jobs}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
-                        {multiDay && <span className="shrink-0 text-slate-400">至 {fmtMonthDay(a.end_date)}</span>}
-                        {a.location && (
-                          <span className="min-w-0 max-w-[220px] truncate" title={a.location}>
-                            {a.location}
-                          </span>
-                        )}
-                        <span className="shrink-0 text-slate-400">负责人 {a.owner_name || '—'}</span>
-                        {a.tags.length > 0 && (
-                          <span className="flex min-w-0 flex-wrap items-center gap-1">
-                            {a.tags.slice(0, 4).map((t) => (
-                              <span key={t} className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600">
-                                {t}
-                              </span>
-                            ))}
-                            {a.tags.length > 4 && (
-                              <span className="text-[11px] text-slate-400">+{a.tags.length - 4}</span>
-                            )}
-                          </span>
-                        )}
-                      </div>
+                  {readOnly ? (
+                    <div className="flex min-w-0 flex-1 items-center gap-3 py-3.5 pl-3 pr-4">
+                      <ActivityRowBody activity={a} readOnly />
                     </div>
-
-                    <div className="hidden w-[96px] shrink-0 flex-col items-end gap-0.5 text-[11px] leading-4 text-slate-400 sm:flex">
-                      <span className="whitespace-nowrap tabular-nums">
-                        <span className="font-medium text-slate-600">{a.asset_count}</span> 件素材
+                  ) : (
+                    <Link
+                      to={`/admin/activities/${a.id}`}
+                      className="flex min-w-0 flex-1 items-center gap-3 py-3.5 pl-3 pr-4"
+                    >
+                      <ActivityRowBody activity={a} />
+                      <span className="shrink-0 text-lg leading-none text-slate-300 transition group-hover:text-slate-400">
+                        ›
                       </span>
-                      <span className="whitespace-nowrap tabular-nums">
-                        <span className="font-medium text-slate-600">{a.artifact_count}</span> 篇生成物
-                      </span>
-                    </div>
-
-                    <span className="shrink-0 text-lg leading-none text-slate-300 transition group-hover:text-slate-400">
-                      ›
-                    </span>
-                  </Link>
+                    </Link>
+                  )}
                 </li>
               );
             })}

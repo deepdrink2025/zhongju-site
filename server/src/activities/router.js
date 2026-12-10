@@ -2,7 +2,8 @@
  * 活动管理 API（/api/activity）
  *
  * 与合同模块并列挂载：共用进程、连接池、统一账号与会话，
- * 权限走 activity_members（不改动现有 role 枚举）。
+ * 主管理员可管理全部活动。活动管理员只能管理自己创建的，别人的只出现在列表。
+ * 合同管理员不能进入本模块。
  */
 import express from 'express';
 import fs from 'node:fs';
@@ -12,7 +13,8 @@ import crypto from 'node:crypto';
 import multer from 'multer';
 import * as a from '../auth.js';
 import * as u from './util.js';
-import { createAccess } from './access.js';
+import { activityEditable, assertActivityUser, createAccess } from './access.js';
+import { hasRole } from '../contracts/util.js';
 import { aiConfig } from './ai.js';
 import { assetDir } from './worker.js';
 import { adoptSmallerFile, makeImageDerivatives } from './media.js';
@@ -41,7 +43,7 @@ const int = (v) => {
 };
 
 function serializeActivity(row) {
-  return {
+  const item = {
     id: row.id,
     title: row.title,
     activity_date: row.activity_date,
@@ -57,6 +59,7 @@ function serializeActivity(row) {
     owner_user_id: row.owner_user_id,
     owner_name: row.owner_name || null,
     role: row._role || null,
+    can_edit: row.can_edit != null ? Boolean(row.can_edit) : row._role === 'admin' || row._role === 'owner',
     asset_count: Number(row.asset_count || 0),
     artifact_count: Number(row.artifact_count || 0),
     pending_jobs: Number(row.pending_jobs || 0),
@@ -73,6 +76,11 @@ function serializeActivity(row) {
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
+  if (item.can_edit === false) {
+    item.ai_brief = null;
+    item.public_token = null;
+  }
+  return item;
 }
 
 function serializeExpense(row, files = []) {
@@ -217,7 +225,16 @@ export function createActivityRouter(pool, opts = {}) {
     }
   });
 
-  router.get('/config', auth, async (_req, res) => {
+  const activityUser = (req, _res, next) => {
+    try {
+      assertActivityUser(req.user);
+      next();
+    } catch (e) {
+      next(e);
+    }
+  };
+
+  router.get('/config', auth, activityUser, async (_req, res) => {
     const cfg = aiConfig();
     res.json({
       ai: { text: cfg.text, vision: cfg.vision, asr: cfg.asr, model: cfg.text ? cfg.model : null, asr_model: cfg.asr ? cfg.asrModel : null },
@@ -229,7 +246,7 @@ export function createActivityRouter(pool, opts = {}) {
   });
 
   // ---------- 活动 ----------
-  router.get('/activities', auth, async (req, res, next) => {
+  router.get('/activities', auth, activityUser, async (req, res, next) => {
     try {
       const page = Math.max(1, Number(req.query.page) || 1);
       const pageSize = Math.min(50, Math.max(1, Number(req.query.page_size) || 20));
@@ -238,10 +255,6 @@ export function createActivityRouter(pool, opts = {}) {
 
       const where = ['a.deleted_at IS NULL'];
       const params = [];
-      if (req.user.role !== 'admin') {
-        where.push('(a.owner_user_id = ? OR EXISTS (SELECT 1 FROM activity_members m WHERE m.activity_id = a.id AND m.user_id = ?))');
-        params.push(req.user.id, req.user.id);
-      }
       if (status) {
         where.push('a.status = ?');
         params.push(status);
@@ -269,13 +282,24 @@ export function createActivityRouter(pool, opts = {}) {
          LIMIT ? OFFSET ?`,
         [...params, pageSize, (page - 1) * pageSize]
       );
-      res.json({ total: Number(countRows[0].n), page, page_size: pageSize, activities: rows.map(serializeActivity) });
+      res.json({
+        total: Number(countRows[0].n),
+        page,
+        page_size: pageSize,
+        activities: rows.map((row) =>
+          serializeActivity({
+            ...row,
+            _role: hasRole(req.user, 'admin') ? 'admin' : row.owner_user_id === req.user.id ? 'owner' : 'viewer',
+            can_edit: activityEditable(req.user, row),
+          })
+        ),
+      });
     } catch (e) {
       next(e);
     }
   });
 
-  router.post('/activities', auth, async (req, res, next) => {
+  router.post('/activities', auth, activityUser, async (req, res, next) => {
     const conn = await pool.getConnection();
     try {
       const { errors, values } = u.validateActivityInput(req.body);

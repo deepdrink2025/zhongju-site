@@ -8,7 +8,7 @@ export async function ensureContractSchema(pool) {
       id INT AUTO_INCREMENT PRIMARY KEY,
       name VARCHAR(50) NOT NULL,
       username VARCHAR(50) NOT NULL UNIQUE,
-      role ENUM('admin','contract_admin','staff') NOT NULL DEFAULT 'admin',
+      role VARCHAR(64) NOT NULL DEFAULT 'admin',
       salt CHAR(32) NOT NULL,
       password_hash CHAR(64) NOT NULL,
       status ENUM('active','disabled') NOT NULL DEFAULT 'active',
@@ -133,12 +133,20 @@ export async function ensureContractSchema(pool) {
     await pool.query("ALTER TABLE contracts ADD COLUMN invoice_type VARCHAR(20) NULL AFTER amount_unit");
   }
 
-  // 2. 存量库角色兼容（幂等）：历史 finance/viewer 归入新角色；
-  //    统一账户后 staff 也可登录，不再清空业务人员密码
-  await pool.query("ALTER TABLE users MODIFY role ENUM('admin','finance','staff','viewer','contract_admin') NOT NULL DEFAULT 'staff'");
-  await pool.query("UPDATE users SET role = 'contract_admin' WHERE role = 'finance'");
-  await pool.query("UPDATE users SET role = 'staff' WHERE role = 'viewer'");
-  await pool.query("ALTER TABLE users MODIFY role ENUM('admin','contract_admin','staff') NOT NULL DEFAULT 'admin'");
+  // 2. 存量库角色兼容。旧库还是 ENUM 时先收拢历史值，再改成可同时保存两个角色的字符串。
+  const [roleCols] = await pool.query(
+    `SELECT COLUMN_TYPE AS t FROM information_schema.columns
+     WHERE table_schema = DATABASE() AND table_name = 'users' AND column_name = 'role'`
+  );
+  if (String(roleCols[0]?.t || '').toLowerCase().startsWith('enum')) {
+    // 扩容时保留 activity_admin，避免已有活动管理员被截断。
+    await pool.query(
+      "ALTER TABLE users MODIFY role ENUM('admin','finance','staff','viewer','contract_admin','activity_admin') NOT NULL DEFAULT 'staff'"
+    );
+    await pool.query("UPDATE users SET role = 'contract_admin' WHERE role = 'finance'");
+    await pool.query("UPDATE users SET role = 'staff' WHERE role = 'viewer'");
+    await pool.query("ALTER TABLE users MODIFY role VARCHAR(64) NOT NULL DEFAULT 'admin'");
+  }
 
   // 3. 业务员退出账号体系（幂等）：
   //    - 业务负责人改由 contract_owners 表独立维护（供合同表单模糊搜索选择）

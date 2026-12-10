@@ -16,6 +16,7 @@ import SignupEntries from './admin/pages/SignupEntries';
 import ArtifactsList from './admin/pages/ArtifactsList';
 import PublicActivityPage from './pages/PublicActivityPage';
 import Users from './admin/pages/Users';
+import { adminHome, rolesOf } from './admin/types';
 import type { Role } from './admin/types';
 
 /** 公开报名页：不走后台布局、不需要登录（转发出去的人没有账号） */
@@ -50,7 +51,7 @@ function Protected({ children, roles }: { children: ReactNode; roles?: Role[] })
     );
   }
   if (!user) return <Navigate to="/admin/login" replace />;
-  if (roles && !roles.includes(user.role)) return <Navigate to="/admin" replace />;
+  if (roles && !roles.some((role) => rolesOf(user).includes(role))) return <Navigate to={adminHome(user)} replace />;
   return <AdminLayout>{children}</AdminLayout>;
 }
 
@@ -58,7 +59,7 @@ function Protected({ children, roles }: { children: ReactNode; roles?: Role[] })
 function LoginRoute() {
   const { user, loading } = useAuth();
   if (loading) return null;
-  if (user) return <Navigate to="/admin" replace />;
+  if (user) return <Navigate to={adminHome(user)} replace />;
   return <Login />;
 }
 
@@ -97,7 +98,7 @@ export default function App() {
         <Route
           path="/admin/contracts"
           element={
-            <Protected>
+            <Protected roles={['admin', 'contract_admin']}>
               <Contracts />
             </Protected>
           }
@@ -105,7 +106,7 @@ export default function App() {
         <Route
           path="/admin/contracts/:id"
           element={
-            <Protected>
+            <Protected roles={['admin', 'contract_admin']}>
               <ContractDetail />
             </Protected>
           }
@@ -113,7 +114,7 @@ export default function App() {
         <Route
           path="/admin/activities"
           element={
-            <Protected>
+            <Protected roles={['admin', 'activity_admin']}>
               <Activities />
             </Protected>
           }
@@ -122,7 +123,7 @@ export default function App() {
         <Route
           path="/admin/activities/:id/:tab?"
           element={
-            <Protected>
+            <Protected roles={['admin', 'activity_admin']}>
               <ActivityDetail />
             </Protected>
           }
@@ -130,7 +131,7 @@ export default function App() {
         <Route
           path="/admin/activities/:id/entries"
           element={
-            <Protected>
+            <Protected roles={['admin', 'activity_admin']}>
               <SignupEntries />
             </Protected>
           }
@@ -138,7 +139,7 @@ export default function App() {
         <Route
           path="/admin/activities/:id/artifacts-list"
           element={
-            <Protected>
+            <Protected roles={['admin', 'activity_admin']}>
               <ArtifactsList />
             </Protected>
           }
@@ -146,7 +147,7 @@ export default function App() {
         <Route
           path="/admin/users"
           element={
-            <Protected roles={['admin', 'contract_admin']}>
+            <Protected roles={['admin']}>
               <Users />
             </Protected>
           }

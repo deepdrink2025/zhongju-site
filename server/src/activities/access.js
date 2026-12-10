@@ -2,15 +2,33 @@
  * 活动模块的权限与日志访问层
  * 从 router.js 抽出来，供活动路由与报名路由共用（避免两份权限判断走偏）
  */
+import { hasRole } from '../contracts/util.js';
+
 const err = (status, message) => Object.assign(new Error(message), { status });
 const int = (v) => {
   const n = Number(v);
   return Number.isInteger(n) && n > 0 ? n : null;
 };
 
+/** 能进入活动模块的账号。只带合同管理员角色的账号不在其中。 */
+export function assertActivityUser(user) {
+  if (!hasRole(user, 'admin') && !hasRole(user, 'activity_admin')) throw err(403, '没有活动管理权限');
+}
+
+/** 主管理员可改全部；带活动管理员角色的账号只能改自己创建的。 */
+export function activityEditable(user, row) {
+  if (!user || !row) return false;
+  if (hasRole(user, 'admin')) return true;
+  return hasRole(user, 'activity_admin') && row.owner_user_id === user.id;
+}
+
 export function createAccess(pool) {
-  /** 取活动并判定权限：admin > owner > member；need='edit' 时 viewer 被拒 */
+  /**
+   * 打开某一场活动：主管理员任意场次；活动管理员只能打开自己创建的。
+   * 别人创建的活动只出现在列表里，这里直接拒绝。
+   */
   async function loadActivity(id, user, need = 'view') {
+    assertActivityUser(user);
     const [rows] = await pool.query(
       `SELECT a.*, u.name AS owner_name FROM activities a LEFT JOIN users u ON u.id = a.owner_user_id
        WHERE a.id = ? AND a.deleted_at IS NULL`,
@@ -18,15 +36,8 @@ export function createAccess(pool) {
     );
     const row = rows[0];
     if (!row) throw err(404, '活动不存在');
-    let role = null;
-    if (user.role === 'admin') role = 'admin';
-    else if (row.owner_user_id === user.id) role = 'owner';
-    else {
-      const [m] = await pool.query('SELECT role FROM activity_members WHERE activity_id = ? AND user_id = ?', [id, user.id]);
-      if (m.length) role = m[0].role;
-    }
-    if (!role) throw err(403, '没有访问该活动的权限');
-    if (need === 'edit' && role === 'viewer') throw err(403, '只读权限，不能修改');
+    if (!activityEditable(user, row)) throw err(403, '只能查看列表，不能打开别人创建的活动');
+    const role = hasRole(user, 'admin') ? 'admin' : 'owner';
     if (need === 'manage' && role !== 'admin' && role !== 'owner') throw err(403, '只有活动负责人可以操作');
     return { ...row, _role: role };
   }

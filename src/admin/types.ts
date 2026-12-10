@@ -1,7 +1,27 @@
-export type Role = 'admin' | 'contract_admin';
+export type Role = 'admin' | 'contract_admin' | 'activity_admin';
 
-/** 两种登录角色均可进入统一后台；业务员（合同业务负责人）档案在 contract_owners 表，不属于账号体系 */
-export const LOGIN_ROLES: Role[] = ['admin', 'contract_admin'];
+/** 三种登录角色均可进入统一后台；合同管理员和活动管理员可以同时授予 */
+export const LOGIN_ROLES: Role[] = ['admin', 'contract_admin', 'activity_admin'];
+
+export function rolesOf(user: { role?: string; roles?: string[] } | null | undefined): Role[] {
+  const raw = user?.roles?.length ? user.roles : String(user?.role || '').split(',');
+  const found = new Set(raw.map((item) => String(item || '').trim()));
+  if (found.has('admin')) return ['admin'];
+  return (['contract_admin', 'activity_admin'] as Role[]).filter((role) => found.has(role));
+}
+
+export function roleText(user: { role?: string; roles?: string[] } | null | undefined) {
+  return rolesOf(user).map((role) => ROLE_LABELS[role]).join('、') || '未分配';
+}
+
+/** 只有一个模块时直接进入该页面；两个都有时先进入合同管理。主管理员仍进工作台。 */
+export function adminHome(user: { role?: string; roles?: string[] } | null | undefined) {
+  const roles = rolesOf(user);
+  if (roles.includes('admin')) return '/admin';
+  if (roles.includes('contract_admin')) return '/admin/contracts';
+  if (roles.includes('activity_admin')) return '/admin/activities';
+  return '/admin';
+}
 
 export interface AuthUser {
   id: number;
@@ -148,6 +168,7 @@ export interface StatsResponse {
 export const ROLE_LABELS: Record<Role, string> = {
   admin: '主管理员',
   contract_admin: '合同管理员',
+  activity_admin: '活动管理员',
 };
 
 export const ACTION_LABELS: Record<string, string> = {

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, setToken } from '../api';
 import { useAuth } from '../auth';
+import { adminHome } from '../types';
 import type { AuthUser } from '../types';
 
 export default function Login() {
@@ -23,7 +24,7 @@ export default function Login() {
       });
       setToken(d.token);
       setUser(d.user);
-      navigate('/admin');
+      navigate(adminHome(d.user));
     } catch (err) {
       setError((err as Error).message);
     } finally {

@@ -257,8 +257,10 @@ console.log('合同接口（业务负责人档案）');
 console.log('用户管理（仅两种登录角色）');
 {
   const cu = await fetch(`${base}/api/contract/users`, { headers: auth(contractToken) });
-  const cuj = await cu.json();
-  check('账号列表不含业务员', cu.status === 200 && !cuj.users?.some((u) => u.role === 'staff'));
+  check('合同管理员不能看账号列表 403', cu.status === 403);
+  const adminUsers = await fetch(`${base}/api/contract/users`, { headers: auth(adminToken) });
+  const cuj = await adminUsers.json();
+  check('账号列表不含业务员', adminUsers.status === 200 && !cuj.users?.some((u) => u.role === 'staff'));
 
   const caCreate = await fetch(`${base}/api/contract/users`, {
     method: 'POST',

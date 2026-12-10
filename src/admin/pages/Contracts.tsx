@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { contractApi as api, getToken } from '../api';
 import Modal from '../components/Modal';
 import ContractForm from '../components/ContractForm';
-import { CONTRACT_TYPES, STATUS_COLORS, fmtDate, fmtMoney, canSeeMoney } from '../types';
+import { CONTRACT_TYPES, STATUS_COLORS, fmtDate, fmtMoney, canSeeMoney, rolesOf } from '../types';
 import type { CategoryStat, Contract, StatsResponse } from '../types';
 import { useAuth } from '../auth';
 
@@ -84,7 +84,7 @@ function Dashboard() {
 
 export default function ContractsPage() {
   const { user } = useAuth();
-  const canAdd = user!.role === 'admin' || user!.role === 'contract_admin';
+  const canAdd = rolesOf(user).includes('admin') || rolesOf(user).includes('contract_admin');
   const showMoney = canSeeMoney(user!.role);
 
   const [data, setData] = useState<{ total: number; contracts: Contract[]; max_file_size?: number }>({
@@ -192,7 +192,7 @@ export default function ContractsPage() {
             setStatus(e.target.value);
           }}
         >
-          {statusOptions(user!.role === 'admin').map(([v, l]) => (
+          {statusOptions(rolesOf(user).includes('admin')).map(([v, l]) => (
             <option key={v} value={v}>
               {l}
             </option>

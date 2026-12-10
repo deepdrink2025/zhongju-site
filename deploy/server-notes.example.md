@@ -41,7 +41,7 @@ proxy_request_buffering off;
 
 ## 账号与维护
 
-后台只有一个入口 `/admin`，账号存在数据库 `users` 表里，三种角色（主管理员 / 合同管理员 / 业务员）均可登录。首个主管理员由 `deploy.sh` 用 `.env` 的 `INIT_ADMIN_USER` / `INIT_ADMIN_PASSWORD` 幂等创建（也可手动执行 `docker compose exec -T api node sql/init-admin.mjs`）。
+后台只有一个入口 `/admin`，账号存在数据库 `users` 表里。能登录的是主管理员、合同管理员和活动管理员。合同管理员看不到活动管理；活动管理员只能修改自己创建的活动。首个主管理员由 `deploy.sh` 用 `.env` 的 `INIT_ADMIN_USER` / `INIT_ADMIN_PASSWORD` 幂等创建（也可手动执行 `docker compose exec -T api node sql/init-admin.mjs`）。
 
 建议首次登录后在后台「修改密码」改掉初始密码，再从 `deploy/.env` 删除 `INIT_ADMIN_PASSWORD`；数据库密码仍需保留。其余账号在「用户管理」里维护，停用账号即刻无法登录。
 

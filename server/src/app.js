@@ -7,13 +7,13 @@ import { createActivityRouter } from './activities/router.js';
 import { createSignupRouter } from './activities/signupRouter.js';
 import { createPlanRouter } from './activities/planRouter.js';
 import * as auth from './auth.js';
-import { hashPassword, verifyPassword, TOKEN_EXPIRE_HOURS } from './contracts/util.js';
+import { hashPassword, verifyPassword, TOKEN_EXPIRE_HOURS, parseRoles, hasRole } from './contracts/util.js';
 
 const ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
 const shortCode = () =>
   Array.from(crypto.randomBytes(8), (byte) => ALPHABET[byte % ALPHABET.length]).join('');
 const error = (status, message) => Object.assign(new Error(message), { status });
-const canManage = (actor, row) => actor.role === 'admin' || row.owner_user_id === actor.id;
+const canManage = (actor, row) => hasRole(actor, 'admin') || row.owner_user_id === actor.id;
 
 function record(row, actor) {
   const result = {
@@ -152,7 +152,7 @@ export function createApp({
       res.json({
         ok: true,
         token,
-        user: { id: user.id, name: user.name, username: user.username, role: user.role },
+        user: { id: user.id, name: user.name, username: user.username, role: user.role, roles: parseRoles(user.role) },
         expires_in_hours: TOKEN_EXPIRE_HOURS,
       });
     })
@@ -186,7 +186,7 @@ export function createApp({
   app.get(
     '/api/auth/login-logs',
     authenticated,
-    auth.requireRole('admin', 'contract_admin'),
+    auth.requireRole('admin'),
     asyncRoute(async (_req, res) => {
       const [rows] = await pool.query(
         `SELECT l.id, l.username, l.ip, l.success, l.created_at, u.name AS user_name
