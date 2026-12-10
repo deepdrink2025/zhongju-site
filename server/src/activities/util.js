@@ -145,6 +145,13 @@ export function dateOnly(v) {
   return Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : '';
 }
 
+export function fmtCNDate(d) {
+  // mysql2 的 DATE 列会返回 Date 对象，先归一成 YYYY-MM-DD 再格式化
+  const iso = dateOnly(d);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  return m ? `${Number(m[2])}月${Number(m[3])}日` : String(d || '');
+}
+
 /** 日期加天数（只处理 YYYY-MM-DD，避免时区漂移） */
 export function addDays(dateStr, days) {  const [y, m, d] = String(dateStr).split('-').map(Number);
   const t = Date.UTC(y, (m || 1) - 1, d || 1) + days * 86400000;

@@ -10,6 +10,7 @@
     "test": "node --test test/frontend.test.mjs && npm --prefix server test && python3 test/deployment_test.py"
   },
   "dependencies": {
+    "pdfjs-dist": "^6.5.438",
     "qrcode.react": "^3.1.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
@@ -24,9 +25,10 @@
     "postcss": "^8.4.45",
     "tailwindcss": "^3.4.10",
     "typescript": "^5.9.3",
-    "vite": "^8.3.7"
+    "vite": "^8.3.7",
+    "vite-plugin-static-copy": "^4.1.1"
   },
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.13.0"
   }
 }

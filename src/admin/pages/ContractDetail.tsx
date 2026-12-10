@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { contractApi as api, downloadFile, getToken } from '../api';
+import { contractApi as api, downloadFile } from '../api';
 import Modal from '../components/Modal';
+import AttachmentPreview from '../components/AttachmentPreview';
 import ContractForm from '../components/ContractForm';
 import {
   ACTION_LABELS,
@@ -138,26 +139,6 @@ function RenewModal({
   );
 }
 
-function PreviewModal({
-  file,
-  onClose,
-}: {
-  file: { url: string; name: string; kind: 'pdf' | 'img' };
-  onClose: () => void;
-}) {
-  return (
-    <Modal title={`预览：${file.name}`} onClose={onClose} wide>
-      <div className="flex justify-center">
-        {file.kind === 'pdf' ? (
-          <iframe src={file.url} title={file.name} className="h-[70vh] w-full rounded-lg border border-slate-200" />
-        ) : (
-          <img src={file.url} alt={file.name} className="max-h-[70vh] max-w-full rounded-lg object-contain" />
-        )}
-      </div>
-    </Modal>
-  );
-}
-
 export default function ContractDetail() {
   const { id } = useParams();
   const { user } = useAuth();
@@ -172,7 +153,7 @@ export default function ContractDetail() {
   const [showTerminate, setShowTerminate] = useState(false);
   const [showRenew, setShowRenew] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [preview, setPreview] = useState<{ url: string; name: string; kind: 'pdf' | 'img' } | null>(null);
+  const [preview, setPreview] = useState<FileRow | null>(null);
 
   // 管理级角色：主管理员 / 合同管理员，可执行全部合同操作
   const isAdmin = rolesOf(user).includes('admin') || rolesOf(user).includes('contract_admin');
@@ -262,27 +243,6 @@ export default function ContractDetail() {
     } catch (e) {
       alert((e as Error).message);
     }
-  }
-
-  async function openPreview(f: FileRow) {
-    const ext = f.original_name.toLowerCase().split('.').pop() ?? '';
-    const kind: 'pdf' | 'img' = ext === 'pdf' ? 'pdf' : 'img';
-    try {
-      const res = await fetch(`/api/contract/files/${f.id}/download?inline=1`, {
-        headers: getToken() ? { Authorization: `Bearer ${getToken()}` } : undefined,
-      });
-      if (!res.ok) throw new Error('预览失败');
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      setPreview({ url, name: f.original_name, kind });
-    } catch (e) {
-      alert((e as Error).message);
-    }
-  }
-
-  function closePreview() {
-    if (preview) URL.revokeObjectURL(preview.url);
-    setPreview(null);
   }
 
   if (error) return <p className="text-sm text-red-600">{error}</p>;
@@ -415,7 +375,7 @@ export default function ContractDetail() {
                     {f.uploaded_by_name ?? ''} · {fmtDate(f.created_at)}
                   </td>
                   <td className="py-2 text-right">
-                    <button className="btn-plain" onClick={() => openPreview(f)}>
+                    <button className="btn-plain" onClick={() => setPreview(f)}>
                       预览
                     </button>
                     <button className="btn-plain ml-2" onClick={() => downloadFile(f.id, f.original_name)}>
@@ -474,7 +434,11 @@ export default function ContractDetail() {
         <TerminateModal onConfirm={(reason) => patchStatus('terminate', { reason })} onClose={() => setShowTerminate(false)} />
       )}
 
-      {preview && <PreviewModal file={preview} onClose={closePreview} />}
+      {preview && (
+        <Modal title={`预览：${preview.original_name}`} onClose={() => setPreview(null)} wide>
+          <AttachmentPreview key={preview.id} src={`/api/contract/files/${preview.id}/download?inline=1`} name={preview.original_name} />
+        </Modal>
+      )}
 
       {showRenew && (
         <RenewModal

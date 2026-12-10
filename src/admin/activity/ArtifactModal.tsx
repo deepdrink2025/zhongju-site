@@ -47,7 +47,6 @@ export default function ArtifactModal({
   const [instruction, setInstruction] = useState('');
   const [revJobId, setRevJobId] = useState<number | null>(null);
   const [revStep, setRevStep] = useState('');
-  const [pdfOk, setPdfOk] = useState(false);
   const pollRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -61,17 +60,6 @@ export default function ArtifactModal({
       alive = false;
     };
   }, [currentId]);
-
-  useEffect(() => {
-    if (artifact?.kind !== 'gov_report') return;
-    let alive = true;
-    activityApi<{ available: boolean }>(`/artifacts/${artifact.id}/pdf-check`)
-      .then((r) => alive && setPdfOk(Boolean(r.available)))
-      .catch(() => alive && setPdfOk(false));
-    return () => {
-      alive = false;
-    };
-  }, [artifact?.id, artifact?.kind]);
 
   // AI 调整任务轮询：done 后切到新版本，failed 如实报错
   useEffect(() => {
@@ -216,11 +204,9 @@ export default function ArtifactModal({
                   <button className="btn-plain" onClick={() => downloadFile(artifactDocxUrl(artifact.id))} title="生成 Word 版汇报材料（公文排版）">
                     下载 Word
                   </button>
-                  {pdfOk && (
-                    <button className="btn-plain" onClick={() => downloadFile(artifactPdfUrl(artifact.id))} title="生成 PDF 版汇报材料">
-                      下载 PDF
-                    </button>
-                  )}
+                  <button className="btn-plain" onClick={() => downloadFile(artifactPdfUrl(artifact.id))} title="生成 PDF 版汇报材料">
+                    下载 PDF
+                  </button>
                 </>
               )}
               <button className="btn-plain" onClick={downloadHtml} title="保存为本地 HTML 文件，可直接发群、挂官网或打印">

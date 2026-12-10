@@ -316,6 +316,6 @@ python3 verify-deployment.py --base-url https://example.com
 
 ## 十、安全修复与升级
 
-统一后台方案见 [`docs/unified-admin-plan.md`](docs/unified-admin-plan.md)，历史修复与数据迁移记录见 [`docs/security-fixes.md`](docs/security-fixes.md)。开发环境需 Node.js 22.12+；Docker 使用 Node.js 24。运行 `npm ci`、`npm --prefix server ci` 后执行 `npm test` 与 `npm run build`。
+统一后台方案见 [`docs/unified-admin-plan.md`](docs/unified-admin-plan.md)，历史修复与数据迁移记录见 [`docs/security-fixes.md`](docs/security-fixes.md)。开发环境需 Node.js 22.13+；Docker 使用 Node.js 24。运行 `npm ci`、`npm --prefix server ci` 后执行 `npm test` 与 `npm run build`。
 
 运行完整 MySQL 集成测试需要 ffmpeg、ffprobe 和一个空的 MySQL 测试库。设置 `DB_HOST`、`DB_PORT`、`DB_USER`、`DB_PASSWORD` 和 `DB_NAME`（格式为 `zhongju_test_` 加至少八位十六进制字符），然后执行 `RUN_MYSQL_INTEGRATION=1 npm --prefix server run test:mysql`。测试依次验证历史数据迁移、名片、合同、活动和报名。

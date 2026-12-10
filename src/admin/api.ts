@@ -136,10 +136,10 @@ export function activityInlineUrl(assetId: number) {
   return `${ACTIVITY_BASE}/assets/${assetId}/download?inline=1&token=${encodeURIComponent(token)}`;
 }
 
-/** 花销凭证文件地址（M1.7）：图片 inline 预览，PDF/下载用 download */
-export function activityExpenseFileUrl(activityId: number, fileId: number, disp: 'display' | 'download' = 'display') {
-  const token = getToken() || '';
-  return `${ACTIVITY_BASE}/activities/${activityId}/expenses/files/${fileId}/${disp}?token=${encodeURIComponent(token)}`;
+/** 标签直接访问需要查询参数鉴权，fetch 预览使用 Authorization。 */
+export function activityExpenseFileUrl(activityId: number, fileId: number, disp: 'display' | 'download' = 'display', withToken = true) {
+  const path = `${ACTIVITY_BASE}/activities/${activityId}/expenses/files/${fileId}/${disp}`;
+  return withToken ? `${path}?token=${encodeURIComponent(getToken() || '')}` : path;
 }
 
 /** 上传花销凭证：单文件直传（凭证都是图片/PDF，不走分片） */

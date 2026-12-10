@@ -6,7 +6,7 @@
  * 图片地址里的 __TOKEN__ 在预览/发布时替换为对应 token，避免把凭证写进落库的 HTML。
  */
 import { sanitizeDesignCss } from './design.js';
-import { dateOnly, escapeHtml, fmtDuration, safeJson } from './util.js';
+import { dateOnly, escapeHtml, fmtCNDate, fmtDuration, safeJson } from './util.js';
 
 const e = escapeHtml;
 
@@ -134,13 +134,6 @@ export function renderArticleHtml({ activity, dayLabel, content, assetsById, mod
 /** 把对象嵌进 <script> 时防止 </script> 提前闭合 */
 function jsonForScript(data) {
   return JSON.stringify(data).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
-}
-
-function fmtCNDate(d) {
-  // mysql2 的 DATE 列会返回 Date 对象，先归一成 YYYY-MM-DD 再格式化
-  const iso = dateOnly(d);
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
-  return m ? `${Number(m[2])}月${Number(m[3])}日` : String(d || '');
 }
 
 const TIMELINE_SOURCE = {

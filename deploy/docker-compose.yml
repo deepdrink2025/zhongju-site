@@ -38,7 +38,6 @@ services:
       ASR_KEY: ${ASR_KEY:-}
       ASR_MODEL: ${ASR_MODEL:-FunAudioLLM/SenseVoiceSmall}
       ASR_FORMAT: ${ASR_FORMAT:-text}
-      CHROME_PATH: ${CHROME_PATH:-/usr/local/bin/chrome-for-pdf}
       # 单文件上限（MB）：视频 2GB，走分片上传
       IMAGE_MAX_MB: ${IMAGE_MAX_MB:-20}
       AUDIO_MAX_MB: ${AUDIO_MAX_MB:-200}

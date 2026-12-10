@@ -204,6 +204,34 @@ test('素材：6MB 文件走分片上传（2 片）并能断点续传', async ()
   assert.equal(done.body.asset.size, size);
 });
 
+test('政府汇报下载：中文跨页、原生 PDF 与实时台账', async () => {
+  const { id } = await fixture();
+  const content = {
+    title: '中文汇报', subtitle: '活动总结',
+    sections: [{ heading: '一、基本情况', paragraphs: Array(45).fill('本次活动已完成。'), bullets: ['后续工作安排'] }],
+    closing: '特此报告。',
+  };
+  const [art] = await pool.query(
+    "INSERT INTO activity_artifacts (activity_id, kind, title, content_json, html) VALUES (?, 'gov_report', ?, ?, ?)",
+    [id, content.title, JSON.stringify(content), '<p>预览稿：旧金额 6789.00</p>']
+  );
+  await pool.query('INSERT INTO activity_expenses (activity_id, category, amount) VALUES (?, ?, ?)', [id, '其他', 120.35]);
+  const url = `${base}/api/activity/artifacts/${art.insertId}/pdf`;
+  assert.equal((await fetch(url)).status, 401);
+  const res = await fetch(url, { headers: authHeaders() });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /application\/pdf/);
+  assert.match(res.headers.get('content-disposition'), /attachment/);
+  const { extractText } = await import('unpdf');
+  const { totalPages, text } = await extractText(new Uint8Array(await res.arrayBuffer()), { mergePages: true });
+  assert.ok(totalPages > 1);
+  const normalized = text.replace(/\s/g, '');
+  for (const part of ['中文汇报', '基本情况', '后续工作安排', '财务台账', '120.35', '共1笔支出', '特此报告']) {
+    assert.ok(normalized.includes(part), part);
+  }
+  assert.doesNotMatch(normalized, /预览稿|6789/);
+});
+
 test('生成物：无 AI key 时走降级骨架，仍产出可读 HTML', async () => {
   const { id, dayId } = await fixture();
   const photo = await uploadPhoto(id, dayId);

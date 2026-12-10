@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { activityApi, activityExpenseFileUrl, uploadExpenseFile } from '../api';
+import AttachmentPreview from '../components/AttachmentPreview';
 import Modal from '../components/Modal';
 import { EXPENSE_CATEGORIES, fmtDateCN, fmtSize } from '../activityTypes';
 import type { ActivityDetailData, Expense, ExpenseCategory, ExpenseFile } from '../activityTypes';
@@ -653,29 +654,13 @@ export default function ExpensesTab({ data, reload, canEdit }: Props) {
       {/* 凭证在线预览：图片直接看，PDF 内嵌渲染（浏览器原生） */}
       {preview && (
         <Modal title={`凭证预览 · ${preview.e.category}${preview.e.item ? `（${preview.e.item}）` : ''}`} wide onClose={() => setPreview(null)}>
-          <div className="space-y-2">
-            {preview.f.is_image ? (
-              <img
-                src={activityExpenseFileUrl(activity.id, preview.f.id, 'display')}
-                alt={preview.f.original_name}
-                className="max-h-[70vh] w-full rounded-lg border border-slate-200 bg-slate-50 object-contain"
-              />
-            ) : (
-              <iframe
-                src={activityExpenseFileUrl(activity.id, preview.f.id, 'display')}
-                title={preview.f.original_name}
-                className="h-[70vh] w-full rounded-lg border border-slate-200 bg-slate-50"
-              />
-            )}
-            <div className="flex items-center justify-between text-xs text-slate-400">
-              <span>
-                {preview.f.original_name} · {fmtSize(preview.f.size)}
-              </span>
-              <a href={activityExpenseFileUrl(activity.id, preview.f.id, 'download')} download className="text-ct-700 hover:underline">
-                下载原件 ↓
-              </a>
-            </div>
-          </div>
+          <AttachmentPreview
+            key={preview.f.id}
+            name={preview.f.original_name}
+            src={activityExpenseFileUrl(activity.id, preview.f.id, 'display', false)}
+            fallbackDownload={<a className="btn-plain" href={activityExpenseFileUrl(activity.id, preview.f.id, 'download')} download>下载原件</a>}
+          />
+          <p className="mt-2 text-xs text-slate-400">{preview.f.original_name} · {fmtSize(preview.f.size)}</p>
         </Modal>
       )}
     </div>

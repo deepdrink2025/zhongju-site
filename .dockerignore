@@ -1,6 +1,7 @@
 node_modules
 dist
 server/node_modules
+server/fonts
 server/test
 .git
 .DS_Store

@@ -22,8 +22,7 @@ import { aiCapabilities, aiConfig } from './ai.js';
 import { assetDir } from './worker.js';
 import { adoptSmallerFile, containerMime, hasFfmpeg, imageVariant, isPdf, makeImageDerivatives, probe, rasterMime } from './media.js';
 import { renderGovDocxBuffer, govDocxFilename } from './govDocx.js';
-import { htmlToPdfBuffer, resolveChrome } from './pdf.js';
-import { renderGovReportHtml } from './render.js';
+import { renderGovPdfBuffer } from './pdf.js';
 
 /** 下载响应头：attachment + RFC 5987 中文文件名（fallback 用 ASCII 名） */
 function sendDownload(res, buf, contentType, filename) {
@@ -1295,7 +1294,7 @@ export function createActivityRouter(pool, opts = {}) {
     }
   });
 
-  // ---------- gov_report 下载：Word 原生生成 / Chrome 打印 PDF ----------
+  // ---------- gov_report 下载：Word 和 PDF 原生生成 ----------
   async function loadGovArtifact(req) {
     const [rows] = await pool.query('SELECT * FROM activity_artifacts WHERE id = ?', [int(req.params.id)]);
     const art = rows[0];
@@ -1326,23 +1325,15 @@ export function createActivityRouter(pool, opts = {}) {
   router.get('/artifacts/:id/pdf', auth, async (req, res, next) => {
     try {
       const { art, activity, content, expense } = await loadGovArtifact(req);
-      // 重新渲染为发布态 HTML（不带"预览稿"角标），再交给 Chrome 打印
-      const html = renderGovReportHtml({ activity, content, expense, mode: 'published' });
-      const buf = await htmlToPdfBuffer(html);
+      const buf = await renderGovPdfBuffer({ activity, content, expense });
       sendDownload(res, buf, 'application/pdf', `${govDocxFilename(activity, content)}.pdf`);
     } catch (e) {
       next(e);
     }
   });
 
-  router.get('/artifacts/:id/pdf-check', auth, async (req, res, next) => {
-    try {
-      const chrome = await resolveChrome();
-      res.json({ available: Boolean(chrome), chrome: chrome || null });
-    } catch (e) {
-      next(e);
-    }
-  });
+  // 旧版后台会先探测下载能力。
+  router.get('/artifacts/:id/pdf-check', auth, (_req, res) => res.json({ available: true }));
 
   // ---------- 生成物公开访问（免登录）：发布后可通过固定链接查看，下架即失效 ----------
   async function loadAssetForPublic(assetId, pubToken) {

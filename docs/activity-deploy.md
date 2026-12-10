@@ -81,11 +81,9 @@ ASR_FORMAT=text
 
 ## 政府汇报 PDF
 
-API 镜像里安装了 Chromium 和思源黑体、思源宋体的 Noto CJK 字体，路径是 `/usr/local/bin/chrome-for-pdf`。活动处理进程共用这个镜像，但不会启动浏览器。
+政府汇报使用 HTML 在线预览。「下载 PDF」由服务端 PDFKit 在内存中排版，嵌入随项目分发的 Noto Serif SC 字体的所用字形，金额按下载时的花销台账重算。字体取自 [Noto Serif CJK 2.003](https://github.com/notofonts/noto-cjk/tree/Serif2.003/Serif/SubsetOTF/SC)，字体文件及 SIL 开放字体许可证在 `server/fonts/`。本地运行与容器使用同一款字体。
 
-网页里的预览不依赖浏览器。只有下载政府汇报 PDF 时才用它。Word 和 HTML 下载不依赖 Chromium。
-
-本机直接跑 `node src/index.js` 时，用的是电脑上的 Chrome。没有安装时，PDF 按钮会隐藏。
+合同附件和花销凭证由浏览器原生预览。浏览器明确不支持时会自动启用 PDF.js，也可以手动点击「切换兼容预览」。阅读器、字体映射和解码器由本站按需提供，原件可直接下载。
 
 ## 反向代理
 

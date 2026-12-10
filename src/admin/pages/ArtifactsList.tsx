@@ -40,7 +40,6 @@ export default function ArtifactsListPage() {
   const [data, setData] = useState<ListResp | null>(null);
   const [error, setError] = useState('');
   const [open, setOpen] = useState<number | null>(null);
-  const [pdfOk, setPdfOk] = useState(false);
 
   // useCallback 固定引用：kind/pageNo 变化时引用随之更新，effect 统一由 [load] 触发
   const load = useCallback(async () => {
@@ -58,16 +57,6 @@ export default function ArtifactsListPage() {
   useEffect(() => {
     load();
   }, [load]);
-
-  useEffect(() => {
-    let alive = true;
-    activityApi<{ available: boolean }>('/artifacts/0/pdf-check')
-      .then((r) => alive && setPdfOk(Boolean(r.available)))
-      .catch(() => alive && setPdfOk(false));
-    return () => {
-      alive = false;
-    };
-  }, []);
 
   // 预览弹层里切换发布状态后刷新列表；useCallback 防止 ArtifactModal 的 props 变化引起重挂载
   const handleChanged = useCallback(() => load(), [load]);
@@ -161,11 +150,9 @@ export default function ArtifactsListPage() {
                           <button className={chipGo} onClick={() => window.open(artifactDocxUrl(a.id), '_blank')} title="下载 Word 版汇报材料">
                             Word
                           </button>{' '}
-                          {pdfOk && (
-                            <button className={chipGo} onClick={() => window.open(artifactPdfUrl(a.id), '_blank')} title="下载 PDF 版汇报材料">
-                              PDF
-                            </button>
-                          )}{' '}
+                          <button className={chipGo} onClick={() => window.open(artifactPdfUrl(a.id), '_blank')} title="下载 PDF 版汇报材料">
+                            PDF
+                          </button>{' '}
                         </>
                       )}
                       <button className={chipGo} onClick={() => setOpen(a.id)}>
