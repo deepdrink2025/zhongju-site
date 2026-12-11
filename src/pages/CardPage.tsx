@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { QRCodeCanvas, QRCodeSVG } from 'qrcode.react';
+import BrandMark from '../components/BrandMark';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import BackToTop from '../components/BackToTop';
@@ -18,9 +19,7 @@ function CardTopBar() {
     <div className="border-b border-neutral-200/80 bg-white/85 backdrop-blur">
       <div className="mx-auto flex h-14 max-w-5xl items-center justify-between px-4">
         <Link to="/" className="flex items-center gap-2">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-500 text-sm font-bold text-white">
-            聚
-          </span>
+          <BrandMark className="h-8 w-auto" />
           <span className="font-bold text-neutral-900">{company.brandText}</span>
         </Link>
         <Link

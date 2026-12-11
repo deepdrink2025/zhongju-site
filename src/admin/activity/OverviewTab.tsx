@@ -41,7 +41,7 @@ export default function OverviewTab({ data, goTab }: Props) {
           label="报名"
           value={signupValue}
           hint={signup ? `${signup.entries} 条记录` : activity.need_signup ? '已开启，暂无报名' : '未开启报名'}
-          tone={signup ? 'text-ct-700' : undefined}
+          tone={signup ? 'text-ad-700' : undefined}
         />
         <Metric label="生成物" value={String(artifacts.length)} hint={drafts ? `草稿 ${drafts} 篇` : artifacts.length ? '均已发布' : '还没有生成'} />
       </div>
@@ -91,7 +91,7 @@ export default function OverviewTab({ data, goTab }: Props) {
               <ul className="mt-2 space-y-1.5">
                 {todos.map((t) => (
                   <li key={t.text}>
-                    <button className="text-left text-sm text-ct-700 hover:underline" onClick={() => goTab(t.tab)}>
+                    <button className="text-left text-sm text-ad-700 hover:underline" onClick={() => goTab(t.tab)}>
                       · {t.text}
                     </button>
                   </li>
@@ -116,7 +116,7 @@ export default function OverviewTab({ data, goTab }: Props) {
               <ul className="mt-2 space-y-1.5">
                 {artifacts.slice(0, 4).map((a) => (
                   <li key={a.id}>
-                    <button className="w-full text-left text-sm text-slate-700 hover:text-ct-700" onClick={() => goTab('artifacts')}>
+                    <button className="w-full text-left text-sm text-slate-700 hover:text-ad-700" onClick={() => goTab('artifacts')}>
                       <span className="block truncate">{a.title}</span>
                       <span className="text-[11px] text-slate-400">
                         {a.kind === 'overview' ? '整场总览' : '单日总结'} · v{a.version} · {fmtDateCN(a.created_at)}
@@ -133,7 +133,7 @@ export default function OverviewTab({ data, goTab }: Props) {
       <div className="card">
         <div className="flex items-center justify-between">
           <div className="text-sm font-medium text-slate-700">素材进度</div>
-          <Link to="#" className="text-xs text-ct-700 hover:underline" onClick={(e) => { e.preventDefault(); goTab('assets'); }}>
+          <Link to="#" className="text-xs text-ad-700 hover:underline" onClick={(e) => { e.preventDefault(); goTab('assets'); }}>
             全部素材
           </Link>
         </div>
@@ -144,7 +144,7 @@ export default function OverviewTab({ data, goTab }: Props) {
               <div key={d.id} className="flex items-center gap-3">
                 <span className="w-32 shrink-0 truncate text-xs text-slate-500">{d.label}</span>
                 <div className="h-1.5 flex-1 rounded bg-slate-100">
-                  <div className="h-1.5 rounded bg-ct-600" style={{ width: `${Math.min(100, n * 12)}%` }} />
+                  <div className="h-1.5 rounded bg-ad-600" style={{ width: `${Math.min(100, n * 12)}%` }} />
                 </div>
                 <span className="w-10 shrink-0 text-right text-xs tabular-nums text-slate-500">{n} 份</span>
               </div>

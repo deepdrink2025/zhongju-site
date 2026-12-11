@@ -40,7 +40,7 @@ function Dashboard() {
       .catch(() => {});
   }, []);
 
-  const colors = ['bg-ct-600', 'bg-amber-500', 'bg-slate-600'];
+  const colors = ['bg-ad-600', 'bg-amber-500', 'bg-slate-600'];
 
   return (
     <div className="space-y-4">
@@ -159,6 +159,9 @@ export default function ContractsPage() {
 
   return (
     <div className="space-y-4">
+      <div className="flex min-h-10 items-center">
+        <h1 className="text-xl font-bold leading-none text-slate-900">合同管理</h1>
+      </div>
       <Dashboard />
 
       <div className="flex flex-wrap items-center gap-2">
@@ -219,7 +222,7 @@ export default function ContractsPage() {
           </button>
         )}
         {canAdd && (
-          <button className="btn-primary ml-auto" onClick={() => setShowCreate(true)}>
+          <button className="btn-soft ml-auto" onClick={() => setShowCreate(true)}>
             ＋ 新增合同
           </button>
         )}
@@ -246,12 +249,12 @@ export default function ContractsPage() {
             {data.contracts.map((c) => (
               <tr key={c.id} className="border-b border-slate-100 hover:bg-slate-50">
                 <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-500">
-                  <Link className="hover:text-ct-600" to={`/admin/contracts/${c.id}`}>
+                  <Link className="hover:text-ad-600" to={`/admin/contracts/${c.id}`}>
                     {c.code}
                   </Link>
                 </td>
                 <td className="px-4 py-3">
-                  <Link className="font-medium hover:text-ct-600" to={`/admin/contracts/${c.id}`}>
+                  <Link className="font-medium hover:text-ad-600" to={`/admin/contracts/${c.id}`}>
                     {c.name}
                   </Link>
                 </td>

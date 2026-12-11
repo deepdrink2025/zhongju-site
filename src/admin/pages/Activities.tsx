@@ -219,7 +219,7 @@ function ActivityRowBody({ activity: a, readOnly = false }: { activity: Activity
           {a.is_backfill && <span className="badge shrink-0 bg-slate-100 text-slate-500">补录</span>}
           <span className={`badge shrink-0 ${STATUS_CLASS[a.status]}`}>{STATUS_LABELS[a.status]}</span>
           {a.need_signup && (
-            <span className="badge shrink-0 bg-ct-50 tabular-nums text-ct-700">
+            <span className="badge shrink-0 bg-ad-50 tabular-nums text-ad-700">
               报名 {a.signup_head || 0}
               {a.signup_capacity ? `/${a.signup_capacity}` : ''}
             </span>
@@ -297,8 +297,8 @@ export default function ActivitiesPage() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-lg font-bold text-slate-800">活动管理</h1>
+      <div className="flex min-h-10 flex-wrap items-center gap-3">
+        <h1 className="text-xl font-bold leading-none text-slate-900">活动管理</h1>
         <div className="flex w-full flex-wrap items-center gap-2 sm:ml-auto sm:w-auto">
           <input
             className="input w-full min-w-0 sm:w-52"
@@ -322,7 +322,7 @@ export default function ActivitiesPage() {
             <option value="ended">已结束</option>
             <option value="archived">已封存</option>
           </select>
-          <button className="btn-primary shrink-0" onClick={() => setShowCreate(true)}>
+          <button className="btn-soft shrink-0" onClick={() => setShowCreate(true)}>
             新建活动
           </button>
         </div>
@@ -372,7 +372,7 @@ export default function ActivitiesPage() {
                     <span className="absolute left-1/2 top-0 h-full w-px -translate-x-1/2 bg-slate-200" />
                     <span
                       className={`absolute left-1/2 top-[24px] h-2 w-2 -translate-x-1/2 rounded-full ring-[3px] ring-white ${
-                        a.status === 'ongoing' ? 'bg-ct-600' : a.status === 'ended' ? 'bg-sky-500' : 'bg-slate-300'
+                        a.status === 'ongoing' ? 'bg-ad-600' : a.status === 'ended' ? 'bg-sky-500' : 'bg-slate-300'
                       }`}
                     />
                   </div>

@@ -175,15 +175,26 @@ export async function generatePoster(
   ctx.arc(56, 268, 64, 0, Math.PI * 2);
   ctx.fill();
 
-  // 头部品牌字（左上角）
+  // 头部品牌标志。字是镂空的，垫一块白底，橙渐变上也能看清。
+  const logo = await loadImage('/images/logo.png');
+  const logoH = 78;
+  const logoW = logoH * (logo.width / logo.height);
+  const logoX = 48;
+  const logoY = 28;
+  ctx.fillStyle = '#FFFFFF';
+  drawRoundRect(ctx, logoX - 10, logoY - 8, logoW + 20, logoH + 16, 18);
+  ctx.fill();
+  ctx.drawImage(logo, logoX, logoY, logoW, logoH);
+
+  const brandX = logoX + logoW + 28;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
   ctx.fillStyle = '#FFFFFF';
   ctx.font = `bold 36px ${FONT}`;
-  ctx.fillText('中聚人力', 60, 82);
+  ctx.fillText('中聚人力', brandX, 78);
   ctx.fillStyle = 'rgba(255,255,255,0.85)';
   ctx.font = `500 15px ${FONT}`;
-  ctx.fillText('Z H O N G J U   H R', 60, 112);
+  ctx.fillText('Z H O N G J U   H R', brandX, 108);
 
   // ---------- 头像（圆形，跨头部底边） ----------
   const avatarR = 68;

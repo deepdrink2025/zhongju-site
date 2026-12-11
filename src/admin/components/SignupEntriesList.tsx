@@ -31,7 +31,7 @@ const PAGE_SIZE = 50;
 /** 行内小操作按钮：带边框比纯文字明显，颜色区分动作性质 */
 const chipBase =
   'inline-flex items-center rounded-md border bg-white px-2 py-0.5 text-xs font-medium transition disabled:opacity-40 disabled:cursor-not-allowed';
-const chipGo = `${chipBase} border-ct-100 text-ct-700 hover:bg-ct-50`;
+const chipGo = `${chipBase} border-ad-100 text-ad-700 hover:bg-ad-50`;
 const chipNeutral = `${chipBase} border-slate-200 text-slate-500 hover:bg-slate-50`;
 const chipApprove = `${chipBase} border-emerald-200 text-emerald-700 hover:bg-emerald-50`;
 const chipDanger = `${chipBase} border-red-200 text-red-500 hover:bg-red-50`;
@@ -183,7 +183,7 @@ export default function SignupEntriesList({ activityId, onLoaded, onChanged }: P
           <option value="cancelled">已取消</option>
         </select>
         <button
-          className={`btn-plain shrink-0 ${reveal ? 'ring-1 ring-ct-500' : ''}`}
+          className={`btn-plain shrink-0 ${reveal ? 'ring-1 ring-ad-500' : ''}`}
           onClick={() => setReveal((v) => !v)}
           title="查看完整手机号会记入操作日志"
         >

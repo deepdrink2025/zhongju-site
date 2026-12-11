@@ -10,9 +10,9 @@ const PAGE_SIZE = 10;
 
 const chipBase =
   'inline-flex items-center rounded-md border px-2.5 py-1 text-xs font-medium transition disabled:opacity-40 disabled:cursor-not-allowed';
-const chipGo = `${chipBase} bg-white border-ct-100 text-ct-700 hover:bg-ct-50`;
+const chipGo = `${chipBase} bg-white border-ad-100 text-ad-700 hover:bg-ad-50`;
 const chipNeutral = `${chipBase} bg-white border-slate-200 text-slate-500 hover:bg-slate-50`;
-const chipActive = `${chipBase} border-ct-600 bg-ct-600 text-white`;
+const chipActive = `${chipBase} border-ad-600 bg-ad-600 text-white`;
 const chipIdle = `${chipBase} bg-white border-slate-200 text-slate-500 hover:bg-slate-50`;
 
 interface ListResp {
@@ -128,9 +128,9 @@ export default function ArtifactsListPage() {
                         onClick={() => setOpen(a.id)}
                       >
                         <span className="flex items-center gap-1.5">
-                          <span className="truncate text-slate-700 hover:text-ct-700">{a.title}</span>
+                          <span className="truncate text-slate-700 hover:text-ad-700">{a.title}</span>
                           {a.day_label && (
-                            <span className="shrink-0 rounded bg-ct-50 px-1.5 py-0.5 text-[10px] font-normal text-ct-700">{a.day_label}</span>
+                            <span className="shrink-0 rounded bg-ad-50 px-1.5 py-0.5 text-[10px] font-normal text-ad-700">{a.day_label}</span>
                           )}
                         </span>
                       </button>

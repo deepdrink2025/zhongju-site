@@ -184,7 +184,7 @@ export function CardCreatePanel() {
 
   return (
     <>
-      <div className="mx-auto w-full max-w-5xl">
+      <div className="w-full">
         <div className="mb-8 text-center">
           <h1 className="text-2xl font-extrabold tracking-tight text-neutral-900 md:text-3xl">
             {editingCode ? '编辑专属名片' : '生成我的专属名片'}

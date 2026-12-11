@@ -40,6 +40,7 @@ export const company = {
   fullName: '临邑中聚人力资源有限公司',
   shortName: '中聚人力',
   brandText: '中聚人力',
+  logo: '/images/logo.png',
   slogan: '连接人才与机会，助力企业高效用工',
   heroTitle: '让每一家企业用工无忧',
   heroSubtitle: '为三亿国人找到理想的工作',

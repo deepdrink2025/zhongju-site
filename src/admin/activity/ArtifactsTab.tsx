@@ -22,7 +22,7 @@ function ArtifactList({ items, onOpen }: { items: ArtifactBrief[]; onOpen: (id: 
               <span className="block truncate text-sm text-slate-700">
                 {a.title}
                 {a.day_label && (
-                  <span className="ml-1.5 inline-block rounded bg-ct-50 px-1.5 py-0.5 align-middle text-[10px] font-normal text-ct-700">
+                  <span className="ml-1.5 inline-block rounded bg-ad-50 px-1.5 py-0.5 align-middle text-[10px] font-normal text-ad-700">
                     {a.day_label}
                   </span>
                 )}
@@ -94,7 +94,7 @@ function ArtifactGroup({
       <ArtifactList items={items.slice(0, PREVIEW_COUNT)} onOpen={onOpen} />
       {items.length > 0 && (
         <button
-          className="mt-2 text-xs text-ct-700 hover:underline"
+          className="mt-2 text-xs text-ad-700 hover:underline"
           onClick={() => navigate(`/admin/activities/${activityId}/artifacts-list?kind=${kind}`)}
         >
           查看全部 {items.length} 份 →
@@ -212,7 +212,7 @@ export default function ArtifactsTab({
           <div className="flex flex-wrap items-center gap-2">
             <div className="mr-auto text-sm font-medium text-slate-700">整场总览（{overview.length}）</div>
             {overview.length > 0 && (
-              <button className="text-xs text-ct-700 hover:underline" onClick={() => navigate(`/admin/activities/${activity.id}/artifacts-list?kind=overview`)}>
+              <button className="text-xs text-ad-700 hover:underline" onClick={() => navigate(`/admin/activities/${activity.id}/artifacts-list?kind=overview`)}>
                 查看全部 {overview.length} 份 →
               </button>
             )}
@@ -223,7 +223,7 @@ export default function ArtifactsTab({
           <div className="flex flex-wrap items-center gap-2">
             <div className="mr-auto text-sm font-medium text-slate-700">单日总结（{daily.length}）</div>
             {daily.length > 0 && (
-              <button className="text-xs text-ct-700 hover:underline" onClick={() => navigate(`/admin/activities/${activity.id}/artifacts-list?kind=daily_summary`)}>
+              <button className="text-xs text-ad-700 hover:underline" onClick={() => navigate(`/admin/activities/${activity.id}/artifacts-list?kind=daily_summary`)}>
                 查看全部 {daily.length} 份 →
               </button>
             )}
@@ -232,7 +232,7 @@ export default function ArtifactsTab({
         </div>
       </div>
 
-      <div className="card border-l-4 border-l-ct-500">
+      <div className="card border-l-4 border-l-ad-500">
         <div className="flex flex-wrap items-center gap-2">
           <div className="mr-auto">
             <div className="text-sm font-medium text-slate-700">对外宣传 · 生成</div>

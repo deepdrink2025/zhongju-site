@@ -438,7 +438,7 @@ export default function ExpensesTab({ data, reload, canEdit }: Props) {
                   </div>
                 )}
                 <div className="mt-1 h-1 w-full rounded bg-slate-100">
-                  <div className={`h-1 rounded ${over ? 'bg-red-500' : 'bg-ct-600'}`} style={{ width: `${ratio}%` }} />
+                  <div className={`h-1 rounded ${over ? 'bg-red-500' : 'bg-ad-600'}`} style={{ width: `${ratio}%` }} />
                 </div>
                 <div className={`mt-1 text-[11px] tabular-nums ${over ? 'text-red-600' : 'text-slate-400'}`}>
                   {fmtMoneyShort(used)}
@@ -607,7 +607,7 @@ export default function ExpensesTab({ data, reload, canEdit }: Props) {
                           ))}
                           {canEdit && (
                             <button
-                              className="flex h-8 w-8 items-center justify-center rounded border border-dashed border-slate-300 text-slate-400 hover:border-ct-500 hover:text-ct-600"
+                              className="flex h-8 w-8 items-center justify-center rounded border border-dashed border-slate-300 text-slate-400 hover:border-ad-500 hover:text-ad-600"
                               title="上传凭证（图片/PDF，20MB 内）"
                               disabled={fileBusy}
                               onClick={() => {
@@ -626,7 +626,7 @@ export default function ExpensesTab({ data, reload, canEdit }: Props) {
                       <td className="py-2">
                         {canEdit ? (
                           <div className="flex items-center gap-2">
-                            <button className="text-xs text-ct-700 hover:underline" onClick={() => startEdit(e)}>改</button>
+                            <button className="text-xs text-ad-700 hover:underline" onClick={() => startEdit(e)}>改</button>
                             <button className="text-xs text-slate-400 hover:text-red-500 hover:underline" onClick={() => removeExpense(e)}>删</button>
                           </div>
                         ) : (

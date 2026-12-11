@@ -55,12 +55,10 @@ export default function Dashboard() {
   if (user && !rolesOf(user).includes('admin')) return <Navigate to={adminHome(user)} replace />;
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-slate-900">工作台</h1>
-        <p className="mt-1 text-sm text-slate-500">
-          {user?.name}，欢迎回来。右上角可修改密码。
-        </p>
+    <div className="space-y-4">
+      <div className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1">
+        <h1 className="text-xl font-bold leading-none text-slate-900">工作台</h1>
+        <p className="text-sm text-slate-500">{user?.name}，欢迎回来。右上角可修改密码。</p>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

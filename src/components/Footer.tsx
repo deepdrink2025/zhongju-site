@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { company, navSections } from '../data/company';
+import BrandMark from './BrandMark';
 import Icon from './Icon';
 
 /** 页脚：深色现代风（品牌 + 导航 + 联系方式） */
@@ -11,9 +12,7 @@ export default function Footer() {
           {/* 品牌 */}
           <div>
             <div className="flex items-center gap-2.5">
-              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-500 text-base font-bold text-white">
-                聚
-              </span>
+              <BrandMark className="h-10 w-auto" />
               <span className="text-lg font-bold tracking-tight text-white">
                 {company.brandText}
               </span>

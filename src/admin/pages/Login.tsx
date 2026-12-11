@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import BrandMark from '../../components/BrandMark';
 import { api, setToken } from '../api';
 import { useAuth } from '../auth';
 import { adminHome } from '../types';
@@ -33,9 +34,12 @@ export default function Login() {
   }
 
   return (
-    <div className="grid min-h-screen place-items-center bg-slate-100 px-4">
+    <div className="admin-ui grid min-h-screen place-items-center bg-slate-100 px-4">
       <div className="w-full max-w-sm rounded-2xl bg-white p-8 shadow-md">
-        <h1 className="mb-1 text-center text-xl font-bold text-ct-700">中聚人力 · 内部管理后台</h1>
+        <div className="mb-4 flex justify-center">
+          <BrandMark className="h-16 w-auto" alt="中聚人力" />
+        </div>
+        <h1 className="mb-1 text-center text-xl font-bold text-slate-900">中聚人力 · 内部管理后台</h1>
         <p className="mb-6 text-center text-xs text-slate-400">名片与合同统一入口，请使用公司分配的账号登录</p>
         <form onSubmit={submit} className="space-y-4">
           <div>

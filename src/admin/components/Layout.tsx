@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
+import BrandMark from '../../components/BrandMark';
 import { api } from '../api';
 import { adminHome, roleText, rolesOf } from '../types';
 import { useAuth } from '../auth';
@@ -78,7 +79,7 @@ export default function Layout({ children }: { children: ReactNode }) {
       to={to}
       end={end}
       className={({ isActive }) =>
-        `rounded-lg px-3 py-1.5 text-sm font-medium ${isActive ? 'bg-ct-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`
+        `rounded-lg px-3 py-1.5 text-sm font-medium text-slate-900 ${isActive ? 'bg-ad-50' : 'hover:bg-slate-100'}`
       }
     >
       {label}
@@ -86,10 +87,11 @@ export default function Layout({ children }: { children: ReactNode }) {
   );
 
   return (
-    <div className="min-h-screen bg-slate-100">
+    <div className="admin-ui min-h-screen bg-slate-100">
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-3 px-4 py-3">
-          <Link to={adminHome(user)} className="text-base font-bold text-ct-700">
+          <Link to={adminHome(user)} className="flex items-center gap-2 text-base font-bold text-slate-900">
+            <BrandMark className="h-8 w-auto" />
             中聚人力 · 内部管理后台
           </Link>
           <nav className="flex items-center gap-1">

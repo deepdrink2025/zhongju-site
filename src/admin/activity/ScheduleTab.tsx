@@ -40,8 +40,8 @@ function DayCell({
       onClick={onClick}
       className={[
         'flex min-h-[72px] flex-col rounded-xl px-1 py-1.5 text-left transition sm:min-h-[86px] sm:px-2 sm:py-2',
-        active ? 'border bg-white hover:border-ct-500' : inRange ? 'border border-dashed bg-white hover:bg-slate-50' : 'border border-transparent bg-slate-50/40',
-        selected ? 'border-ct-600 ring-2 ring-ct-100' : 'border-slate-200',
+        active ? 'border bg-white hover:border-ad-500' : inRange ? 'border border-dashed bg-white hover:bg-slate-50' : 'border border-transparent bg-slate-50/40',
+        selected ? 'border-ad-600 ring-2 ring-ad-100' : 'border-slate-200',
       ].join(' ')}
     >
       <span
@@ -51,13 +51,13 @@ function DayCell({
       >
         {fmtMD(cell.date)}
       </span>
-      {isToday && <span className="mt-0.5 hidden text-[10px] text-ct-700 sm:block">今天</span>}
+      {isToday && <span className="mt-0.5 hidden text-[10px] text-ad-700 sm:block">今天</span>}
       <div className="mt-auto space-y-0.5">
         {active ? (
           <>
             <span className="hidden truncate text-[10px] text-slate-500 sm:block">{cell.items[0].label.replace(/（.*/, '')}</span>
             {assetCount > 0 ? (
-              <span className="inline-block rounded bg-ct-50 px-1 text-[10px] tabular-nums text-ct-700">{assetCount}</span>
+              <span className="inline-block rounded bg-ad-50 px-1 text-[10px] tabular-nums text-ad-700">{assetCount}</span>
             ) : (
               <span className="hidden text-[10px] text-slate-300 sm:block">待上传</span>
             )}
@@ -214,13 +214,13 @@ export default function ScheduleTab({ data, reload, canEdit, onPreview, onOpenAr
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex overflow-hidden rounded-lg border border-slate-200">
             <button
-              className={`px-3 py-1.5 text-sm ${mode === 'week' ? 'bg-ct-50 text-ct-700' : 'text-slate-600 hover:bg-slate-50'}`}
+              className={`px-3 py-1.5 text-sm ${mode === 'week' ? 'bg-ad-50 text-ad-700' : 'text-slate-600 hover:bg-slate-50'}`}
               onClick={() => setMode('week')}
             >
               周历
             </button>
             <button
-              className={`px-3 py-1.5 text-sm ${mode === 'list' ? 'bg-ct-50 text-ct-700' : 'text-slate-600 hover:bg-slate-50'}`}
+              className={`px-3 py-1.5 text-sm ${mode === 'list' ? 'bg-ad-50 text-ad-700' : 'text-slate-600 hover:bg-slate-50'}`}
               onClick={() => setMode('list')}
             >
               全部
@@ -307,7 +307,7 @@ export default function ScheduleTab({ data, reload, canEdit, onPreview, onOpenAr
                     key={w.start}
                     onClick={() => goWeek(w.index)}
                     aria-label={`第 ${w.index + 1} 周`}
-                    className={`h-1.5 rounded-full transition-all ${w.index === weekIndex ? 'w-6 bg-ct-600' : 'w-4 bg-slate-200 hover:bg-slate-300'}`}
+                    className={`h-1.5 rounded-full transition-all ${w.index === weekIndex ? 'w-6 bg-ad-600' : 'w-4 bg-slate-200 hover:bg-slate-300'}`}
                   />
                 ))}
               </div>
@@ -333,7 +333,7 @@ export default function ScheduleTab({ data, reload, canEdit, onPreview, onOpenAr
                   return (
                     <tr
                       key={d.id}
-                      className={`cursor-pointer border-b border-slate-50 ${selectedDay === d.id ? 'bg-ct-50/40' : 'hover:bg-slate-50'}`}
+                      className={`cursor-pointer border-b border-slate-50 ${selectedDay === d.id ? 'bg-ad-50/40' : 'hover:bg-slate-50'}`}
                       onClick={() => onSelectDay(d.id)}
                     >
                       <td className="py-2 pr-3 tabular-nums text-slate-600">{dateOnly(d.day_date) || '未排期'}</td>
@@ -343,7 +343,7 @@ export default function ScheduleTab({ data, reload, canEdit, onPreview, onOpenAr
                         {art ? <span className="text-xs text-emerald-600">v{art.version}</span> : <span className="text-xs text-slate-400">未生成</span>}
                       </td>
                       <td className="py-2">
-                        <button className="text-xs text-ct-700 hover:underline" onClick={(e) => { e.stopPropagation(); onSelectDay(d.id); }}>
+                        <button className="text-xs text-ad-700 hover:underline" onClick={(e) => { e.stopPropagation(); onSelectDay(d.id); }}>
                           查看
                         </button>
                       </td>
@@ -431,7 +431,7 @@ export default function ScheduleTab({ data, reload, canEdit, onPreview, onOpenAr
           <div className="mt-3 flex flex-wrap gap-3 text-[11px] text-slate-400">
             <span>整场共有 {totalAssets} 份素材</span>
             {canEdit && totalAssets > 0 && (
-              <button className="text-ct-700 hover:underline" onClick={() => goTab('artifacts')}>
+              <button className="text-ad-700 hover:underline" onClick={() => goTab('artifacts')}>
                 生成整场总览 →
               </button>
             )}

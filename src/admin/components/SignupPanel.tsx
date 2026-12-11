@@ -21,15 +21,15 @@ const chipBase =
   'inline-flex items-center rounded-lg border bg-white px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-50 disabled:cursor-not-allowed';
 const chipNeutral = `${chipBase} border-slate-200 text-slate-600 hover:bg-slate-50`;
 const chipWarn = `${chipBase} border-amber-200 text-amber-700 hover:bg-amber-50`;
-const chipGo = `${chipBase} border-ct-100 text-ct-700 hover:bg-ct-50`;
+const chipGo = `${chipBase} border-ad-100 text-ad-700 hover:bg-ad-50`;
 const chipDanger = `${chipBase} border-red-200 text-red-600 hover:bg-red-50`;
 
 /** 宫格功能按钮（生成海报/复制话术/查看名单/报名设置）：比 chip 大一号，颜色区分动作 */
 const tile =
   'inline-flex items-center justify-center rounded-lg border px-3 py-2 text-sm font-medium transition disabled:opacity-50 disabled:cursor-not-allowed';
 const tileNeutral = `${tile} border-slate-200 bg-white text-slate-600 hover:bg-slate-50`;
-const tileBrand = `${tile} border-ct-100 bg-ct-50 text-ct-700 hover:bg-ct-100`;
-const tileSolid = `${tile} border-transparent bg-ct-600 text-white hover:bg-ct-700`;
+const tileBrand = `${tile} border-ad-100 bg-ad-50 text-ad-700 hover:bg-ad-100`;
+const tileSolid = `${tile} border-transparent bg-ad-600 text-white hover:bg-ad-700`;
 
 interface Props {
   activityId: number;
@@ -426,7 +426,7 @@ export default function SignupPanel({ activityId, activityTitle, activityDate, c
               {shareUrl || '—'}
             </span>
             <button
-              className="inline-flex shrink-0 items-center rounded-lg border border-ct-100 bg-white px-2 py-1 text-xs font-medium text-ct-700 hover:bg-ct-50"
+              className="inline-flex shrink-0 items-center rounded-lg border border-ad-100 bg-white px-2 py-1 text-xs font-medium text-ad-700 hover:bg-ad-50"
               onClick={() => copy(shareUrl, 'link')}
             >
               {copied === 'link' ? '已复制' : '复制'}

@@ -134,12 +134,12 @@ export default function ActivityDetailPage() {
                 onClick={() => goTab(t.key)}
                 className={[
                   'relative px-3 py-2.5 text-sm transition',
-                  isActive ? 'font-medium text-ct-700' : 'text-slate-500 hover:text-slate-700',
+                  isActive ? 'font-medium text-ad-700' : 'text-slate-500 hover:text-slate-700',
                 ].join(' ')}
               >
                 {t.label}
                 {badge ? <span className="ml-1 text-[11px] tabular-nums text-slate-400">{badge}</span> : null}
-                {isActive && <span className="absolute inset-x-2 -bottom-px h-0.5 rounded bg-ct-600" />}
+                {isActive && <span className="absolute inset-x-2 -bottom-px h-0.5 rounded bg-ad-600" />}
               </button>
             );
           })}

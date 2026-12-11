@@ -133,7 +133,7 @@ export const ENTRY_STATUS_CLASS: Record<SignupEntryStatus, string> = {
   pending: 'bg-amber-100 text-amber-700',
   approved: 'bg-emerald-100 text-emerald-700',
   rejected: 'bg-slate-200 text-slate-600',
-  checked_in: 'bg-ct-100 text-ct-700',
+  checked_in: 'bg-ad-100 text-ad-700',
   cancelled: 'bg-slate-100 text-slate-400',
 };
 

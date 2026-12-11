@@ -146,7 +146,7 @@ export default function AdminCardList() {
 
   return (
     <>
-      <div className="mx-auto w-full max-w-5xl">
+      <div className="w-full">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <h1 className="text-2xl font-extrabold tracking-tight text-neutral-900">全部名片</h1>

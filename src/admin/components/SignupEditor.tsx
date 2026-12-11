@@ -181,7 +181,7 @@ export default function SignupEditor({ draft, onChange, locked = false, original
             ))}
             <button
               type="button"
-              className="rounded-md bg-ct-50 px-2 py-1 text-xs text-ct-700 hover:bg-ct-100 disabled:opacity-50"
+              className="rounded-md bg-ad-50 px-2 py-1 text-xs text-ad-700 hover:bg-ad-100 disabled:opacity-50"
               disabled={disabled}
               onClick={() => addField()}
             >

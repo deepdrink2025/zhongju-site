@@ -165,19 +165,22 @@ export default function UsersPage() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center">
-        <p className="text-sm text-slate-500">
+      <div className="flex min-h-10 flex-wrap items-center gap-3">
+        <h1 className="shrink-0 text-xl font-bold leading-none text-slate-900">用户管理</h1>
+        <p className="min-w-0 flex-1 text-sm text-slate-500">
           {filtering ? `筛选出 ${shown.length} 个，共 ${list.length} 个登录账号。` : `共 ${list.length} 个登录账号。`}
           合同管理和活动管理可以同时授予。业务负责人不属于账号，在合同表单中输入或选择，新姓名保存合同时自动归档。
         </p>
-        {isMainAdmin && (
-          <button className="btn-plain ml-auto" onClick={() => setShowLoginLogs(true)}>
-            登录日志
+        <div className="flex shrink-0 gap-2">
+          {isMainAdmin && (
+            <button className="btn-plain" onClick={() => setShowLoginLogs(true)}>
+              登录日志
+            </button>
+          )}
+          <button className="btn-soft" onClick={() => setCreating(true)}>
+            ＋ 新增账号
           </button>
-        )}
-        <button className="btn-primary ml-2" onClick={() => setCreating(true)}>
-          ＋ 新增账号
-        </button>
+        </div>
       </div>
 
       {error && <p className="text-sm text-red-600">{error}</p>}
@@ -240,7 +243,7 @@ export default function UsersPage() {
                 <tr key={u.id} className="border-b border-slate-100 hover:bg-slate-50">
                   <td className="px-4 py-3 font-medium">
                     {u.name}
-                    {u.id === user!.id && <span className="ml-1 text-xs text-ct-600">（我）</span>}
+                    {u.id === user!.id && <span className="ml-1 text-xs text-ad-600">（我）</span>}
                   </td>
                   <td className="px-4 py-3 font-mono text-xs text-slate-500">{u.username}</td>
                   <td className="px-4 py-3 text-slate-700">{roleText(u)}</td>

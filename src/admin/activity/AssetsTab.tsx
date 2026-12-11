@@ -225,7 +225,7 @@ export default function AssetsTab({ data, reload, canEdit, onPreview, initialDay
                     <span>{Math.round(u.ratio * 100)}%</span>
                   </div>
                   <div className="mt-1 h-1.5 w-full rounded bg-slate-100">
-                    <div className="h-1.5 rounded bg-ct-600 transition-all" style={{ width: `${u.ratio * 100}%` }} />
+                    <div className="h-1.5 rounded bg-ad-600 transition-all" style={{ width: `${u.ratio * 100}%` }} />
                   </div>
                 </div>
               ))}
@@ -261,7 +261,7 @@ export default function AssetsTab({ data, reload, canEdit, onPreview, initialDay
           {days.length <= 6 ? (
             <>
               <button
-                className={`rounded-lg px-3 py-1.5 text-sm ${dayFilter === 0 ? 'bg-ct-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
+                className={`rounded-lg px-3 py-1.5 text-sm ${dayFilter === 0 ? 'bg-ad-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
                 onClick={() => setDayFilter(0)}
               >
                 全部（{assets.length}）
@@ -271,7 +271,7 @@ export default function AssetsTab({ data, reload, canEdit, onPreview, initialDay
                 return (
                   <button
                     key={d.id}
-                    className={`rounded-lg px-3 py-1.5 text-sm ${dayFilter === d.id ? 'bg-ct-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
+                    className={`rounded-lg px-3 py-1.5 text-sm ${dayFilter === d.id ? 'bg-ad-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
                     onClick={() => setDayFilter(d.id)}
                   >
                     {d.label}（{n}）
@@ -371,7 +371,7 @@ export default function AssetsTab({ data, reload, canEdit, onPreview, initialDay
                     </td>
                     <td className="py-2">
                       <div className="flex items-center gap-2">
-                        <button className="text-xs text-ct-700 hover:underline" onClick={() => onPreview(a)}>
+                        <button className="text-xs text-ad-700 hover:underline" onClick={() => onPreview(a)}>
                           预览
                         </button>
                         {canEdit && ['image', 'audio', 'video', 'doc'].includes(a.kind) && (

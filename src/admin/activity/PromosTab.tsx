@@ -293,19 +293,19 @@ export default function PromosTab({ activityId, canEdit, reload, draft, setDraft
         {filled === 0 && canEdit && (
           <p className="mt-2 text-xs text-slate-400">
             文案是从方案派生的——先去
-            <button className="mx-1 text-ct-700 underline-offset-2 hover:underline" onClick={() => goTab('plan')}>
+            <button className="mx-1 text-ad-700 underline-offset-2 hover:underline" onClick={() => goTab('plan')}>
               「策划」
             </button>
             把七段写出来（至少写一段），再回来生成。
           </p>
         )}
         {pendingJob && (
-          <p className="mt-2 text-xs text-ct-700">
+          <p className="mt-2 text-xs text-ad-700">
             正在生成四份文案…
             {pendingJob.result?.step ? ` ${String(pendingJob.result.step)}` : ''}
           </p>
         )}
-        {msg && <p className="mt-2 text-sm text-ct-700">{msg}</p>}
+        {msg && <p className="mt-2 text-sm text-ad-700">{msg}</p>}
       </div>
 
       {/* 三项短文案 */}
@@ -327,7 +327,7 @@ export default function PromosTab({ activityId, canEdit, reload, draft, setDraft
                 </label>
                 {canEdit && ai.text && draft[p.key].trim() && (
                   <button
-                    className="text-xs text-ct-700 hover:underline"
+                    className="text-xs text-ad-700 hover:underline"
                     disabled={revJobId != null}
                     onClick={() => {
                       setRevBlock(p.key);
@@ -367,7 +367,7 @@ export default function PromosTab({ activityId, canEdit, reload, draft, setDraft
           </button>
           {canEdit && ai.text && (af.title.trim() || af.paragraphs.some((t) => t.trim())) && (
             <button
-              className="text-xs text-ct-700 hover:underline"
+              className="text-xs text-ad-700 hover:underline"
               disabled={revJobId != null}
               onClick={() => {
                 setRevBlock('article_full');
@@ -457,8 +457,8 @@ export default function PromosTab({ activityId, canEdit, reload, draft, setDraft
           }}
         >
           {revJobId != null ? (
-            <p className="flex items-center gap-2 py-4 text-sm text-ct-700">
-              <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-ct-600 border-t-transparent" />
+            <p className="flex items-center gap-2 py-4 text-sm text-ad-700">
+              <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-ad-600 border-t-transparent" />
               {revStep || '处理中…'}（完成后自动合并进草稿）
             </p>
           ) : (

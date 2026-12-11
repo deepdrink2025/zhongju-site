@@ -30,7 +30,7 @@ export default function Cards() {
               }`}
             >
               {label}
-              {tab === key && <span className="absolute inset-x-3 -bottom-px h-0.5 rounded-full bg-ct-600" />}
+              {tab === key && <span className="absolute inset-x-3 -bottom-px h-0.5 rounded-full bg-ad-600" />}
             </button>
           ))}
         </div>

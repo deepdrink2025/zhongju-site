@@ -191,7 +191,7 @@ export default function ArtifactModal({
             <span className={`badge ${artifact.status === 'published' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
               {artifact.status === 'published' ? '已发布' : '草稿'}
             </span>
-            {artifact.day_label && <span className="badge bg-ct-50 text-ct-700">{artifact.day_label}</span>}
+            {artifact.day_label && <span className="badge bg-ad-50 text-ad-700">{artifact.day_label}</span>}
             <span className="text-xs text-slate-400">v{artifact.version} · 以下为对外展示页效果（手机宽度渲染）</span>
             <div className="ml-auto flex items-center gap-2">
               {canShare && (
@@ -228,8 +228,8 @@ export default function ArtifactModal({
                 <span className="text-xs text-slate-400">在当前版本（v{artifact.version}）基础上按指令修改，生成新版本；原版本保留</span>
               </div>
               {revJobId != null ? (
-                <p className="mt-2 flex items-center gap-2 text-sm text-ct-700">
-                  <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-ct-600 border-t-transparent" />
+                <p className="mt-2 flex items-center gap-2 text-sm text-ad-700">
+                  <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-ad-600 border-t-transparent" />
                   {revStep || '处理中…'}
                 </p>
               ) : (

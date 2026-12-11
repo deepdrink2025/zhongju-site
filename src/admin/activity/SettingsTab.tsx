@@ -246,7 +246,7 @@ export default function SettingsTab({ data, reload, goList }: { data: ActivityDe
           <div className="flex items-center">
             <div className="mr-auto text-sm font-medium text-slate-700">操作日志</div>
             {logs !== null && logs.length > 5 && (
-              <button className="text-xs text-ct-600 hover:text-ct-700" onClick={() => setShowLogs(true)}>
+              <button className="text-xs text-ad-600 hover:text-ad-700" onClick={() => setShowLogs(true)}>
                 查看全部 {logs.length} 条 →
               </button>
             )}
@@ -268,7 +268,7 @@ export default function SettingsTab({ data, reload, goList }: { data: ActivityDe
             {(['ongoing', 'ended', 'archived'] as const).map((s) => (
               <button
                 key={s}
-                className={`rounded-lg px-3 py-1.5 text-sm ${activity.status === s ? 'bg-ct-600 text-white' : 'border border-slate-200 text-slate-600 hover:bg-slate-50'}`}
+                className={`rounded-lg px-3 py-1.5 text-sm ${activity.status === s ? 'bg-ad-600 text-white' : 'border border-slate-200 text-slate-600 hover:bg-slate-50'}`}
                 disabled={!canEdit}
                 onClick={() => changeStatus(s)}
               >

@@ -329,7 +329,7 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
             </div>
 
             {pending && (
-              <p className="mt-2 text-xs text-ct-700">
+              <p className="mt-2 text-xs text-ad-700">
                 正在{runningJob ? JOB_LABEL[runningJob.kind] || '处理' : '提交'}…
                 {runningJob?.result?.step ? ` ${String(runningJob.result.step)}` : ''}
               </p>
@@ -381,8 +381,8 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
             )}
 
             {plan?.digest?.points?.length ? (
-              <div className="mt-3 rounded-lg bg-ct-50/60 px-3 py-2">
-                <div className="text-xs font-medium text-ct-700">已提炼 {plan.digest.points.length} 条口径</div>
+              <div className="mt-3 rounded-lg bg-ad-50/60 px-3 py-2">
+                <div className="text-xs font-medium text-ad-700">已提炼 {plan.digest.points.length} 条口径</div>
                 <ul className="mt-1 space-y-0.5 text-xs leading-5 text-slate-600">
                   {plan.digest.points.map((p, i) => (
                     <li key={i}>
@@ -511,7 +511,7 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
                 </button>
               </div>
             )}
-            {msg && <p className="mt-2 text-sm text-ct-700">{msg}</p>}
+            {msg && <p className="mt-2 text-sm text-ad-700">{msg}</p>}
           </div>
         </div>
 
@@ -609,7 +609,7 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
                     <span className="ml-2 text-xs text-slate-400">{fmtDateCN(v.updated_at)}{v.model ? ` · ${v.model}` : ''}</span>
                     <span className="block truncate text-xs text-slate-400">{v.title}</span>
                   </span>
-                  <button className="shrink-0 text-xs text-ct-700 hover:underline" onClick={() => restore(v.id)}>
+                  <button className="shrink-0 text-xs text-ad-700 hover:underline" onClick={() => restore(v.id)}>
                     回滚到这版
                   </button>
                 </li>
