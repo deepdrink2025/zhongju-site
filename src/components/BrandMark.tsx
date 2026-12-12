@@ -1,6 +1,6 @@
 import { company } from '../data/company';
 
-/** 中聚人力标志。字是镂空的，会透出所在背景的颜色。 */
+/** 中聚人力标志。章内镂空已衬白，章外仍透明。 */
 export default function BrandMark({
   className = 'h-10 w-auto',
   alt = '',

@@ -1,10 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { QRCodeCanvas, QRCodeSVG } from 'qrcode.react';
-import BrandMark from '../components/BrandMark';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
-import BackToTop from '../components/BackToTop';
 import Icon from '../components/Icon';
 import { findMember, type Member } from '../data/members';
 import { company, stats } from '../data/company';
@@ -12,27 +10,6 @@ import { copyText } from '../utils/clipboard';
 import { isQrSafe, type CardData } from '../utils/cardCodec';
 import { cardUrlOfCode, fetchCardAsync, type CardRecord } from '../utils/cardStore';
 import { generatePoster } from '../utils/poster';
-
-/** 名片页顶栏（返回官网） */
-function CardTopBar() {
-  return (
-    <div className="border-b border-neutral-200/80 bg-white/85 backdrop-blur">
-      <div className="mx-auto flex h-14 max-w-5xl items-center justify-between px-4">
-        <Link to="/" className="flex items-center gap-2">
-          <BrandMark className="h-8 w-auto" />
-          <span className="font-bold text-neutral-900">{company.brandText}</span>
-        </Link>
-        <Link
-          to="/"
-          className="flex items-center gap-1 rounded-full border border-neutral-200 px-3 py-1.5 text-sm font-medium text-neutral-600 transition hover:border-neutral-900 hover:text-neutral-900"
-        >
-          <Icon name="back" className="h-4 w-4" />
-          返回官网
-        </Link>
-      </div>
-    </div>
-  );
-}
 
 /**
  * 业务人员电子名片页（明亮版）
@@ -161,7 +138,6 @@ export default function CardPage() {
   if (isLoading) {
     return (
       <div className="flex min-h-screen flex-col bg-neutral-100">
-        <CardTopBar />
         <main className="flex flex-1 items-center justify-center px-4 py-12">
           <div className="w-full max-w-md animate-pulse rounded-3xl bg-white p-8 shadow-card">
             <div className="mx-auto h-24 w-24 rounded-full bg-neutral-200" />
@@ -181,7 +157,6 @@ export default function CardPage() {
   if (!member && remote.status === 'error') {
     return (
       <div className="flex min-h-screen flex-col bg-neutral-50">
-        <CardTopBar />
         <main className="flex flex-1 items-center justify-center px-4 py-12">
           <div className="rounded-2xl bg-white p-10 text-center shadow-card">
             <p className="text-lg font-bold text-neutral-900">名片加载失败</p>
@@ -204,7 +179,6 @@ export default function CardPage() {
   if (isDisabled) {
     return (
       <div className="flex min-h-screen flex-col bg-neutral-50">
-        <CardTopBar />
         <main className="flex flex-1 items-center justify-center px-4 py-12">
           <div className="rounded-2xl bg-white p-10 text-center shadow-card">
             <p className="text-lg font-bold text-neutral-900">该名片已停用</p>
@@ -248,8 +222,6 @@ export default function CardPage() {
 
   return (
     <div className="flex min-h-screen flex-col bg-neutral-100">
-      <CardTopBar />
-
       <main className="flex flex-1 items-start justify-center px-4 py-8 md:items-center md:py-12">
         <div className="w-full max-w-md">
           {/* 名片主体 */}
@@ -396,9 +368,6 @@ export default function CardPage() {
           )}
         </div>
       </main>
-
-      <Footer />
-      <BackToTop />
 
       {/* 分享弹层 */}
       {shareOpen && (
