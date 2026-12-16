@@ -16,6 +16,7 @@ const LOG_LABELS: Record<string, string> = {
   plan_version: '存为新版本',
   plan_restore: '回滚方案版本',
   plan_generate: '生成方案',
+  plan_revise: '修改方案',
   plan_source_add: '加入政策依据',
   plan_export: '导出方案',
   promo_generate: '生成文案',

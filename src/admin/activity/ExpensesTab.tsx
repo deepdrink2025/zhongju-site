@@ -166,7 +166,7 @@ export default function ExpensesTab({ data, reload, canEdit }: Props) {
       return (budgetItems[c] || '') !== orig;
     });
   }, [activity, budgetTotal, budgetItems]);
-  dirtyBudgetRef.current = dirtyBudget;
+  useEffect(() => { dirtyBudgetRef.current = dirtyBudget; }, [dirtyBudget]);
 
   const planBudget = data.plan_budget;
   const planHasBudget = Boolean(
@@ -232,19 +232,13 @@ export default function ExpensesTab({ data, reload, canEdit }: Props) {
   }
 
   async function citePlanBudget() {
-    const hasLocal = budgetTotal !== '' || EXPENSE_CATEGORIES.some((c) => budgetItems[c]);
-    if (
-      hasLocal &&
-      !window.confirm('用策划方案里的预算覆盖当前数字？覆盖后方案再改，这里会跟着变，直到你再次点「保存预算」。')
-    ) {
-      return;
-    }
+    if (!window.confirm(`确认将策划预算（${planBudgetText}）写入台账？这会覆盖当前预算，后续修改方案不会自动改账。`)) return;
     setBudgetBusy(true);
     setBudgetMsg('');
     try {
       const r = await activityApi<{ budget_total: number | null; budget_items: Record<string, number> }>(
         `/activities/${activity.id}/budget`,
-        { method: 'PUT', body: JSON.stringify({ follow_plan: true }) }
+        { method: 'PUT', body: JSON.stringify({ follow_plan: true, preview: planBudget }) }
       );
       dirtyBudgetRef.current = false;
       setBudgetTotal(r.budget_total == null ? '' : String(r.budget_total));
@@ -361,14 +355,13 @@ export default function ExpensesTab({ data, reload, canEdit }: Props) {
           <div className="mr-auto">
             <div className="text-sm font-medium text-slate-700">预算与比对</div>
             <div className="text-xs text-slate-400">
-              {activity.budget_from_plan
-                ? `预算引自策划方案${planBudgetText ? `（${planBudgetText}）` : ''}。在这里改完并保存后，以台账为准，再改方案不会覆盖。`
-                : planHasBudget
-                  ? `策划方案里的预算：${planBudgetText}。引用后会填到下面，之后仍可修改。`
-                  : '策划方案里还没有可识别的预算数字，可以直接在这里填写。实际花销会自动对着比。'}
+              {activity.budget_from_plan ? '当前预算来自策划方案。' : ''}
+              {planHasBudget
+                ? `最新方案预算参考（${planBudgetText}），确认引用后才会更新台账。`
+                : '策划方案里还没有可识别的预算金额，可以直接在这里填写。'}
             </div>
           </div>
-          {canEdit && !activity.budget_from_plan && planHasBudget && (
+          {canEdit && planHasBudget && (
             <button className="btn-plain" disabled={budgetBusy} onClick={citePlanBudget}>
               引用策划预算
             </button>
@@ -379,7 +372,7 @@ export default function ExpensesTab({ data, reload, canEdit }: Props) {
             </button>
           )}
         </div>
-        {budgetMsg && <p className={`mt-2 text-sm ${budgetMsg === '预算已保存' ? 'text-emerald-600' : 'text-red-600'}`}>{budgetMsg}</p>}
+        {budgetMsg && <p className={`mt-2 text-sm ${['预算已保存', '已引用策划方案的预算'].includes(budgetMsg) ? 'text-emerald-600' : 'text-red-600'}`}>{budgetMsg}</p>}
 
         <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-xl bg-slate-50 px-3 py-2">

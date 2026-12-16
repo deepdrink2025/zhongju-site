@@ -21,6 +21,8 @@ export const PLAN_SECTIONS = Object.freeze([
 
 export const SECTION_MAX = 4000;
 export const ARTICLE_MAX = 20000;
+// 旧稿最多七段，每段之间两个换行。旧稿读取、导出及再次编辑均保留完整内容。
+export const LEGACY_ARTICLE_MAX = PLAN_SECTIONS.length * (SECTION_MAX + 2) - 2;
 export const PLAN_TITLE_MAX = 200;
 
 /** 人员名单 → 给模型的名单文本。直接写姓名即可，不要求有系统账号 */
@@ -85,18 +87,18 @@ function stripLegacyHeading(text) {
 export function planBody(sections) {
   const rows = Array.isArray(sections) ? sections : [];
   const article = rows.find((row) => String(row?.key || '') === 'article' && realLength(row?.content));
-  if (article) return str(article.content, ARTICLE_MAX);
+  if (article) return String(article.content).trim();
   return str(
     rows
       .map((row) => stripLegacyHeading(str(row?.content, SECTION_MAX)))
       .filter((text) => realLength(text) && !isDeclinedSection(text))
       .join('\n\n'),
-    ARTICLE_MAX
+    LEGACY_ARTICLE_MAX
   );
 }
 
 export function articleSections(text) {
-  const content = str(text, ARTICLE_MAX);
+  const content = String(text ?? '').trim();
   if (!realLength(content) || isDeclinedSection(content)) return [];
   return [{ key: 'article', label: '正文', content }];
 }
@@ -107,7 +109,7 @@ export function normalizeSections(input) {
   for (const row of rows) {
     const key = String(row?.key || '').trim();
     if (key === 'article') {
-      const content = str(row?.content, ARTICLE_MAX);
+      const content = String(row?.content ?? '').trim();
       if (realLength(content) && !isDeclinedSection(content)) byKey.set('article', content);
       continue;
     }
@@ -253,7 +255,7 @@ export function emptyPromos() {
  * 模型输出的方案 → 可用结构。
  * 模型可能给 {sections:{background:"..."}} 也可能给 [{key,content}]，两种都收。
  */
-export function normalizePlan(raw, activity = {}) {
+export function normalizePlan(raw, activity = {}, maxLength = ARTICLE_MAX) {
   const src = raw && typeof raw === 'object' ? raw : {};
   let sections = [];
   if (Array.isArray(src.sections)) {
@@ -268,9 +270,21 @@ export function normalizePlan(raw, activity = {}) {
   } else {
     sections = [];
   }
-  const body = str(src.body, ARTICLE_MAX);
-  if (body) sections = articleSections(body);
-  else sections = articleSections(planBody(sections));
+  let body = typeof src.body === 'string' ? src.body.trim() : '';
+  if (!body) body = planBody(sections);
+  if (articleSections(body).length && Array.isArray(src.assignments)) {
+    // 人名由服务端校验，名单外或空缺的岗位交给活动负责人确认。
+    const roster = new Set(String(activity.staff_names || '').split(/[、,，;；/\s]+/).filter(Boolean));
+    const lines = [];
+    for (const assignment of src.assignments) {
+      const job = String(assignment?.job || '').trim();
+      const person = String(assignment?.person || '').trim();
+      if (job) lines.push((roster.has(person) ? person : '待确认') + '：' + job);
+    }
+    if (lines.length) body += '\n\n' + lines.join('\n');
+  }
+  if (body.length > maxLength) throw Object.assign(new Error('生成正文超长，请缩短方案'), { noRetry: true });
+  sections = articleSections(body);
   const title = str(src.title, PLAN_TITLE_MAX) || `${str(activity.title, 80) || '活动'}策划方案`;
   return { title, sections };
 }

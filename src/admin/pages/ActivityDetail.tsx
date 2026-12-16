@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { activityApi } from '../api';
 import { STATUS_CLASS, STATUS_LABELS, fmtDayRange } from '../activityTypes';
@@ -32,13 +32,16 @@ export default function ActivityDetailPage() {
   // 对外文案草稿放外壳层：策划/对外文案两个页签间切换不丢未保存内容；null 表示未初始化
   const [promosDraft, setPromosDraft] = useState<PromosDraft | null>(null);
 
+  const request = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++request.current;
     try {
       const d = await activityApi<ActivityDetailData>(`/activities/${activityId}`);
+      if (seq !== request.current) return;
       setData(d);
       setError('');
     } catch (e) {
-      setError((e as Error).message);
+      if (seq === request.current) setError((e as Error).message);
     }
   }, [activityId]);
 
@@ -76,7 +79,7 @@ export default function ActivityDetailPage() {
   );
 
   if (error) return <div className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">{error}</div>;
-  if (!data) return <div className="text-sm text-slate-400">加载中…</div>;
+  if (!data || data.activity.id !== activityId) return <div className="text-sm text-slate-400">加载中…</div>;
 
   const { activity, signup, assets, artifacts, expenses } = data;
   const canEdit = activity.role !== 'viewer';
@@ -147,7 +150,7 @@ export default function ActivityDetailPage() {
       </div>
 
       {active === 'overview' && <OverviewTab data={data} goTab={goTab} />}
-      {active === 'plan' && <PlanTab activityId={activityId} canEdit={canEdit} reload={load} goTab={goTab} />}
+      {active === 'plan' && <PlanTab key={activityId} activityId={activityId} canEdit={canEdit} reload={load} goTab={goTab} />}
       {active === 'promos' && (
         <PromosTab activityId={activityId} canEdit={canEdit} reload={load} draft={promosDraft} setDraft={setPromosDraft} goTab={goTab} />
       )}

@@ -5,6 +5,7 @@
  * 文件解析每次处理一份。云端转码提交后释放 worker，待下次轮询取回结果。
  */
 import path from 'node:path';
+import { withTransaction } from './access.js';
 import {
   PROMOS_BLOCKS,
   aiConfig,
@@ -26,6 +27,8 @@ import {
 } from './ai.js';
 import { extractDocText, isUsableText, policyKind } from './policydoc.js';
 import {
+  ARTICLE_MAX,
+  LEGACY_ARTICLE_MAX,
   fallbackPlan,
   normalizePlan,
   normalizePointList,
@@ -38,7 +41,7 @@ import { cloudMediaJob } from './ims.js';
 import { cleanUploads } from '../uploads.js';
 import { configured, withLocalInput } from '../storage.js';
 import { SIZE_LIMITS } from './util.js';
-import { applyPlanBudget, buildExpenseData, dateOnly, safeJson } from './util.js';
+import { buildExpenseData, dateOnly, safeJson } from './util.js';
 
 const MAX_ATTEMPTS = 3;
 
@@ -594,69 +597,67 @@ export function createActivityWorker(pool, { filesDir = process.env.FILES_DIR ||
     return String(js.policy_text || (asset.kind === 'image' ? '' : asset.ai_text) || '').trim();
   }
 
-  async function latestPlan(activityId) {
-    const [rows] = await pool.query('SELECT * FROM activity_plans WHERE activity_id = ? ORDER BY version DESC LIMIT 1', [activityId]);
+  async function latestPlan(activityId, db = pool) {
+    const [rows] = await db.query('SELECT * FROM activity_plans WHERE activity_id = ? ORDER BY version DESC LIMIT 1', [activityId]);
     return rows[0] || null;
   }
 
   /** 生成/覆盖方案：最新一版已有正文时自动开新版本，保证旧稿不被冲掉 */
   async function writePlan(activityId, { plan, digest, model, userId }) {
-    const latest = await latestPlan(activityId);
-    const hasContent = latest
-      ? normalizeSections(safeJson(latest.sections, [])).some((s) => s.content.trim())
-      : false;
-    const sections = normalizeSections(plan.sections);
-    let saved;
-    if (!latest) {
-      const [ins] = await pool.query(
-        `INSERT INTO activity_plans (activity_id, version, title, sections, digest, promos, sources, status, model, created_by)
-         VALUES (?, 1, ?, ?, ?, ?, ?, 'draft', ?, ?)`,
-        [
-          activityId,
-          plan.title || '',
-          JSON.stringify(sections),
-          digest ? JSON.stringify(digest) : null,
-          JSON.stringify(normalizePromos({})),
-          JSON.stringify(plan.sources || []),
-          model || null,
-          userId || null,
-        ]
-      );
-      saved = { plan_id: ins.insertId, version: 1, new_version: true };
-    } else if (hasContent) {
-      const version = Number(latest.version) + 1;
-      const [ins] = await pool.query(
-        `INSERT INTO activity_plans (activity_id, version, title, sections, digest, promos, sources, status, model, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)`,
-        [
-          activityId,
-          version,
+    return withTransaction(pool, async db => {
+      await db.query('SELECT id FROM activities WHERE id=? FOR UPDATE', [activityId]);
+      const latest = await latestPlan(activityId, db);
+      const hasContent = latest
+        ? normalizeSections(safeJson(latest.sections, [])).some((s) => s.content.trim())
+        : false;
+      const sections = normalizeSections(plan.sections);
+      let saved;
+      if (!latest) {
+        const [ins] = await db.query(
+          `INSERT INTO activity_plans (activity_id, version, title, sections, digest, promos, sources, status, model, created_by)
+           VALUES (?, 1, ?, ?, ?, ?, ?, 'draft', ?, ?)`,
+          [
+            activityId,
+            plan.title || '',
+            JSON.stringify(sections),
+            digest ? JSON.stringify(digest) : null,
+            JSON.stringify(normalizePromos({})),
+            JSON.stringify(plan.sources || []),
+            model || null,
+            userId || null,
+          ]
+        );
+        saved = { plan_id: ins.insertId, version: 1, new_version: true };
+      } else if (hasContent) {
+        const version = Number(latest.version) + 1;
+        const [ins] = await db.query(
+          `INSERT INTO activity_plans (activity_id, version, title, sections, digest, promos, sources, status, model, created_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)`,
+          [
+            activityId,
+            version,
+            plan.title || latest.title,
+            JSON.stringify(sections),
+            JSON.stringify(digest || safeJson(latest.digest, {}) || {}),
+            JSON.stringify(safeJson(latest.promos, {}) || {}),
+            JSON.stringify(safeJson(latest.sources, []) || []),
+            model || null,
+            userId || null,
+          ]
+        );
+        saved = { plan_id: ins.insertId, version, new_version: true };
+      } else {
+        await db.query('UPDATE activity_plans SET title = ?, sections = ?, digest = ?, model = ? WHERE id = ?', [
           plan.title || latest.title,
           JSON.stringify(sections),
           JSON.stringify(digest || safeJson(latest.digest, {}) || {}),
-          JSON.stringify(safeJson(latest.promos, {}) || {}),
-          JSON.stringify(plan.sources || safeJson(latest.sources, []) || []),
           model || null,
-          userId || null,
-        ]
-      );
-      saved = { plan_id: ins.insertId, version, new_version: true };
-    } else {
-      await pool.query('UPDATE activity_plans SET title = ?, sections = ?, digest = ?, model = ? WHERE id = ?', [
-        plan.title || latest.title,
-        JSON.stringify(sections),
-        JSON.stringify(digest || safeJson(latest.digest, {}) || {}),
-        model || null,
-        latest.id,
-      ]);
-      saved = { plan_id: latest.id, version: Number(latest.version), new_version: false };
-    }
-    try {
-      await applyPlanBudget(pool, activityId, sections);
-    } catch (e) {
-      console.warn('[activity-ai] 预算引用失败：', e.message);
-    }
-    return saved;
+          latest.id,
+        ]);
+        saved = { plan_id: latest.id, version: Number(latest.version), new_version: false };
+      }
+      return saved;
+    });
   }
 
   async function loadActivityById(activityId) {
@@ -773,13 +774,16 @@ export function createActivityWorker(pool, { filesDir = process.env.FILES_DIR ||
       });
       if (r.skipped) throw new Error(r.reason || 'AI 未配置');
       plan = normalizePlan(r.raw, activity);
+      if (!plan.sections.length) throw Object.assign(new Error('模型未返回可用的方案正文'), { noRetry: true });
       model = r.model;
     } catch (e) {
+      if (e.noRetry) throw e;
       console.warn('[activity-ai] 方案生成降级：', e.message);
       plan = fallbackPlan(activity, digest, staff);
       usedFallback = true;
     }
 
+    if (!plan.sections.length) throw Object.assign(new Error('没有可用正文，请补充活动资料'), { noRetry: true });
     const sources = (safeJson(latest?.sources, []) || []).slice(0, 10);
     const saved = await writePlan(job.activity_id, {
       plan: { ...plan, sources },
@@ -811,8 +815,9 @@ export function createActivityWorker(pool, { filesDir = process.env.FILES_DIR ||
       instruction,
     });
     if (r.skipped) throw new Error(r.reason || 'AI 未配置');
-    const plan = normalizePlan(r.raw, activity);
-    if (!plan.sections.length) throw new Error('修改后没有留下可用的方案内容');
+    const limit = payload.body?.length > ARTICLE_MAX ? LEGACY_ARTICLE_MAX : ARTICLE_MAX;
+    const plan = normalizePlan(r.raw, activity, limit);
+    if (!plan.sections.length) throw Object.assign(new Error('修改后没有留下可用的方案内容'), { noRetry: true });
     const sources = (safeJson(latest?.sources, []) || []).slice(0, 10);
     const saved = await writePlan(job.activity_id, {
       plan: { ...plan, sources },
@@ -838,7 +843,7 @@ export function createActivityWorker(pool, { filesDir = process.env.FILES_DIR ||
     const r = await generatePromos({ activity, plan, digest });
     if (r.skipped) throw new Error(r.reason || 'AI 未配置');
     const promos = normalizePromos(r.promos);
-    if (!Object.values(promos).some((t) => t.trim())) {
+    if (!Object.values(promos).some((t) => typeof t === 'string' ? t.trim() : t?.title || t?.paragraphs?.length)) {
       console.warn('[activity-ai] 对外文案：三种都没解析出来，原始输出前 300 字：', String(r.content || JSON.stringify(r.promos) || '').slice(0, 300));
     }
     // 生成结果落库到最新方案行：前端轮询只在文案页签挂载时进行，

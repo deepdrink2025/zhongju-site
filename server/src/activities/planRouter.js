@@ -9,9 +9,9 @@ import { sendExport } from '../storage.js';
 import express from 'express';
 import * as a from '../auth.js';
 import { aiConfig } from './ai.js';
-import { createAccess } from './access.js';
+import { createAccess, withTransaction } from './access.js';
 import {
-  PLAN_SECTIONS,
+  PLAN_SECTIONS, ARTICLE_MAX, LEGACY_ARTICLE_MAX, SECTION_MAX,
   PROMO_KINDS,
   emptyPromos,
   normalizePromos,
@@ -21,7 +21,7 @@ import {
   planStats,
   renderPlanHtml,
 } from './plan.js';
-import { applyPlanBudget, assertPublicSafe, flattenPublicText, safeJson } from './util.js';
+import { assertPublicSafe, flattenPublicText, safeJson, sha256 } from './util.js';
 
 const err = (status, message) => Object.assign(new Error(message), { status });
 const str = (v) => (v == null ? '' : String(v).trim());
@@ -31,6 +31,18 @@ const int = (v) => {
 };
 
 const PLAN_JOB_KINDS = ['policy_extract', 'plan_generate', 'plan_revise', 'promo_generate'];
+
+// 同一版本也能原地修改，版本号或秒级更新时间不足以识别旧标签页的草稿。
+function draftRevision(row) {
+  return row ? sha256(JSON.stringify([row.id, row.title, safeJson(row.sections, [])])) : 'empty';
+}
+
+async function checkPlanIdle(db, activityId) {
+  const [[job]] = await db.query(
+    `SELECT id FROM activity_jobs WHERE activity_id=? AND kind IN ('plan_generate','plan_revise')
+     AND status IN ('queued','running') LIMIT 1`, [activityId]);
+  if (job) throw err(409, '方案正在生成或修改，请等任务完成后再操作');
+}
 
 function serializePlan(row) {
   if (!row) return null;
@@ -54,8 +66,8 @@ export function createPlanRouter(pool, opts = {}) {
   const auth = opts.authMiddleware || a.authRequired(pool);
   const { loadActivity, loadMw, addLog } = createAccess(pool);
 
-  async function latestPlanRow(activityId) {
-    const [rows] = await pool.query('SELECT * FROM activity_plans WHERE activity_id = ? ORDER BY version DESC LIMIT 1', [
+  async function latestPlanRow(activityId, db = pool) {
+    const [rows] = await db.query('SELECT * FROM activity_plans WHERE activity_id = ? ORDER BY version DESC LIMIT 1', [
       activityId,
     ]);
     return rows[0] || null;
@@ -123,8 +135,8 @@ export function createPlanRouter(pool, opts = {}) {
     }));
   }
 
-  async function enqueueJob(activityId, kind, payload, userId) {
-    const [ins] = await pool.query('INSERT INTO activity_jobs (activity_id, kind, status, payload) VALUES (?, ?, ?, ?)', [
+  async function enqueueJob(activityId, kind, payload, userId, db = pool) {
+    const [ins] = await db.query('INSERT INTO activity_jobs (activity_id, kind, status, payload) VALUES (?, ?, ?, ?)', [
       activityId,
       kind,
       'queued',
@@ -148,6 +160,8 @@ export function createPlanRouter(pool, opts = {}) {
         stats: plan ? planStats(plan.sections) : planStats([]),
         meta: {
           sections: PLAN_SECTIONS,
+          body_limit: bodyLimit(row),
+          draft_revision: draftRevision(row),
           promos: PROMO_KINDS,
           ai: { text: ai.text, vision: ai.vision, model: ai.model },
           staff_names: str(req.activity.staff_names),
@@ -195,83 +209,83 @@ export function createPlanRouter(pool, opts = {}) {
   });
 
   // ---------- 保存 ----------
-  async function savePlan(req, { bump = false } = {}) {
+  function bodyLimit(row) {
+    return planBody(safeJson(row?.sections, [])).length > ARTICLE_MAX ? LEGACY_ARTICLE_MAX : ARTICLE_MAX;
+  }
+
+  function submittedSections(body, latest) {
+    if (Object.hasOwn(body, 'body')) {
+      if (typeof body.body !== 'string') throw err(400, '方案正文格式不正确');
+      const text = str(body.body);
+      const max = bodyLimit(latest);
+      if (text.length > max) throw err(400, `方案正文不能超过 ${max} 字`);
+      const sections = articleSections(text);
+      if (text && !sections.length) throw err(400, '请填写有效的方案正文');
+      return sections;
+    }
+    // 兼容仍打开着的旧版编辑器。旧文案页会把读取时的 sections 一并传来。
+    if (body.promos != null) return safeJson(latest?.sections, []);
+    if (!Array.isArray(body.sections) || body.sections.some((r) =>
+      !r || typeof r.content !== 'string' || !PLAN_SECTIONS.some((s) => s.key === r.key) || r.content.length > SECTION_MAX
+    )) throw err(400, '分段方案格式不正确或单段超过 4000 字，请刷新编辑器');
+    if (safeJson(latest?.sections, []).some((r) => r.key === 'article')) {
+      throw err(409, '方案已经升级为整篇，请保留草稿并刷新后再保存');
+    }
+    return normalizeSections(body.sections);
+  }
+
+  async function persistDraft(db, req, latest, bump, snapshot) {
     const activityId = req.activity.id;
     const body = req.body || {};
-    const latest = await latestPlanRow(activityId);
-    // 只有策划页会提交 body。文案页保存时不带正文，不能借这个请求把方案重写成一篇。
-    const sections = Object.prototype.hasOwnProperty.call(body, 'body')
-      ? articleSections(str(body.body).slice(0, 20000))
-      : normalizeSections(safeJson(latest?.sections, []));
-    const promos = normalizePromos(body.promos ?? (latest ? safeJson(latest.promos, {}) : {}));
-    const title = str(body.title).slice(0, 200) || latest?.title || `${req.activity.title}策划方案`;
-    const status = body.status === 'final' ? 'final' : 'draft';
-    const stats = planStats(sections);
-    if (body.promos != null) assertPublicSafe(flattenPublicText(promos), body.confirm_sensitive);
-
-    if (!latest) {
-      const [ins] = await pool.query(
-        `INSERT INTO activity_plans (activity_id, version, title, sections, promos, sources, digest, status, created_by)
-         VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          activityId,
-          1,
-          title,
-          JSON.stringify(sections),
-          JSON.stringify(promos),
-          JSON.stringify([]),
-          JSON.stringify({}),
-          status,
-          req.user.id,
-        ]
-      );
-      await addLog(activityId, req.user.id, 'plan_save', { plan_id: ins.insertId, version: 1, filled: stats.filled });
-      await citeBudget(activityId, sections, req.user.id);
-      return { id: ins.insertId, version: 1, created: true };
+    if (str(body.title).length > 200) throw err(400, '方案标题不能超过 200 字');
+    const sections = submittedSections(body, latest);
+    const previous = safeJson(latest?.sections, []);
+    const promoOnly = body.promos != null && !Object.hasOwn(body, 'body');
+    if (!promoOnly) {
+      await checkPlanIdle(db, activityId);
+      if (!bump && body.base_revision != null && body.base_revision !== draftRevision(latest)) {
+        throw err(409, '原稿已被修改，请另存为新版本或保留草稿后刷新');
+      }
     }
-
-    if (bump) {
-      const version = Number(latest.version) + 1;
-      const [ins] = await pool.query(
+    const title = (!promoOnly && str(body.title).slice(0, 200)) || latest?.title || `${req.activity.title}策划方案`;
+    if (snapshot && latest && title === latest.title && planBody(previous) === planBody(sections)) return null;
+    const promos = normalizePromos(body.promos ?? safeJson(latest?.promos, {}));
+    if (body.promos != null) assertPublicSafe(flattenPublicText(promos), body.confirm_sensitive);
+    const status = promoOnly ? latest?.status || 'draft' : body.status === 'final' ? 'final' : 'draft';
+    const converting = Object.hasOwn(body, 'body') && previous.some((r) => r.key !== 'article');
+    if (!latest || bump || converting || snapshot) {
+      const version = Number(latest?.version || 0) + 1;
+      const [ins] = await db.query(
         `INSERT INTO activity_plans (activity_id, version, title, sections, promos, sources, digest, status, created_by)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          activityId,
-          version,
-          title,
-          JSON.stringify(sections),
-          JSON.stringify(promos),
-          JSON.stringify(safeJson(latest.sources, []) || []),
-          JSON.stringify(safeJson(latest.digest, {}) || {}),
-          status,
-          req.user.id,
-        ]
+        [activityId, version, title, JSON.stringify(sections), JSON.stringify(promos),
+          JSON.stringify(safeJson(latest?.sources, [])), JSON.stringify(safeJson(latest?.digest, {})), status, req.user.id]
       );
-      await addLog(activityId, req.user.id, 'plan_version', { plan_id: ins.insertId, version, from: latest.version });
-      await citeBudget(activityId, sections, req.user.id);
       return { id: ins.insertId, version, created: true };
     }
-
-    await pool.query('UPDATE activity_plans SET title = ?, sections = ?, promos = ?, status = ? WHERE id = ?', [
-      title,
-      JSON.stringify(sections),
-      JSON.stringify(promos),
-      status,
-      latest.id,
-    ]);
-    await addLog(activityId, req.user.id, 'plan_save', { plan_id: latest.id, version: latest.version, filled: stats.filled });
-    await citeBudget(activityId, sections, req.user.id);
+    if (promoOnly) {
+      await db.query('UPDATE activity_plans SET promos = ? WHERE id = ?', [JSON.stringify(promos), latest.id]);
+    } else {
+      await db.query('UPDATE activity_plans SET title = ?, sections = ?, promos = ?, status = ? WHERE id = ?',
+        [title, JSON.stringify(sections), JSON.stringify(promos), status, latest.id]);
+    }
     return { id: latest.id, version: Number(latest.version), created: false };
   }
 
-  /** 方案预算里能认出的金额，写进花销台账（管理员已在台账改过则不动） */
-  async function citeBudget(activityId, sections, userId) {
-    const synced = await applyPlanBudget(pool, activityId, sections);
-    if (!synced.copied) return;
-    await addLog(activityId, userId, 'budget_from_plan', {
-      total: synced.budget_total,
-      items: synced.parsed.items,
+  async function savePlan(req, { bump = false, revisionJob = null } = {}) {
+    const activityId = req.activity.id;
+    const { saved, jobId } = await withTransaction(pool, async db => {
+      await db.query('SELECT id FROM activities WHERE id = ? FOR UPDATE', [activityId]);
+      const latest = await latestPlanRow(activityId, db);
+      const saved = await persistDraft(db, req, latest, bump, Boolean(revisionJob));
+      const jobId = revisionJob
+        ? await enqueueJob(activityId, 'plan_revise', revisionJob, req.user.id, db)
+        : null;
+      return { saved, jobId };
     });
+    if (saved) await addLog(activityId, req.user.id, saved.created && saved.version > 1 ? 'plan_version' : 'plan_save',
+      { plan_id: saved.id, version: saved.version, from: saved.version - 1 });
+    return revisionJob ? { jobId } : saved;
   }
 
   router.post('/activities/:id/plan', auth, loadMw('edit'), async (req, res, next) => {
@@ -296,28 +310,31 @@ export function createPlanRouter(pool, opts = {}) {
     try {
       const planId = int(req.body?.plan_id);
       if (!planId) throw err(400, '请选择要回滚的版本');
-      const [rows] = await pool.query('SELECT * FROM activity_plans WHERE id = ? AND activity_id = ?', [planId, req.activity.id]);
-      if (!rows.length) throw err(404, '版本不存在');
-      const src = rows[0];
-      const latest = await latestPlanRow(req.activity.id);
-      const version = Number(latest?.version || 0) + 1;
-      const [ins] = await pool.query(
-        `INSERT INTO activity_plans (activity_id, version, title, sections, promos, sources, digest, status, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', ?)`,
-        [
-          req.activity.id,
-          version,
-          src.title,
-          JSON.stringify(normalizeSections(safeJson(src.sections, []))),
-          JSON.stringify(normalizePromos(safeJson(src.promos, {}))),
-          JSON.stringify(safeJson(src.sources, []) || []),
-          JSON.stringify(safeJson(src.digest, {}) || {}),
-          req.user.id,
-        ]
-      );
-      const restored = normalizeSections(safeJson(src.sections, []));
+      const { src, version, ins } = await withTransaction(pool, async db => {
+        await db.query('SELECT id FROM activities WHERE id=? FOR UPDATE', [req.activity.id]);
+        await checkPlanIdle(db, req.activity.id);
+        const [rows] = await db.query('SELECT * FROM activity_plans WHERE id = ? AND activity_id = ?', [planId, req.activity.id]);
+        if (!rows.length) throw err(404, '版本不存在');
+        const src = rows[0];
+        const latest = await latestPlanRow(req.activity.id, db);
+        const version = Number(latest?.version || 0) + 1;
+        const [ins] = await db.query(
+          `INSERT INTO activity_plans (activity_id, version, title, sections, promos, sources, digest, status, created_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', ?)`,
+          [
+            req.activity.id,
+            version,
+            src.title,
+            JSON.stringify(normalizeSections(safeJson(src.sections, []))),
+            JSON.stringify(normalizePromos(safeJson(src.promos, {}))),
+            JSON.stringify(safeJson(src.sources, []) || []),
+            JSON.stringify(safeJson(src.digest, {}) || {}),
+            req.user.id,
+          ]
+        );
+        return { src, version, ins };
+      });
       await addLog(req.activity.id, req.user.id, 'plan_restore', { from_version: src.version, to_version: version });
-      await citeBudget(req.activity.id, restored, req.user.id);
       res.json({ ok: true, id: ins.insertId, version });
     } catch (e) {
       next(e);
@@ -338,34 +355,37 @@ export function createPlanRouter(pool, opts = {}) {
       );
       if (!rows.length) throw err(400, '选中的文件不属于这场活动');
 
-      const latest = await latestPlanRow(activityId);
-      const existing = latest ? safeJson(latest.sources, []) || [] : [];
-      const merged = [...existing];
-      for (const r of rows) {
-        if (!merged.some((s) => Number(s.asset_id) === Number(r.id))) {
-          merged.push({ asset_id: r.id, name: r.original_name, kind: r.kind });
+      const sources = await withTransaction(pool, async db => {
+        await db.query('SELECT id FROM activities WHERE id=? FOR UPDATE', [activityId]);
+        const latest = await latestPlanRow(activityId, db);
+        const existing = latest ? safeJson(latest.sources, []) || [] : [];
+        const merged = [...existing];
+        for (const r of rows) {
+          if (!merged.some((s) => Number(s.asset_id) === Number(r.id))) {
+            merged.push({ asset_id: r.id, name: r.original_name, kind: r.kind });
+          }
         }
-      }
-      const sources = merged.slice(0, 10);
+        const sources = merged.slice(0, 10);
 
-      if (latest) {
-        await pool.query('UPDATE activity_plans SET sources = ? WHERE id = ?', [JSON.stringify(sources), latest.id]);
-      } else {
-        await pool.query(
-          `INSERT INTO activity_plans (activity_id, version, title, sections, promos, sources, digest, status, created_by)
-           VALUES (?, 1, ?, ?, ?, ?, ?, 'draft', ?)`,
-          [
-            activityId,
-            `${req.activity.title}策划方案`,
-            JSON.stringify(normalizeSections([])),
-            JSON.stringify(emptyPromos()),
-            JSON.stringify(sources),
-            JSON.stringify({}),
-            req.user.id,
-          ]
-        );
-      }
-
+        if (latest) {
+          await db.query('UPDATE activity_plans SET sources = ? WHERE id = ?', [JSON.stringify(sources), latest.id]);
+        } else {
+          await db.query(
+            `INSERT INTO activity_plans (activity_id, version, title, sections, promos, sources, digest, status, created_by)
+             VALUES (?, 1, ?, ?, ?, ?, ?, 'draft', ?)`,
+            [
+              activityId,
+              `${req.activity.title}策划方案`,
+              JSON.stringify(normalizeSections([])),
+              JSON.stringify(emptyPromos()),
+              JSON.stringify(sources),
+              JSON.stringify({}),
+              req.user.id,
+            ]
+          );
+        }
+        return sources;
+      });
       const jobId = await enqueueJob(activityId, 'policy_extract', { asset_ids: rows.map((r) => r.id) }, req.user.id);
       await addLog(activityId, req.user.id, 'plan_source_add', { asset_ids: rows.map((r) => r.id) });
       res.json({ ok: true, job_id: jobId, sources });
@@ -410,7 +430,11 @@ export function createPlanRouter(pool, opts = {}) {
       if (!dictate && !brief && !hasSource && !req.activity.ai_brief) {
         throw err(400, '至少要有一样输入：依据文件、口述思路或活动说明');
       }
-      const jobId = await enqueueJob(req.activity.id, 'plan_generate', { dictate, brief }, req.user.id);
+      const jobId = await withTransaction(pool, async db => {
+        await db.query('SELECT id FROM activities WHERE id=? FOR UPDATE', [req.activity.id]);
+        await checkPlanIdle(db, req.activity.id);
+        return enqueueJob(req.activity.id, 'plan_generate', { dictate, brief }, req.user.id, db);
+      });
       await addLog(req.activity.id, req.user.id, 'plan_generate', { job_id: jobId, has_source: hasSource });
       res.json({ ok: true, job_id: jobId });
     } catch (e) {
@@ -420,12 +444,22 @@ export function createPlanRouter(pool, opts = {}) {
 
   router.post('/activities/:id/plan/revise', auth, loadMw('edit'), async (req, res, next) => {
     try {
-      const instruction = str(req.body?.instruction).slice(0, 2000);
+      const instruction = str(req.body?.instruction);
+      if (instruction.length > 2000) throw err(400, '修改意见不能超过 2000 字');
       if (!instruction) throw err(400, '请写下要怎么改整篇方案');
-      const article = str(req.body?.body).slice(0, 20000) || planBody(req.body?.sections);
+      if (req.body.body != null && typeof req.body.body !== 'string') throw err(400, '方案正文格式不正确');
+      if (!req.body.body && Array.isArray(req.body.sections) &&
+          req.body.sections.some(row => row?.key !== 'article' && String(row?.content || '').length > SECTION_MAX)) {
+        throw err(400, '旧版方案单段超过 4000 字，请先缩短');
+      }
+      const article = str(req.body?.body) || planBody(req.body?.sections);
       if (!article) throw err(400, '还没有方案正文，先生成一版再改');
-      const title = str(req.body?.title).slice(0, 200);
-      const jobId = await enqueueJob(req.activity.id, 'plan_revise', { instruction, title, body: article }, req.user.id);
+      const title = str(req.body?.title);
+      // 修改意见针对的是当前草稿，先将尚未保存的原稿留在版本历史中。
+      const { jobId } = await savePlan(
+        { activity: req.activity, user: req.user, body: { title, body: article, base_revision: req.body.base_revision } },
+        { revisionJob: { instruction, title, body: article } }
+      );
       await addLog(req.activity.id, req.user.id, 'plan_revise', { job_id: jobId });
       res.json({ ok: true, job_id: jobId });
     } catch (e) {

@@ -382,12 +382,13 @@ function isPlanBudgetTotal(piece) {
 }
 
 /** 一行里的金额。人数、时刻、年份跳过；「含/包括」只取第一个数，避免括号里的明细被加两次 */
-function planMoneyAmounts(text, { firstOnly = false } = {}) {
+function planMoneyAmounts(text, { firstOnly = false, requireCurrency = false } = {}) {
   const s = String(text || '');
   const out = [];
   const re = /(?<![.\d])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?\s*(万)?(?:\s*(?:元|块))?/g;
   for (const m of s.matchAll(re)) {
     const after = s.slice(m.index + m[0].length);
+    if (requireCurrency && !/元|块/.test(m[0])) continue;
     const hasUnit = Boolean(m[3]) || /元|块/.test(m[0]);
     if (/^\s*[:：]/.test(after)) continue;
     if (!hasUnit && /^\s*(人|家|位|名|场|次|天|日|小时|分钟|页|份|个|套|年)/.test(after)) continue;
@@ -401,7 +402,7 @@ function planMoneyAmounts(text, { firstOnly = false } = {}) {
   return out;
 }
 
-export function parsePlanBudget(text) {
+export function parsePlanBudget(text, { requireCurrency = false } = {}) {
   const raw = String(text || '').replace(/\r/g, '').trim();
   if (!raw) return { total: null, items: {} };
   const items = {};
@@ -415,19 +416,19 @@ export function parsePlanBudget(text) {
   }
   for (const piece of pieces) {
     if (isPlanBudgetTotal(piece)) {
-      const amounts = planMoneyAmounts(piece);
+      const amounts = planMoneyAmounts(piece, { requireCurrency });
       if (amounts.length) explicitTotal = amounts[amounts.length - 1];
       continue;
     }
     const cat = matchPlanBudgetCategory(piece);
     if (!cat) continue;
-    const amounts = planMoneyAmounts(piece, { firstOnly: /[含其中包括]/.test(piece) });
+    const amounts = planMoneyAmounts(piece, { requireCurrency, firstOnly: /[含其中包括]/.test(piece) });
     if (!amounts.length) continue;
     const sum = amounts.reduce((a, b) => a + b, 0);
     items[cat] = Math.round(((items[cat] || 0) + sum) * 100) / 100;
   }
   if (explicitTotal == null && !Object.keys(items).length && /预算|费用|经费/.test(raw)) {
-    const amounts = planMoneyAmounts(raw);
+    const amounts = planMoneyAmounts(raw, { requireCurrency });
     if (amounts.length === 1) explicitTotal = amounts[0];
   }
   const itemSum = Math.round(Object.values(items).reduce((a, b) => a + b, 0) * 100) / 100;
@@ -435,80 +436,17 @@ export function parsePlanBudget(text) {
   return { total, items };
 }
 
-/**
- * 把最新策划方案的预算写进花销台账。
- * 台账还没人定过（budget_from_plan 为空且数字也空）或仍跟方案走时才写。
- * 管理员在台账保存过后不再覆盖。force 用于「重新引用」，把台账重新交给方案。
- */
-export async function applyPlanBudget(pool, activityId, sections, { force = false } = {}) {
-  let text = '';
-  if (Array.isArray(sections)) {
-    text = String(sections.find((s) => s?.key === 'budget')?.content || sections.find((s) => s?.key === 'article')?.content || '');
-  } else {
-    const [rows] = await pool.query(
-      'SELECT sections FROM activity_plans WHERE activity_id = ? ORDER BY version DESC LIMIT 1',
-      [activityId]
-    );
-    const secs = safeJson(rows[0]?.sections, []);
-    const list = Array.isArray(secs) ? secs : [];
-    text = String(list.find((s) => s?.key === 'budget')?.content || list.find((s) => s?.key === 'article')?.content || '');
-  }
-  const parsed = parsePlanBudget(text);
-  const [actRows] = await pool.query(
-    'SELECT budget_total, budget_items, budget_from_plan FROM activities WHERE id = ?',
+// 整篇中的时间、房号和数量不能当成金额。旧预算段仍支持无单位的分项。
+export async function previewPlanBudget(db, activityId, lock = false) {
+  const [[row]] = await db.query(
+    'SELECT sections FROM activity_plans WHERE activity_id = ? ORDER BY version DESC LIMIT 1' + (lock ? ' FOR UPDATE' : ''),
     [activityId]
   );
-  const row = actRows[0];
-  if (!row) return { copied: false, parsed, text };
-  const flag = row.budget_from_plan == null ? null : Number(row.budget_from_plan);
-  const currentItems = parseBudgetItems(row.budget_items);
-  const hasLedger = row.budget_total != null || Object.keys(currentItems).length > 0;
-  const hasParsed = parsed.total != null || Object.keys(parsed.items).length > 0;
-  const currentTotal = row.budget_total == null ? null : Number(row.budget_total);
-
-  if (!force && flag === 0) {
-    return { copied: false, parsed, text, budget_from_plan: 0 };
-  }
-  if (!force && flag == null && hasLedger) {
-    await pool.query('UPDATE activities SET budget_from_plan = 0 WHERE id = ? AND budget_from_plan IS NULL', [activityId]);
-    return {
-      copied: false,
-      locked: true,
-      parsed,
-      text,
-      budget_total: currentTotal,
-      budget_items: Object.keys(currentItems).length ? JSON.stringify(currentItems) : null,
-      budget_from_plan: 0,
-    };
-  }
-  if (!force && flag == null && !hasParsed) {
-    return { copied: false, parsed, text, budget_from_plan: null };
-  }
-  if (force && !hasParsed) {
-    return { copied: false, parsed, text, budget_from_plan: flag };
-  }
-
-  const itemsJson = Object.keys(parsed.items).length ? JSON.stringify(parsed.items) : null;
-  const itemsSame = EXPENSE_CATEGORIES.every((cat) => {
-    const left = currentItems[cat] == null ? null : Number(currentItems[cat]);
-    const right = parsed.items[cat] == null ? null : Number(parsed.items[cat]);
-    return left === right;
-  });
-  const same = flag === 1 && currentTotal === parsed.total && itemsSame;
-  if (!same || force) {
-    await pool.query(
-      'UPDATE activities SET budget_total = ?, budget_items = ?, budget_from_plan = 1 WHERE id = ?',
-      [parsed.total, itemsJson, activityId]
-    );
-  }
-  return {
-    copied: !same,
-    parsed,
-    text,
-    budget_total: parsed.total,
-    budget_items: itemsJson,
-    budget_from_plan: 1,
-  };
+  const sections = safeJson(row?.sections, []);
+  const list = Array.isArray(sections) ? sections : [];
+  const budget = list.find((s) => s?.key === 'budget');
+  return budget ? parsePlanBudget(budget.content)
+    : parsePlanBudget(list.find((s) => s?.key === 'article')?.content, { requireCurrency: true });
 }
 
 /** 分类别预算 JSON：库里存 TEXT，读出来归一成 { 类别: 金额 }，脏数据丢弃 */

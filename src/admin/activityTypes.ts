@@ -272,6 +272,8 @@ export interface PlanBundle {
   jobs: PlanJobRow[];
   stats: { total: number; filled: number; chars: number; missing: { key: string; label: string }[] };
   meta: {
+    body_limit?: number;
+    draft_revision?: string;
     sections: { key: string; label: string; hint: string }[];
     promos: { key: string; label: string; hint: string }[];
     ai: { text: boolean; vision: boolean; model: string | null };

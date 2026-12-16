@@ -281,3 +281,12 @@ test('normalizePromos 全链路：article_full 存结构化，导出预览还原
   assert.ok(rendered.content.includes('标题A'));
   assert.ok(rendered.content.includes('段落1'));
 });
+
+test('整篇分工只采纳名单内的姓名，空正文不能靠分工填充，超长输出明确失败', () => {
+  const assignments = [{ person: '张三', job: '签到' }, { person: '王五', job: '引导' }];
+  const activity = { staff_names: '张三、李四' };
+  const plan = normalizePlan({ body: '交流会安排', assignments }, activity);
+  assert.equal(planBody(plan.sections), '交流会安排\n\n张三：签到\n待确认：引导');
+  assert.equal(normalizePlan({ title: '仅有标题', assignments }, activity).sections.length, 0);
+  assert.throws(() => normalizePlan({ body: '长'.repeat(20001) }), /超长/);
+});

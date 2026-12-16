@@ -588,7 +588,7 @@ export async function generateActivityPlan({ activity, digest, dictate, brief, s
     '你是人力资源服务公司的活动策划，写的是一篇内部执行方案，不是宣传稿，也不要拆成固定板块。' +
     '先判断这场活动该怎么策划，再把需要的内容写成连贯正文。用不上的内容直接不写，不要写「不需要」「待报价」来占位。' +
     '只用给定信息与政策口径，不编造单位名、人名、金额、政策条款。信息不足就写「待确认」。' +
-    '语气平实，句子短。需要议程时用「09:00 签到」这样的时间点；确实有开支时写出分项和金额；涉及分工时只用名单里的人名，格式「张三：签到、引导」，人不够写「待确认」。' +
+    '语气平实，句子短。需要议程时用「09:00 签到」这样的时间点；确实有开支时写出分项和金额；分工仅放入 assignments 数组，正文不重复列人名。person 只能用名单中的姓名，待定时留空，job 只写工作内容。没有分工时返回空数组。' +
     '只输出 JSON 对象。';
 
   const user = `活动名称：${activity?.title || ''}
@@ -608,7 +608,7 @@ ${staff || '（未提供名单，分工用岗位名并标注待确认）'}
 ${String(dictate || '').trim() || '（无）'}
 
 输出结构：
-{"title":"方案标题","body":"一整篇正文，用空行分段，不要用板块标题"}
+{"title":"方案标题","body":"一整篇正文，用空行分段，不要用板块标题","assignments":[{"person":"","job":""}]}
 
 正文按这场活动需要的篇幅来写，通常 400-1200 字。`;
 
@@ -621,7 +621,7 @@ ${String(dictate || '').trim() || '（无）'}
   );
   if (result.skipped) return result;
   const parsed = parseJson(result.content);
-  if (!parsed || typeof parsed !== 'object') throw new Error('模型未返回可解析的方案 JSON');
+  if (!parsed || typeof parsed !== 'object') throw Object.assign(new Error('模型未返回可解析的方案 JSON'), { noRetry: true });
   return { ...result, raw: parsed };
 }
 
@@ -639,7 +639,7 @@ export async function reviseActivityPlan({ activity, digest, staff, title, body,
     '你是人力资源服务公司的活动策划，正在按修改意见改一篇已经写好的内部执行方案。' +
     '先通读整篇，再只改意见涉及的地方，没提到的事实、时间和人名保持原样。' +
     '仍然输出一整篇正文，不要拆成板块，也不要加板块标题。' +
-    '不编造单位名、人名、金额和政策条款。分工里的人名只能来自给定名单。只输出 JSON 对象。';
+    '不编造单位名、人名、金额和政策条款。将分工单独放入 assignments 数组，正文不重复列分工。person 只能来自给定名单，待定时留空，job 只写工作内容。没有分工时返回空数组。只输出 JSON 对象。';
 
   const user = `活动名称：${activity?.title || ''}
 时间：${dateOnly(activity?.activity_date)}${dateOnly(activity?.end_date) ? ` 至 ${dateOnly(activity?.end_date)}` : ''}
@@ -660,7 +660,7 @@ ${current || '（空）'}
 修改意见：
 ${String(instruction || '').trim()}
 
-输出结构：{"title":"方案标题","body":"修改后的整篇正文"}`;
+输出结构：{"title":"方案标题","body":"修改后的整篇正文","assignments":[{"person":"","job":""}]}`;
 
   const result = await chat(
     [
@@ -671,7 +671,7 @@ ${String(instruction || '').trim()}
   );
   if (result.skipped) return result;
   const parsed = parseJson(result.content);
-  if (!parsed || typeof parsed !== 'object') throw new Error('模型未返回可解析的方案 JSON');
+  if (!parsed || typeof parsed !== 'object') throw Object.assign(new Error('模型未返回可解析的方案 JSON'), { noRetry: true });
   return { ...result, raw: parsed };
 }
 

@@ -357,16 +357,10 @@ export function createActivityRouter(pool, opts = {}) {
         if (!filesByExpense.has(f.expense_id)) filesByExpense.set(f.expense_id, []);
         filesByExpense.get(f.expense_id).push(f);
       }
-      // 方案里已写的预算，台账还没被人手改过时带过来
-      const synced = await u.applyPlanBudget(pool, id);
-      if (synced.copied || synced.locked) {
-        req.activity.budget_total = synced.budget_total;
-        req.activity.budget_items = synced.budget_items;
-        req.activity.budget_from_plan = synced.budget_from_plan;
-      }
+      const planBudget = await u.previewPlanBudget(pool, id);
       res.json({
         activity: serializeActivity(req.activity),
-        plan_budget: { total: synced.parsed.total, items: synced.parsed.items },
+        plan_budget: planBudget,
         days,
         assets: assets.map(serializeAsset),
         artifacts,
@@ -613,21 +607,21 @@ export function createActivityRouter(pool, opts = {}) {
   router.put('/activities/:id/budget', auth, loadMw('edit'), async (req, res, next) => {
     try {
       if (req.body?.follow_plan) {
-        const synced = await u.applyPlanBudget(pool, req.activity.id, null, { force: true });
-        const hasParsed = synced.parsed.total != null || Object.keys(synced.parsed.items).length > 0;
-        if (!hasParsed) throw err(400, '策划方案的预算段里还没有可识别的金额');
-        if (synced.copied) {
-          await addLog(req.activity.id, req.user.id, 'budget_from_plan', {
-            total: synced.budget_total,
-            items: synced.parsed.items,
-          });
-        }
-        res.json({
-          ok: true,
-          budget_total: synced.budget_total,
-          budget_items: synced.parsed.items,
-          budget_from_plan: true,
+        const budget = await withTransaction(pool, async (db) => {
+          await db.query('SELECT id FROM activities WHERE id=? FOR UPDATE', [req.activity.id]);
+          const parsed = await u.previewPlanBudget(db, req.activity.id, true);
+          if (parsed.total == null) throw err(400, '策划方案里还没有可识别的金额');
+          const expected = req.body.preview;
+          if (!expected || expected.total !== parsed.total ||
+              u.EXPENSE_CATEGORIES.some((key) => expected.items?.[key] !== parsed.items[key])) {
+            throw err(409, '方案预算已变动，请刷新后重新确认');
+          }
+          await db.query('UPDATE activities SET budget_total = ?, budget_items = ?, budget_from_plan = 1 WHERE id = ?',
+            [parsed.total, JSON.stringify(parsed.items), req.activity.id]);
+          return parsed;
         });
+        await addLog(req.activity.id, req.user.id, 'budget_from_plan', budget);
+        res.json({ ok: true, budget_total: budget.total, budget_items: budget.items, budget_from_plan: true });
         return;
       }
       const totalRaw = req.body?.budget_total;
