@@ -26,10 +26,10 @@ import {
   validateFollowup,
 } from './rules.js';
 import { DEFAULT_CONFIDENCE_THRESHOLD, packSourceBrief, readStoredSources, splitSourceBrief, urlKey } from './fetch.js';
-import { DEFAULT_RETRIEVE_PROMPT, optimizeRetrievePrompt, resolveRetrievePrompt } from './retrieve.js';
+import { DEFAULT_RETRIEVE_PROMPT, MAX_PAGES, resolveRetrievePrompt } from './retrieve.js';
 import { assignLead, duplicateDemand, loadRules, lockCompany, lockOwner, logClaim, releaseIfExpired } from './leads.js';
 export { sweepExpired } from './leads.js';
-import { runProfile } from './scheduler.js';
+import { queuePrompt, runProfile } from './scheduler.js';
 
 const err = (status, message) => Object.assign(new Error(message), { status });
 const str = (v) => (v == null ? '' : String(v).trim());
@@ -759,12 +759,13 @@ export function createCrmRouter(pool) {
   }));
 
   router.post('/profiles/optimize-prompt', adminOnly, wrap(async (req, res) => {
-    const urls = splitSourceBrief(str(req.body?.urls_text)).urls;
-    const prompt = await optimizeRetrievePrompt(req.body?.request_text, {
-      urls,
-      currentPrompt: req.body?.current_prompt,
+    const urls = profileUrls(str(req.body?.urls_text));
+    const request = str(req.body?.request_text);
+    if (!request || request.length > 2000) throw err(400, '请填写 2000 字以内的检索需求');
+    const run = await queuePrompt(pool, req.user.id, {
+      request_text: request, urls, currentPrompt: str(req.body?.current_prompt).slice(0, 8000),
     });
-    res.json({ prompt });
+    res.status(202).json({ run });
   }));
 
   router.post('/profiles', adminOnly, wrap(async (req, res) => {
@@ -778,47 +779,50 @@ export function createCrmRouter(pool) {
     res.json({ profile: presentProfile(rows[0]) });
   }));
 
+  async function lockIdleProfile(db, id) {
+    const [[profile]] = await db.query('SELECT id FROM crm_profiles WHERE id=? FOR UPDATE', [id]);
+    if (!profile) throw err(404, '检索方案不存在');
+    const [[run]] = await db.query(
+      "SELECT id FROM crm_fetch_runs WHERE profile_id=? AND status IN ('queued','running') LIMIT 1", [id]);
+    if (run) throw err(409, '此方案已排队或正在检索，完成后可编辑或删除');
+  }
+
   router.put('/profiles/:id', adminOnly, wrap(async (req, res) => {
     const id = int(req.params.id);
     const profile = readProfile(req.body);
-    const [result] = await pool.query(
-      `UPDATE crm_profiles SET name = ?, sources_json = ?, run_time = ?, confidence_threshold = ?, enabled = ?, retrieve_prompt = ?, request_text = ? WHERE id = ?`,
-      [profile.name, profile.sources_json, profile.run_time, DEFAULT_CONFIDENCE_THRESHOLD, profile.enabled, profile.retrieve_prompt, profile.request_text, id]
-    );
-    if (!result.affectedRows) throw err(404, '检索方案不存在');
+    await withTransaction(pool, async db => {
+      await lockIdleProfile(db, id);
+      await db.query(
+        `UPDATE crm_profiles SET name = ?, sources_json = ?, run_time = ?, confidence_threshold = ?, enabled = ?, retrieve_prompt = ?, request_text = ? WHERE id = ?`,
+        [profile.name, profile.sources_json, profile.run_time, DEFAULT_CONFIDENCE_THRESHOLD, profile.enabled, profile.retrieve_prompt, profile.request_text, id]
+      );
+    });
     const [rows] = await pool.query('SELECT * FROM crm_profiles WHERE id = ?', [id]);
     res.json({ profile: presentProfile(rows[0]) });
   }));
 
   router.delete('/profiles/:id', adminOnly, wrap(async (req, res) => {
     const id = int(req.params.id);
-    const conn = await pool.getConnection();
-    try {
-      await conn.beginTransaction();
-      const [rows] = await conn.query('SELECT id FROM crm_profiles WHERE id = ? FOR UPDATE', [id]);
-      if (!rows.length) throw err(404, '检索方案不存在');
-      const [running] = await conn.query(
-        "SELECT id FROM crm_fetch_runs WHERE profile_id = ? AND status = 'running' LIMIT 1",
-        [id]
-      );
-      if (running.length) throw err(409, '这条任务正在检索，请等它结束后再删除');
-      await conn.query('DELETE FROM crm_fetch_runs WHERE profile_id = ?', [id]);
-      await conn.query('DELETE FROM crm_profiles WHERE id = ?', [id]);
-      await conn.commit();
-    } catch (e) {
-      await conn.rollback();
-      throw e;
-    } finally {
-      conn.release();
-    }
+    await withTransaction(pool, async db => {
+      await lockIdleProfile(db, id);
+      await db.query('DELETE FROM crm_fetch_runs WHERE profile_id = ?', [id]);
+      await db.query('DELETE FROM crm_profiles WHERE id = ?', [id]);
+    });
     res.json({ ok: true });
   }));
 
   router.patch('/profiles/:id/enabled', adminOnly, wrap(async (req, res) => {
     const id = int(req.params.id);
     const enabled = req.body?.enabled === false || req.body?.enabled === 0 ? 0 : 1;
-    const [result] = await pool.query('UPDATE crm_profiles SET enabled = ? WHERE id = ?', [enabled, id]);
-    if (!result.affectedRows) throw err(404, '检索方案不存在');
+    await withTransaction(pool, async db => {
+      const [result] = await db.query('UPDATE crm_profiles SET enabled = ? WHERE id = ?', [enabled, id]);
+      if (!result.affectedRows) throw err(404, '检索方案不存在');
+      if (!enabled) {
+        await db.query(
+          `UPDATE crm_fetch_runs SET status='failed', error='已关闭定时检索，取消排队', finished_at=NOW()
+           WHERE profile_id=? AND trigger_type='schedule' AND status='queued'`, [id]);
+      }
+    });
     const [rows] = await pool.query('SELECT * FROM crm_profiles WHERE id = ?', [id]);
     res.json({ profile: presentProfile(rows[0]) });
   }));
@@ -831,24 +835,32 @@ export function createCrmRouter(pool) {
       `SELECT r.*, p.name AS profile_name
        FROM crm_fetch_runs r
        LEFT JOIN crm_profiles p ON p.id = r.profile_id
-       WHERE (? = 1 OR r.started_at >= ?)
+       WHERE r.profile_id > 0 AND (? = 1 OR r.started_at >= ?)
        ORDER BY r.started_at DESC, r.id DESC
        LIMIT ${limit}`,
       [all ? 1 : 0, since]
     );
     let hasMore = false;
     if (!all) {
-      const [older] = await pool.query('SELECT id FROM crm_fetch_runs WHERE started_at < ? LIMIT 1', [since]);
+      const [older] = await pool.query('SELECT id FROM crm_fetch_runs WHERE profile_id > 0 AND started_at < ? LIMIT 1', [since]);
       hasMore = older.length > 0;
     }
     res.json({ runs: rows, has_more: hasMore });
   }));
 
+  router.get('/fetch/runs/:id', adminOnly, wrap(async (req, res) => {
+    const [[run]] = await pool.query(
+      `SELECT id, status, briefing, error, attempted, fetched, tokens, cost FROM crm_fetch_runs
+       WHERE id=? AND (profile_id>0 OR requested_by=?)`, [int(req.params.id), req.user.id]);
+    if (!run) throw err(404, '任务不存在');
+    res.json({ run });
+  }));
+
   router.post('/fetch/run', adminOnly, wrap(async (req, res) => {
     const profileId = int(req.body?.profile_id);
     if (!profileId) throw err(400, '请选择检索方案');
-    const run = await runProfile(pool, profileId, 'manual');
-    res.json({ run });
+    const run = await runProfile(pool, profileId, 'manual', req.user.id);
+    res.status(202).json({ run });
   }));
 
   router.use((e, _req, res, next) => {
@@ -877,6 +889,17 @@ function presentProfile(row) {
   };
 }
 
+function profileUrls(text) {
+  const { urls } = splitSourceBrief(text);
+  // 拒绝整份输入中的无效地址，不能只执行其中一部分必访页。
+  const keys = new Set(urls.map(item => item.url));
+  if (text.length > 2000 || urls.length > MAX_PAGES ||
+      text.split(/\s+/).some(raw => raw && (!keys.has(urlKey(raw)) || urlKey(raw).length > 500))) {
+    throw err(400, '请逐行填写有效的公开网址，最多 ' + MAX_PAGES + ' 个，每个不超过 500 字');
+  }
+  return urls;
+}
+
 function readProfile(body = {}) {
   const name = str(body.name);
   if (!name || name.length > 80) throw err(400, '请填写方案名称');
@@ -884,8 +907,11 @@ function readProfile(body = {}) {
   if (!requestText) throw err(400, '请填写想要检索的信息');
   const prompt = str(body.retrieve_prompt);
   if (!prompt) throw err(400, '请先生成或填写检索提示词');
-  const urlsText = str(body.urls_text).slice(0, 2000);
-  const runTime = /^\d{2}:\d{2}$/.test(str(body.run_time)) ? str(body.run_time) : '07:30';
+  const urlsText = str(body.urls_text);
+  profileUrls(urlsText);
+  if (str(body.request_text).length > 2000 || prompt.length > 8000) throw err(400, '检索需求或提示词超长');
+  const runTime = str(body.run_time) || '07:30';
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(runTime)) throw err(400, '请设置正确的检索时间');
   return {
     name,
     request_text: requestText,

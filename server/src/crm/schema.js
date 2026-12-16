@@ -39,7 +39,7 @@ export async function ensureCrmSchema(pool) {
       id INT AUTO_INCREMENT PRIMARY KEY,
       profile_id INT NOT NULL,
       trigger_type ENUM('schedule','manual') NOT NULL DEFAULT 'manual',
-      status ENUM('running','done','failed') NOT NULL DEFAULT 'running',
+      status ENUM('queued','running','done','failed') NOT NULL DEFAULT 'queued',
       fetched INT NOT NULL DEFAULT 0,
       inserted INT NOT NULL DEFAULT 0,
       review_count INT NOT NULL DEFAULT 0,
@@ -123,6 +123,16 @@ export async function ensureCrmSchema(pool) {
   await addColumn(pool, 'crm_profiles', 'retrieve_prompt', 'retrieve_prompt TEXT NULL');
   await addColumn(pool, 'crm_profiles', 'request_text', 'request_text TEXT NULL');
   await addColumn(pool, 'crm_fetch_runs', 'briefing', 'briefing TEXT NULL');
+  const [[status]] = await pool.query("SHOW COLUMNS FROM crm_fetch_runs LIKE 'status'");
+  if (!status.Type.includes("'queued'")) {
+    await pool.query("ALTER TABLE crm_fetch_runs MODIFY status ENUM('queued','running','done','failed') NOT NULL DEFAULT 'queued'");
+  }
+  await addColumn(pool, 'crm_fetch_runs', 'heartbeat_at', 'heartbeat_at DATETIME NULL');
+  await addColumn(pool, 'crm_fetch_runs', 'attempted', 'attempted INT NOT NULL DEFAULT 0');
+  await addColumn(pool, 'crm_fetch_runs', 'tokens', 'tokens BIGINT NOT NULL DEFAULT 0');
+  await addColumn(pool, 'crm_fetch_runs', 'cost', 'cost DECIMAL(14,6) NULL');
+  await addColumn(pool, 'crm_fetch_runs', 'prompt_input', 'prompt_input JSON NULL');
+  await addColumn(pool, 'crm_fetch_runs', 'requested_by', 'requested_by INT NULL');
   await pool.query(`CREATE TABLE IF NOT EXISTS crm_companies (
     company_key VARCHAR(200) PRIMARY KEY
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
@@ -145,6 +155,8 @@ export async function ensureCrmSchema(pool) {
     ['crm_leads', 'idx_next_follow', 'next_follow_at, status'],
     ['crm_leads', 'idx_created', 'created_at'],
     ['crm_followups', 'idx_created', 'created_at'],
+    ['crm_fetch_runs', 'idx_queue', 'status, id'],
+    ['crm_fetch_runs', 'idx_started', 'started_at'],
   ]) {
     const [rows] = await pool.query(`SHOW INDEX FROM \`${table}\` WHERE Key_name = ?`, [name]);
     if (!rows.length) await pool.query(`ALTER TABLE \`${table}\` ADD INDEX ${name} (${columns})`);

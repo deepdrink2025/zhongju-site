@@ -1,187 +1,195 @@
-/**
- * 每日采集与超时清扫。
- * 到了方案设定的时刻且当天还没有成功记录时自动跑；失败可由管理员手动重跑。
- */
-import { DEFAULT_CONFIDENCE_THRESHOLD, readStoredSources, shouldAutoPublish, urlKey } from './fetch.js';
-import { resolveRetrievePrompt, retrievalDeps, runRetrieval } from './retrieve.js';
-import { normalizeCompany, normalizePhone, shanghaiParts } from './rules.js';
-import { sweepExpired } from './router.js';
+/** API 只提交任务。定时触发、消费和清扫均在 worker 中运行。 */
+import { withTransaction } from '../activities/access.js';
+import { aiConfig, chat } from '../activities/ai.js';
+import { readStoredSources, shouldAutoPublish } from './fetch.js';
+import { duplicateDemand, lockCompany, sweepExpired } from './leads.js';
+import { optimizeRetrievePrompt, retrievalDeps, runRetrieval } from './retrieve.js';
+import { shanghaiParts } from './rules.js';
 
-let timer = null;
-let ticking = false;
-let activeRunId = 0;
+const error = (status, message) => Object.assign(new Error(message), { status });
+const enabled = () => !['0', 'false'].includes(process.env.CRM_FETCH_ENABLED);
+const queueLock = db => db.query('SELECT id FROM crm_rules WHERE id=1 FOR UPDATE');
 
-/** 进程重启后，上次没写完的运行中记录不再挡住新的检索。 */
-export async function releaseRunsFromPreviousProcess(pool) {
-  const [result] = await pool.query(
-    `UPDATE crm_fetch_runs
-     SET status = 'failed', error = '检索中断，已自动结束', finished_at = IFNULL(finished_at, NOW())
-     WHERE status = 'running'`
+export async function releaseInterruptedRuns(db) {
+  const [result] = await db.query(
+    `UPDATE crm_fetch_runs SET status='failed', error='任务心跳中断，请重新提交', finished_at=NOW(), prompt_input=NULL
+     WHERE status='running' AND COALESCE(heartbeat_at, started_at) < DATE_SUB(NOW(), INTERVAL 5 MINUTE)`
   );
-  return result.affectedRows || 0;
+  return result.affectedRows;
 }
 
-/** 同一次进程里超过 90 分钟仍未结束的记录视为中断。正在执行的这一次不处理。 */
-export async function releaseInterruptedRuns(pool) {
-  const [result] = await pool.query(
-    `UPDATE crm_fetch_runs
-     SET status = 'failed', error = '检索中断，已自动结束', finished_at = IFNULL(finished_at, NOW())
-     WHERE status = 'running' AND started_at < DATE_SUB(NOW(), INTERVAL 90 MINUTE) AND id <> ?`,
-    [activeRunId || 0]
-  );
-  return result.affectedRows || 0;
+export async function runProfile(pool, profileId, trigger = 'manual', requestedBy = null) {
+  return enqueue(pool, { profileId, trigger, requestedBy });
 }
 
-async function insertExtracted(pool, lead, profile, sourceName) {
-  const sourceUrlKey = lead.source_url_key || urlKey(lead.source_url);
-  const [byUrl] = sourceUrlKey
-    ? await pool.query("SELECT id FROM crm_leads WHERE source_url_key = ? AND status <> 'discarded' LIMIT 1", [sourceUrlKey])
-    : [[]];
-  let existing = byUrl[0];
-  if (!existing && lead.company_key && lead.phone_key) {
-    const [byPhone] = await pool.query(
-      "SELECT id FROM crm_leads WHERE company_key = ? AND phone_key = ? AND status <> 'discarded' LIMIT 1",
-      [lead.company_key, lead.phone_key]
-    );
-    existing = byPhone[0];
-  }
-  if (existing) {
-    await pool.query('UPDATE crm_leads SET seen_count = seen_count + 1, last_seen_at = NOW() WHERE id = ?', [existing.id]);
-    return 'skipped';
-  }
-  const publish = shouldAutoPublish(lead, DEFAULT_CONFIDENCE_THRESHOLD);
-  await pool.query(
-    `INSERT INTO crm_leads
-      (company, company_key, summary, region, demand_type, contact_name, phone, phone_key, wechat, source_type, source_name, source_url, source_url_key, excerpt, confidence, published_at, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ai', ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      lead.company || '未识别单位',
-      lead.company_key || normalizeCompany(lead.company || '未识别单位'),
-      lead.summary || '（摘要不足，待审）',
-      lead.region || profile.region || '',
-      lead.demand_type || '',
-      lead.contact_name || '',
-      lead.phone || '',
-      lead.phone_key || normalizePhone(lead.phone),
-      lead.wechat || '',
-      sourceName,
-      lead.source_url || '',
-      sourceUrlKey || '',
-      lead.excerpt || '',
-      lead.confidence,
-      lead.published_at,
-      publish ? 'pool' : 'review',
-    ]
-  );
-  return publish ? 'inserted' : 'review';
+export async function queuePrompt(pool, requestedBy, input) {
+  return enqueue(pool, { profileId: 0, trigger: 'manual', requestedBy, input });
 }
 
-export async function runProfile(pool, profileId, trigger = 'manual') {
-  await releaseInterruptedRuns(pool);
-  const [running] = await pool.query("SELECT id FROM crm_fetch_runs WHERE status = 'running' LIMIT 1");
-  if (running.length) {
-    const error = new Error('已有检索任务在运行');
-    error.status = 409;
-    throw error;
-  }
-  const [profiles] = await pool.query('SELECT * FROM crm_profiles WHERE id = ?', [profileId]);
-  const profile = profiles[0];
-  if (!profile) {
-    const error = new Error('检索方案不存在');
-    error.status = 404;
-    throw error;
-  }
-  const plan = readStoredSources(profile.sources_json);
-  const [ins] = await pool.query(
-    "INSERT INTO crm_fetch_runs (profile_id, trigger_type, status) VALUES (?, ?, 'running')",
-    [profileId, trigger === 'schedule' ? 'schedule' : 'manual']
-  );
-  const runId = ins.insertId;
-  const stats = { fetched: 0, inserted: 0, review_count: 0, skipped: 0 };
-  activeRunId = runId;
-  try {
-    const retrieved = await runRetrieval(
-      { ...profile, retrieve_prompt: resolveRetrievePrompt(profile.retrieve_prompt) },
-      plan,
-      retrievalDeps(pool, shanghaiParts().day)
-    );
-    stats.fetched = retrieved.fetched || 0;
-    if (retrieved.skipped || retrieved.failed) {
-      await pool.query(
-        `UPDATE crm_fetch_runs SET status = 'failed', fetched = ?, briefing = ?, error = ?, finished_at = NOW() WHERE id = ?`,
-        [stats.fetched, retrieved.briefing || null, String(retrieved.reason || '检索失败').slice(0, 500), runId]
-      );
-    } else {
-      for (const lead of retrieved.leads) {
-        const kind = await insertExtracted(pool, lead, profile, profile.name);
-        if (kind === 'inserted') stats.inserted += 1;
-        else if (kind === 'review') stats.review_count += 1;
-        else stats.skipped += 1;
+// 只在队列状态切换时短暂串行，网络请求期间不占用连接。
+async function enqueue(pool, { profileId, trigger, requestedBy, input }) {
+  if (!enabled()) throw error(503, '客户检索已关闭');
+  return withTransaction(pool, async db => {
+    await queueLock(db);
+    const now = shanghaiParts();
+    const today = new Date(now.day + 'T00:00:00+08:00');
+    if (profileId) {
+      const [[profile]] = await db.query('SELECT * FROM crm_profiles WHERE id=? FOR UPDATE', [profileId]);
+      if (!profile) throw error(404, '检索方案不存在');
+      if (trigger === 'schedule') {
+        const time = String(now.hour).padStart(2, '0') + ':' + String(now.minute).padStart(2, '0');
+        if (!profile.enabled || profile.run_time > time) return null;
+        const [[daily]] = await db.query(
+          `SELECT COUNT(*) AS n, SUM(status='done') AS done,
+           MAX(finished_at) > DATE_SUB(NOW(), INTERVAL 30 MINUTE) AS recent
+           FROM crm_fetch_runs WHERE profile_id=? AND started_at >= ?`, [profileId, today]);
+        if (daily.done > 0 || daily.recent || daily.n >= 3) return null;
       }
-      await pool.query(
-        `UPDATE crm_fetch_runs SET status = 'done', fetched = ?, inserted = ?, review_count = ?, skipped = ?, briefing = ?, error = NULL, finished_at = NOW() WHERE id = ?`,
-        [stats.fetched, stats.inserted, stats.review_count, stats.skipped, retrieved.briefing || null, runId]
-      );
     }
-  } catch (e) {
-    await pool.query(
-      "UPDATE crm_fetch_runs SET status = 'failed', error = ?, finished_at = NOW() WHERE id = ?",
-      [String(e.message || '采集失败').slice(0, 500), runId]
-    );
-  } finally {
-    if (activeRunId === runId) activeRunId = 0;
-  }
-  const [rows] = await pool.query('SELECT * FROM crm_fetch_runs WHERE id = ?', [runId]);
-  return rows[0];
+    const [[existing]] = await db.query(
+      `SELECT id FROM crm_fetch_runs WHERE profile_id=? AND status IN ('queued','running')
+       AND (profile_id<>0 OR requested_by=?) LIMIT 1`, [profileId, requestedBy]);
+    if (existing) {
+      if (trigger === 'schedule') return null;
+      throw error(409, '该任务已经排队或正在执行');
+    }
+    const limit = Number(process.env.CRM_DAILY_RUN_LIMIT || 0);
+    if (limit > 0) {
+      const [[usage]] = await db.query('SELECT COUNT(*) AS n FROM crm_fetch_runs WHERE started_at>=?', [today]);
+      if (usage.n >= limit) throw error(429, '已达到今日客户检索任务上限');
+    }
+    const [ins] = await db.query(
+      `INSERT INTO crm_fetch_runs (profile_id, trigger_type, status, requested_by, prompt_input)
+       VALUES (?, ?, 'queued', ?, ?)`, [profileId, trigger, requestedBy, input ? JSON.stringify(input) : null]);
+    return { id: ins.insertId, profile_id: profileId, status: 'queued' };
+  });
 }
 
-async function dueProfiles(pool) {
-  const now = shanghaiParts();
-  const hhmm = `${String(now.hour).padStart(2, '0')}:${String(now.minute).padStart(2, '0')}`;
-  const [profiles] = await pool.query('SELECT * FROM crm_profiles WHERE enabled = 1');
-  const due = [];
-  for (const profile of profiles) {
-    if (String(profile.run_time) > hhmm) continue;
-    const [runs] = await pool.query(
-      `SELECT status, started_at FROM crm_fetch_runs WHERE profile_id = ? AND started_at >= ? ORDER BY id DESC LIMIT 1`,
-      [profile.id, new Date(`${now.day}T00:00:00+08:00`)]
-    );
-    const last = runs[0];
-    if (!last) {
-      due.push(profile);
-      continue;
+async function takeNext(pool) {
+  return withTransaction(pool, async db => {
+    await queueLock(db);
+    await releaseInterruptedRuns(db);
+    const [[running]] = await db.query("SELECT id FROM crm_fetch_runs WHERE status='running' LIMIT 1");
+    if (running) return null;
+    const [[row]] = await db.query("SELECT * FROM crm_fetch_runs WHERE status='queued' ORDER BY id LIMIT 1 FOR UPDATE");
+    if (!row) return null;
+    await db.query("UPDATE crm_fetch_runs SET status='running', heartbeat_at=NOW() WHERE id=?", [row.id]);
+    return row;
+  });
+}
+
+async function saveLead(db, lead, profile, seen) {
+  const hits = await lockCompany(db, lead.company_key);
+  const existing = duplicateDemand(hits, lead);
+  let id = existing?.id;
+  let outcome = 'skipped';
+  if (id) {
+    if (!seen.has(id)) {
+      await db.query('UPDATE crm_leads SET seen_count=seen_count+1, last_seen_at=NOW() WHERE id=?', [id]);
     }
-    if (last.status === 'running' || last.status === 'done') continue;
-    if (last.status === 'failed' && Date.now() - new Date(last.started_at).getTime() > 30 * 60000) due.push(profile);
+  } else {
+    const publish = shouldAutoPublish(lead);
+    const [ins] = await db.query(
+      `INSERT INTO crm_leads
+       (company, company_key, summary, region, demand_type, contact_name, phone, phone_key, wechat, source_type,
+        source_name, source_url, source_url_key, excerpt, confidence, published_at, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ai', ?, ?, ?, ?, ?, ?, ?)`,
+      [lead.company, lead.company_key, lead.summary, lead.region || profile.region, lead.demand_type,
+        lead.contact_name, lead.phone, lead.phone_key, lead.wechat, profile.name, lead.source_url,
+        lead.source_url_key, lead.excerpt, lead.confidence, lead.published_at, publish ? 'pool' : 'review']);
+    id = ins.insertId;
+    outcome = publish ? 'inserted' : 'review_count';
   }
-  return due;
+  seen.add(id);
+  await db.query(
+    `INSERT INTO crm_lead_sources (lead_id, source_url_key) VALUES (?, ?)
+     ON DUPLICATE KEY UPDATE last_seen_at=NOW()`, [id, lead.source_url_key]);
+  return outcome;
+}
+
+export async function processNextRun(pool, deps) {
+  if (!enabled()) return null;
+  const run = await takeNext(pool);
+  if (!run) return null;
+  const heartbeat = setInterval(() => {
+    pool.query("UPDATE crm_fetch_runs SET heartbeat_at=NOW() WHERE id=? AND status='running'", [run.id])
+      .catch(e => console.error('[crm-heartbeat]', e.message));
+  }, 30000);
+  heartbeat.unref();
+  const stats = { tokens: 0, cost: null, fetched: 0, attempted: 0 };
+  const metered = fn => async (...args) => {
+    const result = await fn(...args);
+    stats.tokens += Number(result.tokens) || 0;
+    if (result.cost != null) stats.cost = (stats.cost || 0) + Number(result.cost);
+    return result;
+  };
+  let briefing = '';
+  try {
+    if (!deps && !aiConfig().text) throw new Error('未配置文本模型，检索未执行');
+    deps ??= retrievalDeps(pool, shanghaiParts().day);
+    let profile;
+    let leads = [];
+    if (run.profile_id === 0) {
+      const input = typeof run.prompt_input === 'string' ? JSON.parse(run.prompt_input) : run.prompt_input;
+      briefing = await optimizeRetrievePrompt(input.request_text, { ...input, chatFn: metered(deps.promptChat || chat) });
+    } else {
+      [[profile]] = await pool.query('SELECT * FROM crm_profiles WHERE id=?', [run.profile_id]);
+      if (!profile) throw new Error('检索方案已删除');
+      const result = await runRetrieval(profile, readStoredSources(profile.sources_json), { ...deps, chat: metered(deps.chat) });
+      stats.fetched = result.fetched;
+      stats.attempted = result.attempted;
+      briefing = result.briefing;
+      if (result.failed || result.skipped) throw new Error(result.reason || '检索失败');
+      leads = result.leads;
+    }
+    await withTransaction(pool, async db => {
+      const [[current]] = await db.query('SELECT status FROM crm_fetch_runs WHERE id=? FOR UPDATE', [run.id]);
+      if (current?.status !== 'running') return;
+      const counts = { inserted: 0, review_count: 0, skipped: 0 };
+      const seen = new Set();
+      for (const lead of leads) counts[await saveLead(db, lead, profile, seen)]++;
+      await db.query(
+        `UPDATE crm_fetch_runs SET status='done', ?, ?, briefing=?, prompt_input=NULL, finished_at=NOW() WHERE id=?`,
+        [stats, counts, briefing, run.id]);
+    }, { readCommitted: true });
+  } catch (e) {
+    if (e.sql) console.error('[crm-fetch]', e.code);
+    const message = e.sql ? '线索写入失败，本批次已回滚' : String(e.message || '检索失败').slice(0, 500);
+    await pool.query(
+      `UPDATE crm_fetch_runs SET status='failed', ?, briefing=?, error=?, prompt_input=NULL, finished_at=NOW()
+       WHERE id=? AND status='running'`, [stats, briefing, message, run.id]);
+  } finally {
+    clearInterval(heartbeat);
+  }
+  const [[row]] = await pool.query('SELECT * FROM crm_fetch_runs WHERE id=?', [run.id]);
+  return row;
+}
+
+async function scheduleDue(pool) {
+  if (!enabled() || !aiConfig().text) return;
+  const [profiles] = await pool.query('SELECT id FROM crm_profiles WHERE enabled=1 ORDER BY id');
+  for (const profile of profiles) {
+    try {
+      await runProfile(pool, profile.id, 'schedule');
+    } catch (e) {
+      if (e.status === 429) break;
+      if (e.status !== 404) throw e;
+    }
+  }
 }
 
 export function startCrmScheduler(pool) {
-  if (timer) return;
-  const tick = async () => {
-    if (ticking) return;
-    ticking = true;
-    try {
-      await sweepExpired(pool);
-      await releaseInterruptedRuns(pool);
-      const due = await dueProfiles(pool);
-      for (const profile of due) {
-        try {
-          await runProfile(pool, profile.id, 'schedule');
-        } catch (e) {
-          if (e.status !== 409) console.error('[crm-fetch]', e.message);
-        }
-      }
-    } catch (e) {
-      console.error('[crm-scheduler]', e.message);
-    } finally {
-      ticking = false;
-    }
-  };
-  timer = setInterval(tick, 60_000);
-  timer.unref?.();
-  setTimeout(() => {
-    releaseRunsFromPreviousProcess(pool).catch((e) => console.error('[crm-scheduler]', e.message)).finally(() => tick());
-  }, 5_000).unref?.();
+  function repeat(fn, ms) {
+    let busy = false;
+    const tick = async () => {
+      if (busy) return;
+      busy = true;
+      try { await fn(pool); } catch (e) { console.error('[crm-worker]', e.message); }
+      finally { busy = false; }
+    };
+    void tick();
+    return setInterval(tick, ms).unref();
+  }
+  const timers = [repeat(sweepExpired, 60000), repeat(scheduleDue, 60000), repeat(processNextRun, 3000)];
+  return () => timers.forEach(clearInterval);
 }

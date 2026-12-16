@@ -23,7 +23,21 @@ try {
     'INSERT INTO cards (id,short_code,name,phone,created_at,updated_at) VALUES (?,?,?,?,?,?)',
     ['history', 'abcd2345', '历史测试名片', '13800000000', 1, 1]
   );
+  // 升级前的检索任务表，历史成功记录需保留，旧枚举需要支持排队。
+  await pool.query(`CREATE TABLE crm_fetch_runs (
+    id INT AUTO_INCREMENT PRIMARY KEY, profile_id INT NOT NULL,
+    trigger_type ENUM('schedule','manual') NOT NULL DEFAULT 'manual',
+    status ENUM('running','done','failed') NOT NULL DEFAULT 'running',
+    fetched INT NOT NULL DEFAULT 0, inserted INT NOT NULL DEFAULT 0, review_count INT NOT NULL DEFAULT 0,
+    skipped INT NOT NULL DEFAULT 0, error VARCHAR(500), started_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    finished_at DATETIME, INDEX idx_profile_started (profile_id, started_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  await pool.query("INSERT INTO crm_fetch_runs (profile_id,status,started_at) VALUES (9999,'done','2020-01-01')");
   await ensureSchema();
+  const [[legacyRun]] = await pool.query('SELECT status, tokens, heartbeat_at FROM crm_fetch_runs WHERE profile_id=9999');
+  assert.deepEqual(legacyRun, { status: 'done', tokens: 0, heartbeat_at: null });
+  const [[runType]] = await pool.query("SHOW COLUMNS FROM crm_fetch_runs LIKE 'status'");
+  assert.ok(runType.Type.includes("'queued'"));
 
   // 2. 创建账号：仅 admin / contract_admin 两种登录角色
   const accounts = [

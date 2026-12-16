@@ -16,6 +16,7 @@ import {
   validateFollowup,
 } from '../src/crm/rules.js';
 import {
+  fetchPublicPage,
   htmlToText,
   isPrivateAddress,
   normalizeExtracted,
@@ -175,7 +176,7 @@ test('检索只把已保存的提示词交给模型', async () => {
         return { results: [] };
       },
       async open(url) {
-        return { url, text: '' };
+        return { url, text: '公开公告列表' };
       },
       async findExisting() {
         return [];
@@ -319,4 +320,98 @@ test('联网搜索不可用时，本次检索记为失败，不把空结果当�
   assert.equal(result.failed, true);
   assert.match(result.reason, /余额不足/);
   assert.equal(result.leads.length, 0);
+});
+
+function offlineNetwork(response) {
+  const calls = [];
+  let resolution = 0;
+  return {
+    calls,
+    async lookup() { return [{ address: '93.184.216.' + (++resolution), family: 4 }]; },
+    async request(url, opts) {
+      assert.equal(opts.agent, false);
+      opts.lookup(url.hostname, { all: true }, (err, records) => {
+        assert.ifError(err);
+        calls.push([url.pathname, records[0].address]);
+      });
+      const [statusCode, headers = {}, text = ''] = response(url);
+      return {
+        statusCode, headers, destroy() {},
+        async *[Symbol.asyncIterator]() { yield Buffer.from(text); },
+      };
+    },
+  };
+}
+
+test('网页与 robots 每跳校验，对已审核地址建立连接，禁止不安全跳转', async () => {
+  const net = offlineNetwork(url => {
+    if (url.pathname === '/robots.txt') return [404];
+    if (url.pathname === '/list') return [302, { location: '/job' }];
+    return [200, { 'content-type': 'text/plain' }, '公开职位'];
+  });
+  const page = await fetchPublicPage('https://example.com/list', net);
+  assert.equal(page.text, '公开职位');
+  assert.equal(page.url, 'https://example.com/job');
+  assert.deepEqual(net.calls, [
+    ['/robots.txt', '93.184.216.2'], ['/list', '93.184.216.1'],
+    ['/robots.txt', '93.184.216.4'], ['/job', '93.184.216.3'],
+  ]);
+  for (const robots of [true, false]) {
+    const blocked = offlineNetwork(url => !robots && url.pathname === '/robots.txt'
+      ? [404] : [307, { location: 'http://[::1]/private' }]);
+    await assert.rejects(fetchPublicPage('https://example.com/list', blocked), /非公开/);
+    assert.equal(blocked.calls.length, robots ? 1 : 2);
+  }
+  assert.equal(urlKey('https://user:pass@example.com'), '');
+  for (const ip of ['::ffff:7f00:1', 'fc00::2', 'fe80::1', '192.0.2.1', '224.0.0.1']) assert.ok(isPrivateAddress(ip));
+  assert.equal(isPrivateAddress('2606:4700:4700::1111'), false);
+});
+
+test('采集拒绝混合解析、跳转循环、过大页面与禁止访问的路径', async () => {
+  const mixed = offlineNetwork(() => [200]);
+  mixed.lookup = async () => [{ address: '93.184.216.1' }, { address: '127.0.0.1' }];
+  await assert.rejects(fetchPublicPage('https://example.com', mixed), /非公开/);
+  assert.equal(mixed.calls.length, 0);
+  const loop = offlineNetwork(() => [301, { location: '/loop' }]);
+  await assert.rejects(fetchPublicPage('https://example.com', loop), /跳转次数/);
+  const huge = offlineNetwork(() => [200, {}, 'x'.repeat(1_500_001)]);
+  await assert.rejects(fetchPublicPage('https://example.com', huge), /体积/);
+  const disallow = offlineNetwork(() => [200, {}, 'User-agent: *\nDisallow: /private']);
+  await assert.rejects(fetchPublicPage('https://example.com/private', disallow), /不允许/);
+  assert.equal(disallow.calls.length, 1);
+});
+
+test('模型查重只得到数值摘要，无法从工具回复取得客户资料', async () => {
+  let tool;
+  const url = 'https://example.com/job';
+  const result = await runRetrieval({}, { urls: [{ url }] }, {
+    async open() { return { url, text: '今日公告' }; },
+    async findExisting() { return { n: 1, seen_count: 3, phone: '1234567', source_url: '内部', status: 'claimed' }; },
+    async chat(messages) {
+      tool = messages.find(m => m.role === 'tool');
+      if (!tool) return { toolCalls: [{ id: '1', name: 'find_existing', arguments: { company: '公司' } }] };
+      return { content: '{"leads":[]}' };
+    },
+  });
+  assert.equal(result.fetched, 1);
+  assert.deepEqual(JSON.parse(tool.content), { exists: true, seen_count: 3 });
+});
+
+test('不能将缺失证据、空页面、无检索或不合法的结果登记为已核对', async () => {
+  const url = 'https://example.com/job';
+  const answer = async () => ({ content: '{"leads":[]}' });
+  assert.equal((await runRetrieval({}, {}, { chat: answer })).failed, true);
+  const blank = await runRetrieval({}, { urls: [{ url }] }, { open: async () => ({ url, text: '' }), chat: answer });
+  assert.deepEqual([blank.failed, blank.attempted, blank.fetched], [true, 1, 0]);
+  const review = await runRetrieval({}, { urls: [{ url }] }, {
+    open: async () => ({ url, text: '甲公司招工' }),
+    chat: async () => ({ content: JSON.stringify({ leads: [
+      { company: '甲公司', source_url: url, excerpt: '页面没有这段话', summary: '招聘', confidence: 1 },
+    ] }) }),
+  });
+  assert.equal(shouldAutoPublish(review.leads[0]), false);
+  assert.ok(parseCrmRange({ date: '2026-02-31' }).error);
+  assert.equal(normalizeExtracted({ published_at: '2026-02-31' }).published_at, null);
+  assert.equal(normalizeExtracted({ published_at: '2024-02-29' }).published_at, '2024-02-29');
+  assert.equal(maskPhone('1234567'), '12****67');
 });

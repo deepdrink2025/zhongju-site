@@ -3,6 +3,7 @@
  * 与 HTTP API 分开启动，避免视频和模型调用拖住名片、合同接口。
  */
 import { pool, ensureSchema, waitForDb } from './db.js';
+import { startCrmScheduler } from './crm/scheduler.js';
 import { createActivityWorker, recoverStuckJobs } from './activities/worker.js';
 
 (async () => {
@@ -20,12 +21,14 @@ import { createActivityWorker, recoverStuckJobs } from './activities/worker.js';
       intervalMs: Number(process.env.ACTIVITY_WORKER_INTERVAL_MS || 3000),
     });
     worker.start();
+    const stopCrm = startCrmScheduler(pool);
     console.log('[activity-worker] 已启动');
 
     for (const sig of ['SIGTERM', 'SIGINT']) {
       process.on(sig, async () => {
         console.log(`[activity-worker] ${sig} 收到，正在退出`);
         worker.stop();
+        stopCrm();
         await pool.end().catch(() => {});
         process.exit(0);
       });

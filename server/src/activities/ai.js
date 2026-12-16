@@ -263,6 +263,8 @@ export async function chatWithTools(messages, { tools = [], temperature = 0.2, m
     skipped: false,
     content: message.content || '',
     toolCalls: normalizeToolCalls(message),
+    tokens: Number(data?.usage?.total_tokens || 0),
+    cost: estimateCost(data?.usage || {}),
   };
 }
 

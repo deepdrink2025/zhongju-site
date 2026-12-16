@@ -50,6 +50,8 @@ services:
       # ---------- 活动管理模块（AI） ----------
       # 未配置 key 时自动降级：只保存素材，不生成 AI 内容，接口不会报错
       # 换更强模型只改 AI_MODEL / AI_VISION_MODEL，说明见 docs/activity-deploy.md
+      CRM_FETCH_ENABLED: ${CRM_FETCH_ENABLED:-1}
+      CRM_DAILY_RUN_LIMIT: ${CRM_DAILY_RUN_LIMIT:-0}
       AI_BASE_URL: ${AI_BASE_URL:-}
       AI_API_KEY: ${AI_API_KEY:-}
       AI_MODEL: ${AI_MODEL:-glm-4-flash}
@@ -107,6 +109,8 @@ services:
       DB_PASSWORD: ${DB_PASSWORD}
       DB_NAME: ${DB_NAME:-zhongju_cards}
       FILES_DIR: /data/files
+      CRM_FETCH_ENABLED: ${CRM_FETCH_ENABLED:-1}
+      CRM_DAILY_RUN_LIMIT: ${CRM_DAILY_RUN_LIMIT:-0}
       AI_BASE_URL: ${AI_BASE_URL:-}
       AI_API_KEY: ${AI_API_KEY:-}
       AI_MODEL: ${AI_MODEL:-glm-4-flash}

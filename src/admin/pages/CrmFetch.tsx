@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { crmApi } from '../api';
 import CrmNav from '../crm/CrmNav';
 import Modal from '../components/Modal';
 import type { CrmProfile } from '../crmTypes';
 
-const RUN_STATUS: Record<string, string> = { running: '运行中', done: '完成', failed: '失败' };
+const RUN_STATUS: Record<string, string> = { queued: '排队中', running: '运行中', done: '完成', failed: '失败' };
 const RUN_TRIGGER: Record<string, string> = { schedule: '每日自动', manual: '手动检索' };
 
 type FetchRun = {
@@ -13,7 +13,10 @@ type FetchRun = {
   profile_name?: string;
   status?: string;
   trigger_type?: string;
+  attempted?: number;
   fetched?: number;
+  tokens?: number;
+  cost?: number | string | null;
   inserted?: number;
   review_count?: number;
   skipped?: number;
@@ -73,24 +76,44 @@ export default function CrmFetch() {
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
   const [activeId, setActiveId] = useState<number | null>(null);
 
+  const promptController = useRef<AbortController | null>(null);
+  const loading = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loading.current;
     try {
       const [p, r] = await Promise.all([
         crmApi<{ profiles: CrmProfile[] }>('/profiles'),
         crmApi<{ runs: FetchRun[]; has_more?: boolean }>('/fetch/runs?scope=all'),
       ]);
+      if (seq !== loading.current) return;
       setProfiles(p.profiles);
+      setSelectedRun(prev => r.runs.find(run => run.id === prev?.id) || prev);
       setActiveId((current) => (p.profiles.some((item) => item.id === current) ? current : p.profiles[0]?.id ?? null));
       setRuns(r.runs);
       setError('');
     } catch (e) {
-      setError((e as Error).message);
+      if (seq === loading.current) setError((e as Error).message);
     }
   }, []);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  const pending = (id: number) => runs.find(r => r.profile_id === id && ['queued', 'running'].includes(r.status || ''));
+  const polling = runs.some(r => r.status === 'queued' || r.status === 'running');
+  useEffect(() => {
+    if (!polling) return;
+    let stopped = false;
+    let timer: number;
+    async function poll() {
+      await load();
+      if (!stopped) timer = window.setTimeout(poll, 3000);
+    }
+    timer = window.setTimeout(poll, 3000);
+    return () => { stopped = true; window.clearTimeout(timer); };
+  }, [polling, load]);
+  useEffect(() => () => promptController.current?.abort(), []);
 
   function startEdit(profile?: CrmProfile) {
     setEditing(profile || null);
@@ -110,9 +133,13 @@ export default function CrmFetch() {
   }
 
   async function generatePrompt() {
+    const controller = new AbortController();
+    promptController.current = controller;
+    const { signal } = controller;
     setGenerating(true);
     try {
-      const data = await crmApi<{ prompt: string }>('/profiles/optimize-prompt', {
+      let { run } = await crmApi<{ run: FetchRun }>('/profiles/optimize-prompt', {
+        signal,
         method: 'POST',
         body: JSON.stringify({
           request_text: form.request_text,
@@ -120,11 +147,19 @@ export default function CrmFetch() {
           current_prompt: form.retrieve_prompt,
         }),
       });
-      setForm((current) => ({ ...current, retrieve_prompt: data.prompt }));
+      while (!signal.aborted && (run.status === 'queued' || run.status === 'running')) {
+        await new Promise(resolve => window.setTimeout(resolve, 2000));
+        if (signal.aborted) return;
+        ({ run } = await crmApi<{ run: FetchRun }>(`/fetch/runs/${run.id}`, { signal }));
+      }
+      if (signal.aborted) return;
+      if (run.status !== 'done' || !run.briefing) throw new Error(run.error || '生成提示词失败');
+      const prompt = run.briefing;
+      setForm(current => ({ ...current, retrieve_prompt: prompt }));
     } catch (e) {
-      alert((e as Error).message);
+      if (!signal.aborted) alert((e as Error).message);
     } finally {
-      setGenerating(false);
+      if (!signal.aborted) setGenerating(false);
     }
   }
 
@@ -182,7 +217,8 @@ export default function CrmFetch() {
     setBusy(true);
     setRunningId(id);
     try {
-      await crmApi('/fetch/run', { method: 'POST', body: JSON.stringify({ profile_id: id }) });
+      const { run } = await crmApi<{ run: FetchRun }>('/fetch/run', { method: 'POST', body: JSON.stringify({ profile_id: id }) });
+      setRuns(prev => [run, ...prev]);
       await load();
     } catch (e) {
       alert((e as Error).message);
@@ -257,14 +293,14 @@ export default function CrmFetch() {
                     </button>
                   </div>
                   <div className="mt-3 flex flex-wrap gap-2">
-                    <button className="btn-plain" onClick={() => startEdit(profile)}>
+                    <button className="btn-plain" disabled={Boolean(pending(profile.id))} onClick={() => startEdit(profile)}>
                       编辑
                     </button>
-                    <button className="btn-danger" disabled={deletingId === profile.id || runningId === profile.id} onClick={() => void remove(profile)}>
+                    <button className="btn-danger" disabled={deletingId === profile.id || runningId === profile.id || Boolean(pending(profile.id))} onClick={() => void remove(profile)}>
                       {deletingId === profile.id ? '正在删除…' : '删除'}
                     </button>
-                    <button className="btn-primary" disabled={busy || deletingId === profile.id} onClick={() => run(profile.id)}>
-                      {runningId === profile.id ? '正在检索…' : '立即检索'}
+                    <button className="btn-primary" disabled={busy || deletingId === profile.id || Boolean(pending(profile.id))} onClick={() => run(profile.id)}>
+                      {pending(profile.id)?.status === 'queued' ? '排队中' : runningId === profile.id || pending(profile.id) ? '正在检索…' : '立即检索'}
                     </button>
                   </div>
                 </article>
@@ -343,7 +379,11 @@ export default function CrmFetch() {
             </p>
             <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               {[
-                ['打开页面', selectedRun.fetched || 0],
+                ['尝试打开', selectedRun.attempted || 0],
+                ['成功打开', selectedRun.fetched || 0],
+                ['打开失败', Math.max(0, (selectedRun.attempted || 0) - (selectedRun.fetched || 0))],
+                ['模型用量（Token）', selectedRun.tokens || 0],
+                ['估算费用（元）', selectedRun.cost ?? '—'],
                 ['入库', selectedRun.inserted || 0],
                 ['待审', selectedRun.review_count || 0],
                 ['跳过', selectedRun.skipped || 0],
@@ -363,7 +403,7 @@ export default function CrmFetch() {
         </Modal>
       )}
       {open && (
-        <Modal title={editing ? '编辑检索方案' : '新建检索方案'} onClose={() => setOpen(false)} wide>
+        <Modal title={editing ? '编辑检索方案' : '新建检索方案'} onClose={() => { promptController.current?.abort(); setGenerating(false); setOpen(false); }} wide>
           <div className="space-y-3">
             <div>
               <label className="label">方案名称</label>
@@ -372,6 +412,7 @@ export default function CrmFetch() {
             <div>
               <label className="label">想要的信息</label>
               <textarea
+                disabled={generating}
                 className="input min-h-28"
                 placeholder="例如：每天找德州、济南近 10 天还没截止的劳务派遣和外包招标，尽量补全电话。"
                 value={form.request_text}
@@ -382,12 +423,13 @@ export default function CrmFetch() {
             <div>
               <label className="label">必须先打开的公开网址</label>
               <textarea
+                disabled={generating}
                 className="input min-h-20"
                 placeholder="可选。每行一个无需登录就能打开的网址。"
                 value={form.urls_text}
                 onChange={(e) => setForm({ ...form, urls_text: e.target.value })}
               />
-              <p className="mt-1 text-xs text-slate-400">公众号不能登录查看。只会打开已经公开、不用账号就能阅读的页面。</p>
+              <p className="mt-1 text-xs text-slate-400">最多 18 个公开网址，每行一个。必访页无法核对时，任务会标记失败。</p>
             </div>
             <div>
               <div className="mb-1 flex items-center justify-between gap-3">
@@ -397,6 +439,7 @@ export default function CrmFetch() {
                 </button>
               </div>
               <textarea
+                disabled={generating}
                 className="input min-h-64"
                 value={form.retrieve_prompt}
                 onChange={(e) => setForm({ ...form, retrieve_prompt: e.target.value })}

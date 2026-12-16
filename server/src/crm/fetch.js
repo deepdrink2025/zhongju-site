@@ -4,6 +4,8 @@
  */
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import http from 'node:http';
+import https from 'node:https';
 import { chat, parseJson, searchPublicWeb } from '../activities/ai.js';
 import { normalizeCompany, normalizePhone } from './rules.js';
 
@@ -19,6 +21,7 @@ export function normalizeUrl(raw) {
     return null;
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  if (url.username || url.password) return null;
   url.hash = '';
   url.hostname = url.hostname.toLowerCase();
   return url;
@@ -61,7 +64,7 @@ export function packSourceBrief(text) {
 export function readStoredSources(json) {
   let parsed = null;
   try {
-    parsed = JSON.parse(json || 'null');
+    parsed = typeof json === 'string' ? JSON.parse(json) : json;
   } catch {
     parsed = null;
   }
@@ -94,41 +97,35 @@ export function searchResultLinks(rows) {
   return urls.slice(0, 5);
 }
 
-function ipv4Private(ip) {
-  const p = ip.split('.').map(Number);
-  if (p.length !== 4 || p.some((n) => !Number.isInteger(n))) return true;
-  const [a, b] = p;
-  if (a === 10 || a === 127 || a === 0) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true;
-  return false;
+const reserved = new net.BlockList();
+for (const subnet of [
+  '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16',
+  '172.16.0.0/12', '192.0.0.0/24', '192.0.2.0/24', '192.88.99.0/24', '192.168.0.0/16',
+  '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/3',
+  '2001::/23', '2001:db8::/32', '2002::/16', '3fff::/20',
+]) {
+  const [base, prefix] = subnet.split('/');
+  reserved.addSubnet(base, Number(prefix), net.isIPv6(base) ? 'ipv6' : 'ipv4');
 }
+const unicast = new net.BlockList();
+unicast.addSubnet('2000::', 3, 'ipv6');
 
 export function isPrivateAddress(ip) {
-  const value = String(ip || '').toLowerCase();
-  if (!value) return true;
-  if (value === '::1' || value === '::') return true;
-  if (value.startsWith('fe80:') || value.startsWith('fc') || value.startsWith('fd')) return true;
-  if (value.startsWith('::ffff:')) return isPrivateAddress(value.slice(7));
-  if (net.isIP(value) === 4) return ipv4Private(value);
-  return net.isIP(value) !== 6;
+  if (net.isIPv4(ip)) return reserved.check(ip);
+  return !net.isIPv6(ip) || !unicast.check(ip, 'ipv6') || reserved.check(ip, 'ipv6');
 }
 
-export async function assertPublicHost(hostname) {
-  const host = String(hostname || '').toLowerCase();
+export async function assertPublicHost(hostname, lookup = dns.lookup) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
   if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
     throw new Error('来源地址不是公开主机');
   }
-  if (net.isIP(host)) {
-    if (isPrivateAddress(host)) throw new Error('来源地址不是公开主机');
-    return;
+  const family = net.isIP(host);
+  const records = family ? [{ address: host, family }] : await lookup(host, { all: true });
+  if (!records.length || records.some(row => isPrivateAddress(row.address))) {
+    throw new Error('来源地址解析到了非公开地址，已跳过');
   }
-  const records = await dns.lookup(host, { all: true });
-  if (!records.length || records.some((row) => isPrivateAddress(row.address))) {
-    throw new Error('来源地址解析到了内网，已跳过');
-  }
+  return records;
 }
 
 /** 只解析 User-agent: * 的 Disallow。空 Disallow 表示允许。 */
@@ -176,67 +173,63 @@ export function htmlToText(html) {
     .slice(0, 18000);
 }
 
-async function readLimited(res) {
-  const reader = res.body?.getReader?.();
-  if (!reader) {
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > MAX_BYTES) throw new Error('页面超过体积上限');
-    return buf.toString('utf8');
-  }
-  const chunks = [];
-  let size = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MAX_BYTES) {
-      await reader.cancel().catch(() => {});
-      throw new Error('页面超过体积上限');
-    }
-    chunks.push(Buffer.from(value));
-  }
-  return Buffer.concat(chunks).toString('utf8');
+function requestPage(url, options) {
+  return new Promise((resolve, reject) => {
+    const client = url.protocol === 'https:' ? https : http;
+    client.get(url, options, resolve).once('error', reject);
+  });
 }
 
-async function fetchText(url) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  try {
-    const res = await fetch(url, {
-      method: 'GET',
-      redirect: 'follow',
-      signal: controller.signal,
-      headers: { 'User-Agent': UA, Accept: 'text/html,text/plain;q=0.9,*/*;q=0.1' },
+// 每跳单独解析并固定连接地址。保留 URL 原主机名供 Host、TLS 和证书验证使用。
+async function fetchText(url, options, robots = false) {
+  for (let hop = 0; hop <= 4; hop++) {
+    const addresses = await assertPublicHost(url.hostname, options.lookup);
+    if (!robots) {
+      const rules = await fetchText(new URL('/robots.txt', url), options, true);
+      if (!robotsAllows(rules.text, url.pathname)) throw new Error('robots.txt 不允许抓取该页面');
+    }
+    const res = await (options.request || requestPage)(url, {
+      agent: false,
+      signal: options.signal,
+      headers: { 'User-Agent': UA, Accept: 'text/html,text/plain,application/xhtml+xml' },
+      lookup(_host, opts, cb) {
+        if (opts.all) cb(null, addresses);
+        else cb(null, addresses[0].address, addresses[0].family);
+      },
     });
-    if (!res.ok) throw new Error(`页面返回 ${res.status}`);
-    const finalUrl = normalizeUrl(res.url || url);
-    if (!finalUrl) throw new Error('跳转后的地址不是公开网页');
-    await assertPublicHost(finalUrl.hostname);
-    const type = String(res.headers.get('content-type') || '');
-    if (type && !/text\/html|text\/plain|application\/xhtml/i.test(type)) {
-      throw new Error('页面不是可阅读的公开文本');
+    try {
+      const status = res.statusCode;
+      if ([301, 302, 303, 307, 308].includes(status) && res.headers.location) {
+        url = normalizeUrl(new URL(res.headers.location, url));
+        if (!url) throw new Error('跳转后的地址不是公开网页');
+        continue;
+      }
+      if (robots && (status === 404 || status === 410)) return { text: '' };
+      if (status < 200 || status >= 300) throw new Error('页面返回 ' + status);
+      const type = res.headers['content-type'];
+      if (type && !/^(text\/(html|plain)|application\/xhtml\+xml)(;|$)/i.test(type)) {
+        throw new Error('页面不是可阅读的公开文本');
+      }
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of res) {
+        size += chunk.byteLength;
+        if (size > MAX_BYTES) throw new Error('页面超过体积上限');
+        chunks.push(chunk);
+      }
+      return { url: url.href, text: Buffer.concat(chunks).toString('utf8') };
+    } finally {
+      res.destroy();
     }
-    return { text: await readLimited(res), finalUrl: finalUrl.toString() };
-  } finally {
-    clearTimeout(timer);
   }
+  throw new Error('页面跳转次数过多');
 }
 
-export async function fetchPublicPage(rawUrl) {
+export async function fetchPublicPage(rawUrl, options = {}) {
   const url = normalizeUrl(rawUrl);
   if (!url) throw new Error('来源地址必须是 http 或 https');
-  await assertPublicHost(url.hostname);
-  const robotsUrl = `${url.protocol}//${url.host}/robots.txt`;
-  let allowed = true;
-  try {
-    const robots = await fetchText(robotsUrl);
-    allowed = robotsAllows(robots.text, url.pathname || '/');
-  } catch {
-    allowed = true;
-  }
-  if (!allowed) throw new Error('robots.txt 不允许抓取该页面');
-  const page = await fetchText(url.toString());
-  return { url: page.finalUrl, text: htmlToText(page.text) };
+  const page = await fetchText(url, { ...options, signal: AbortSignal.timeout(TIMEOUT_MS) });
+  return { url: page.url, text: htmlToText(page.text) };
 }
 
 export function normalizeExtracted(item, pageUrl) {
@@ -244,10 +237,13 @@ export function normalizeExtracted(item, pageUrl) {
   const summary = String(item?.summary || '').trim().slice(0, 1000);
   const sourceUrl = urlKey(item?.source_url || pageUrl);
   let confidence = Number(item?.confidence);
-  if (!Number.isFinite(confidence)) confidence = 0;
+  if (!Number.isFinite(confidence) || confidence > 100) confidence = 0;
   if (confidence > 1) confidence = confidence / 100;
   confidence = Math.max(0, Math.min(1, confidence));
-  const published = String(item?.published_at || '').slice(0, 10);
+  const phone = String(item?.phone || '').trim().slice(0, 40);
+  const published = String(item?.published_at || '').trim();
+  const validDate = /^[1-9]\d{3}-\d{2}-\d{2}$/.test(published) && Number.isFinite(Date.parse(published))
+    && new Date(published).toISOString().slice(0, 10) === published;
   return {
     company,
     company_key: normalizeCompany(company),
@@ -255,14 +251,16 @@ export function normalizeExtracted(item, pageUrl) {
     region: String(item?.region || '').trim().slice(0, 120),
     demand_type: String(item?.demand_type || '').trim().slice(0, 80),
     contact_name: String(item?.contact_name || '').trim().slice(0, 80),
-    phone: String(item?.phone || '').trim().slice(0, 40),
-    phone_key: normalizePhone(item?.phone),
+    phone,
+    phone_key: normalizePhone(phone),
     wechat: String(item?.wechat || '').trim().slice(0, 80),
     source_url: sourceUrl,
     source_url_key: sourceUrl,
     excerpt: String(item?.excerpt || '').trim().slice(0, 1000),
     confidence,
-    published_at: /^\d{4}-\d{2}-\d{2}$/.test(published) ? published : null,
+    published_at: validDate ? published : null,
+    needs_review: Boolean((published && !validDate) || String(item?.phone || '').trim().length > 40
+      || String(item?.wechat || '').trim().length > 80 || String(item?.summary || '').trim().length > 1000),
   };
 }
 
@@ -270,7 +268,7 @@ export function normalizeExtracted(item, pageUrl) {
 export const DEFAULT_CONFIDENCE_THRESHOLD = 0.7;
 
 export function shouldAutoPublish(lead, threshold = DEFAULT_CONFIDENCE_THRESHOLD) {
-  return Boolean(lead.company && lead.summary && lead.source_url && lead.confidence >= Number(threshold));
+  return Boolean(!lead.needs_review && lead.company && lead.summary && lead.source_url && lead.confidence >= Number(threshold));
 }
 
 export async function discoverPublicPages({ brief, keywords, region, demandTypes }) {
