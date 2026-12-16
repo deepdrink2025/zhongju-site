@@ -1,6 +1,7 @@
 """Regression checks with fake Docker/HTTP tools; never contacts a database."""
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -9,6 +10,16 @@ import tempfile
 from pathlib import Path
 
 source=Path(__file__).resolve().parents[1]
+# 直传的创建、签发分片和完成请求都要原样交给 API。
+nginx = (source / 'deploy/nginx.conf').read_text()
+locations = re.findall(r'^\s*location\s+(/\S*)\s*\{([^}]+)\}', nginx, re.M)
+for path in ['/api/uploads', '/api/uploads/session/parts', '/api/uploads/session/complete']:
+    prefix, block = max((item for item in locations if path.startswith(item[0])), key=lambda item: len(item[0]))
+    assert prefix == '/api/uploads' and 'proxy_pass $act_api;' in block, path
+    assert 'rewrite ' not in block and 'return 301' not in block, path
+assert not any(prefix == '/api/uploads/' for prefix, _ in locations)
+print('PASS upload POST paths share the unchanged proxy prefix')
+
 with tempfile.TemporaryDirectory(prefix='deployment-regression-') as scratch:
     root=Path(scratch);bin_dir=root/'bin';bin_dir.mkdir()
     docker=bin_dir/'docker'
