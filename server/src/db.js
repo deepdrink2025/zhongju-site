@@ -11,6 +11,7 @@ import { ensureUploadSchema } from './uploads.js';
 import mysql from 'mysql2/promise';
 import { ensureContractSchema } from './contracts/schema.js';
 import { ensureActivitySchema } from './activities/schema.js';
+import { ensureCrmSchema } from './crm/schema.js';
 
 const DB_HOST = process.env.DB_HOST || 'mysql-common';
 const DB_PORT = Number(process.env.DB_PORT || 3306);
@@ -67,6 +68,7 @@ export async function ensureSchema() {
 
   // 活动管理表（依赖 users，故放在合同建表之后）
   await ensureActivitySchema(pool);
+  await ensureCrmSchema(pool);
   await ensureUploadSchema(pool);
 
   // 存量库补列：cards.owner_user_id

@@ -87,18 +87,18 @@ section[id] {
     @apply btn bg-ct-600 text-white hover:bg-ct-700;
   }
 
-  /* 只改后台。公开报名页仍用上面的青绿按钮和输入框 */
+  /* 只改后台。公开报名页仍用上面的青绿按钮和输入框。主按钮用常规蓝，不再用品牌红。 */
   .admin-ui .btn-primary {
-    @apply bg-ad-600 hover:bg-ad-700;
+    @apply bg-blue-600 hover:bg-blue-700;
   }
 
   .admin-ui .btn-soft {
-    @apply btn border border-ad-100 bg-ad-50 text-[#f40d19] hover:bg-ad-100;
+    @apply btn border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100;
   }
 
   .admin-ui .input,
   .admin-ui .select {
-    @apply focus:border-ad-500 focus:ring-ad-100;
+    @apply focus:border-blue-500 focus:ring-blue-100;
   }
 
   .btn-plain {

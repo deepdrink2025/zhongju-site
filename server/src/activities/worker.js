@@ -8,20 +8,18 @@ import path from 'node:path';
 import {
   PROMOS_BLOCKS,
   aiConfig,
-  assignStaff,
   describeImage,
-  draftPlanSection,
   extractPolicyPoints,
   fallbackGovReport,
   fallbackMediaSummary,
   fallbackSummary,
   generateActivityPlan,
+  reviseActivityPlan,
   generateDailySummary,
   generateGovReport,
   generateMediaSummary,
   generateTimelineSummary,
   generatePromos,
-  polishPlanSection,
   readImageText,
   reviseArtifact,
   revisePromos,
@@ -33,10 +31,7 @@ import {
   normalizePointList,
   normalizePromos,
   normalizeSections,
-  renderStaffing,
-  PLAN_SECTIONS,
   buildStaffRoster,
-  realLength,
 } from './plan.js';
 import { applyTimelinePlan, buildTimelinePageData, markTimelineHighlights, prependDayHighlights, renderArticleHtml, renderGovReportHtml, renderMediaSummaryHtml, renderTimelineHtml, timelineMaterialBriefs } from './render.js';
 import { cloudMediaJob } from './ims.js';
@@ -774,58 +769,11 @@ export function createActivityWorker(pool, { filesDir = process.env.FILES_DIR ||
         digest,
         dictate: payload.dictate || '',
         brief: payload.brief || '',
-        sectionList: PLAN_SECTIONS,
         staff,
       });
       if (r.skipped) throw new Error(r.reason || 'AI 未配置');
       plan = normalizePlan(r.raw, activity);
       model = r.model;
-
-      // 分工与物料：走独立的"岗位分配"请求，代码按名单白名单渲染，杜绝模型编人名
-      try {
-        const asg = await assignStaff({
-          activity,
-          staff,
-          digest,
-          dictate: payload.dictate || '',
-          brief: payload.brief || '',
-        });
-        if (!asg.skipped) {
-          const staffing = renderStaffing({ assignments: asg.assignments, materials: asg.materials, roster: asg.names });
-          if (staffing) {
-            plan.sections = plan.sections.map((s) => (s.key === 'staffing' ? { ...s, content: staffing.slice(0, 4000) } : s));
-            if (!model) model = asg.model;
-          }
-        }
-      } catch (e) {
-        console.warn('[activity-ai] 分工分配失败，保留整篇生成的结果：', e.message);
-      }
-
-      // 小模型整篇输出经常偷懒（大片段落只剩"待确认"），逐段补写一遍
-      if (aiConfig().text) {
-        const thin = plan.sections.filter((s) => realLength(String(s.content || '')) < 15);
-        if (thin.length) await setStep(job, `补写 ${thin.length} 个空段`);
-        for (const s of thin) {
-          const meta = PLAN_SECTIONS.find((m) => m.key === s.key);
-          if (!meta) continue;
-          try {
-            const one = await draftPlanSection({
-              activity,
-              digest,
-              dictate: payload.dictate || '',
-              brief: payload.brief || '',
-              sectionMeta: meta,
-              staff,
-            });
-            if (!one.skipped && realLength(String(one.content || '')) > realLength(String(s.content || ''))) {
-              s.content = String(one.content).slice(0, 4000);
-              if (!model) model = one.model;
-            }
-          } catch (e) {
-            console.warn(`[activity-ai] 段落补写失败（${s.key}）：`, e.message);
-          }
-        }
-      }
     } catch (e) {
       console.warn('[activity-ai] 方案生成降级：', e.message);
       plan = fallbackPlan(activity, digest, staff);
@@ -843,24 +791,37 @@ export function createActivityWorker(pool, { filesDir = process.env.FILES_DIR ||
     return { ...saved, fallback: usedFallback, sections: plan.sections.map((s) => s.key) };
   }
 
-  async function handlePlanPolish(job) {
+  async function handlePlanRevise(job) {
     const payload = safeJson(job.payload, {}) || {};
+    const instruction = String(payload.instruction || '').trim();
+    if (!instruction) throw Object.assign(new Error('请写下要怎么改整篇方案'), { noRetry: true });
     const activity = await loadActivityById(job.activity_id);
     if (!activity) throw new Error('活动不存在或已删除');
-    const key = String(payload.section_key || '');
-    const meta = PLAN_SECTIONS.find((s) => s.key === key);
-    if (!meta) throw new Error('未知段落');
-    const content = String(payload.content || '').trim().slice(0, 4000);
-    if (!content) throw new Error('这一段还是空的，先写两句再让 AI 改');
-
     const latest = await latestPlan(job.activity_id);
     const digest = safeJson(latest?.digest, {}) || {};
     const staff = loadStaffRoster(activity);
-
-    const r = await polishPlanSection({ activity, label: meta.label, content, action: payload.action, digest, staff });
+    await setStep(job, '按意见修改整篇');
+    const r = await reviseActivityPlan({
+      activity,
+      digest,
+      staff,
+      title: payload.title || latest?.title || '',
+      body: payload.body || '',
+      sections: Array.isArray(payload.sections) ? payload.sections : [],
+      instruction,
+    });
     if (r.skipped) throw new Error(r.reason || 'AI 未配置');
-    await pool.query('UPDATE activity_jobs SET model = ?, tokens = ?, cost = ? WHERE id = ?', [r.model, r.tokens, r.cost, job.id]);
-    return { section_key: key, action: payload.action || 'polish', content: r.content };
+    const plan = normalizePlan(r.raw, activity);
+    if (!plan.sections.length) throw new Error('修改后没有留下可用的方案内容');
+    const sources = (safeJson(latest?.sources, []) || []).slice(0, 10);
+    const saved = await writePlan(job.activity_id, {
+      plan: { ...plan, sources },
+      digest,
+      model: r.model,
+      userId: payload.user_id,
+    });
+    await pool.query('UPDATE activity_jobs SET model = ? WHERE id = ?', [r.model, job.id]);
+    return { ...saved, sections: plan.sections.map((s) => s.key) };
   }
 
   async function handlePromoGenerate(job) {
@@ -915,7 +876,7 @@ export function createActivityWorker(pool, { filesDir = process.env.FILES_DIR ||
     if (job.kind === 'artifact_revise') return handleArtifactRevise(job);
     if (job.kind === 'policy_extract') return handlePolicyExtract(job);
     if (job.kind === 'plan_generate') return handlePlanGenerate(job);
-    if (job.kind === 'plan_polish') return handlePlanPolish(job);
+    if (job.kind === 'plan_revise') return handlePlanRevise(job);
     if (job.kind === 'promo_generate') return handlePromoGenerate(job);
     if (job.kind === 'promo_revise') return handlePromosRevise(job);
 

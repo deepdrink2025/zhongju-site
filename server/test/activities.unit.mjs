@@ -16,7 +16,7 @@ import {
   parseBudgetItems,
   parsePlanBudget,
 } from '../src/activities/util.js';
-import { parseJson, normalizeSummary, fallbackSummary, buildMaterialContext, normalizeTimelineSummaries, normalizeTimelinePlan, asrFormFields, asrRequestMode, cleanAsrText, resolveModelAuth, aiConfig, aiCapabilities, chat } from '../src/activities/ai.js';
+import { parseJson, normalizeSummary, fallbackSummary, buildMaterialContext, normalizeTimelineSummaries, normalizeTimelinePlan, asrFormFields, asrRequestMode, cleanAsrText, resolveModelAuth, aiConfig, aiCapabilities, chat, searchPublicWeb } from '../src/activities/ai.js';
 import { applyTimelinePlan, applyTimelineSummaries, buildTimelinePageData, prependDayHighlights, renderArticleHtml, renderTimelineHtml, renderGovReportHtml, renderMediaSummaryHtml } from '../src/activities/render.js';
 import { sanitizeDesignCss } from '../src/activities/design.js';
 import { canPlayOriginal } from '../src/activities/ims.js';
@@ -669,6 +669,75 @@ test('语音钥匙：转写地址不同时不借用文本钥匙', () => {
   });
   assert.equal(same.key, 'text-key');
   assert.equal(same.base, 'https://open.bigmodel.cn/api/paas/v4');
+});
+
+test('DeepSeek 搜索走独立搜索接口，并把长摘要交给后续核对', async (t) => {
+  const previous = {
+    AI_BASE_URL: process.env.AI_BASE_URL,
+    AI_API_KEY: process.env.AI_API_KEY,
+  };
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    globalThis.fetch = originalFetch;
+  });
+  process.env.AI_BASE_URL = 'https://api.deepseek.com/v1';
+  process.env.AI_API_KEY = 'unit-deepseek';
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url, options });
+    return new Response(JSON.stringify({
+      results: [{
+        title: '甲公司招标',
+        url: 'https://example.com/a',
+        snippet: '短摘要',
+        summary: '甲公司发布劳务派遣招标',
+        site_name: '采购网',
+        date: '2026-12-01T00:00:00+00:00',
+        content: '',
+      }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  const found = await searchPublicWeb(`德州劳务派遣${'扩'.repeat(200)}`, 8);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://api.deepseek.com/v1/tools/search');
+  assert.equal(calls[0].options.headers.Authorization, 'Bearer unit-deepseek');
+  const body = JSON.parse(calls[0].options.body);
+  assert.equal(body.query.length, 128);
+  assert.equal(body.count, 8);
+  assert.equal(body.need_content, false);
+  assert.equal(found.results[0].url, 'https://example.com/a');
+  assert.equal(found.results[0].link, 'https://example.com/a');
+  assert.equal(found.results[0].content, '甲公司发布劳务派遣招标');
+  assert.equal(found.results[0].media, '采购网');
+  assert.equal(found.results[0].publish_date, '2026-12-01T00:00:00+00:00');
+});
+
+test('DeepSeek 搜索余额不足时按不可用返回', async (t) => {
+  const previous = {
+    AI_BASE_URL: process.env.AI_BASE_URL,
+    AI_API_KEY: process.env.AI_API_KEY,
+  };
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    globalThis.fetch = originalFetch;
+  });
+  process.env.AI_BASE_URL = 'https://api.deepseek.com';
+  process.env.AI_API_KEY = 'unit-deepseek';
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    error: { message: 'Insufficient Balance', type: 'insufficient_quota' },
+  }), { status: 402, headers: { 'Content-Type': 'application/json' } });
+  const found = await searchPublicWeb('德州 劳务派遣', 5);
+  assert.equal(found.skipped, true);
+  assert.match(found.reason, /余额不足/);
+  assert.deepEqual(found.results, []);
 });
 
 test('可播放的 MP4 与 MP3 直接使用原件，其他编码交给 IMS', () => {

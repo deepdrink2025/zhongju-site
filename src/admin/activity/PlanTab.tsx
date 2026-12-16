@@ -11,30 +11,34 @@ interface Props {
   goTab: (tab: string) => void;
 }
 
-type SectionDraft = PlanSection[];
 interface Draft {
   title: string;
-  sections: SectionDraft;
+  body: string;
 }
 
 const EMPTY_DRAFT: Draft = {
   title: '',
-  sections: [],
+  body: '',
 };
+
+function planText(sections: PlanSection[] = []) {
+  const article = sections.find((section) => section.key === 'article' && section.content.trim());
+  if (article) return article.content;
+  return sections.map((section) => section.content.trim()).filter(Boolean).join('\n\n');
+}
 
 function draftFrom(bundle: PlanBundle): Draft {
   const plan = bundle.plan;
   return {
     title: plan?.title || '',
-    sections: plan?.sections?.length ? plan.sections.map((s) => ({ ...s })) : bundle.meta.sections.map((s) => ({ key: s.key, label: s.label, content: '' })),
+    body: planText(plan?.sections || []),
   };
 }
 
-const AI_ACTION_LABEL: Record<string, string> = { polish: '润色', expand: '扩写', shorten: '精简' };
 const JOB_LABEL: Record<string, string> = {
   policy_extract: '提炼政策口径',
   plan_generate: '生成方案',
-  plan_polish: '改写段落',
+  plan_revise: '修改整篇',
   promo_generate: '生成对外文案',
 };
 
@@ -45,11 +49,11 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState('');
-  const [open, setOpen] = useState<Record<string, boolean>>({});
   const [pickFiles, setPickFiles] = useState(false);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [dictateOpen, setDictateOpen] = useState(false);
   const [dictate, setDictate] = useState('');
+  const [revision, setRevision] = useState('');
   const [preview, setPreview] = useState<string | null>(null);
   const [staffDraft, setStaffDraft] = useState('');
   const [staffSaving, setStaffSaving] = useState(false);
@@ -74,20 +78,6 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activityId]);
-
-  // 首次拿到方案时展开：有内容的段落 + 第一个空段
-  useEffect(() => {
-    if (!bundle || Object.keys(open).length) return;
-    const next: Record<string, boolean> = {};
-    let firstEmpty = '';
-    for (const s of draft.sections) {
-      if (s.content.trim()) next[s.key] = true;
-      else if (!firstEmpty) firstEmpty = s.key;
-    }
-    if (firstEmpty) next[firstEmpty] = true;
-    setOpen(next);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bundle]);
 
   const runningJob = useMemo<PlanJobRow | null>(() => {
     if (!bundle) return null;
@@ -120,18 +110,8 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runningJob?.id, activityId]);
 
-  /** 润色与文案是即时结果，直接落到草稿里，由用户点保存 */
   function applyJobResult(job: PlanJobRow) {
-    const result = job.result as { section_key?: string; content?: string } | null;
-    if (!result) return;
-    if (job.kind === 'plan_polish' && result.section_key && typeof result.content === 'string') {
-      setDraft((d) => ({
-        ...d,
-        sections: d.sections.map((s) => (s.key === result.section_key ? { ...s, content: String(result.content) } : s)),
-      }));
-      setDirty(true);
-      setMsg('已按 AI 建议改写，确认后点保存');
-    }
+    if (job.kind === 'plan_revise') setMsg('已按修改意见改完整篇，并保存为新版本');
   }
 
   async function refreshAfterJob() {
@@ -162,7 +142,7 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
     try {
       await activityApi(`/activities/${activityId}/plan${bump ? '/version' : ''}`, {
         method: 'POST',
-        body: JSON.stringify({ title: draft.title, sections: draft.sections }),
+        body: JSON.stringify({ title: draft.title, body: draft.body }),
       });
       setDirty(false);
       await refreshAfterJob();
@@ -220,16 +200,21 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
     }
   }
 
-  async function polish(key: string, action: string) {
-    const section = draft.sections.find((s) => s.key === key);
-    if (!section?.content.trim()) {
-      setMsg('这一段还是空的，先写两句再让 AI 改');
+  async function revisePlan() {
+    const instruction = revision.trim();
+    if (!instruction) {
+      setMsg('请先写下要怎么改整篇方案');
       return;
     }
-    await startJob(`polish:${key}:${action}`, () =>
-      activityApi(`/activities/${activityId}/plan/polish`, {
+    if (!draft.body.trim()) {
+      setMsg('还没有方案正文，先生成一版再改');
+      return;
+    }
+    setRevision('');
+    await startJob('revise', () =>
+      activityApi(`/activities/${activityId}/plan/revise`, {
         method: 'POST',
-        body: JSON.stringify({ section_key: key, action, content: section.content }),
+        body: JSON.stringify({ instruction, title: draft.title, body: draft.body }),
       })
     );
   }
@@ -248,7 +233,7 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
 
   const ai = bundle.meta.ai;
   const plan = bundle.plan;
-  const filled = draft.sections.filter((s) => s.content.trim()).length;
+  const filled = draft.body.trim().length;
   const usableSources = bundle.sources.filter((s) => s.usable);
   const pending = Boolean(busy) || Boolean(runningJob);
 
@@ -257,7 +242,7 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
       {!ai.text && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
           这台机器还没配 AI（文本 {ai.text ? '已启用' : '未配置'} / 图片 {ai.vision ? '已启用' : '未配置'}）。
-          方案的书写、分段编辑、版本、导出都能正常用；「AI 生成 / 润色」要等服务端补上 <code className="rounded bg-white px-1">AI_API_KEY</code> 才会出内容。
+          方案仍可手改、保存和导出；「AI 生成 / 按意见修改整篇」要等服务端补上 <code className="rounded bg-white px-1">AI_API_KEY</code> 才会出内容。
         </div>
       )}
 
@@ -268,7 +253,7 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
             <div className="flex flex-wrap items-center gap-2">
               <div className="mr-auto">
                 <div className="text-sm font-medium text-slate-700">生成方案</div>
-                <div className="text-xs text-slate-400">三种起法，结果都进下面七段；已有内容时自动开新版本，不覆盖旧稿</div>
+                <div className="text-xs text-slate-400">AI 会按这场活动写成一整篇方案。已有内容时自动开新版本，不覆盖旧稿</div>
               </div>
               <button
                 className="btn-primary"
@@ -285,16 +270,6 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
               </button>
               <button className="btn-plain" disabled={!canEdit || pending} onClick={() => setDictateOpen(true)}>
                 口述思路
-              </button>
-              <button
-                className="btn-plain"
-                disabled={!canEdit || pending}
-                onClick={() => {
-                  setOpen(Object.fromEntries(draft.sections.map((s) => [s.key, true])));
-                  setMsg('七段骨架已展开，直接写就行');
-                }}
-              >
-                从空模版写
               </button>
               <button className="btn-plain" onClick={() => goTab('promos')}>
                 对外文案 →
@@ -377,7 +352,7 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
                 })}
               </div>
             ) : (
-              <p className="mt-2 text-xs text-slate-400">还没有依据文件。没有也能写方案，只是「背景与依据」这段得自己填。</p>
+              <p className="mt-2 text-xs text-slate-400">还没有依据文件。没有也能写方案，AI 会按活动说明决定正文里写什么。</p>
             )}
 
             {plan?.digest?.points?.length ? (
@@ -405,16 +380,10 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
               <div className="mr-auto">
                 <div className="text-sm font-medium text-slate-700">活动方案</div>
                 <div className="text-xs text-slate-400">
-                  {filled}/7 段已填
+                  {filled ? `全文 ${filled} 字` : '生成后整篇显示'}
                   {plan ? ` · v${plan.version}${dirty ? '（有未保存修改）' : ''}` : ' · 还没开始'}
                 </div>
               </div>
-              <button className="btn-plain" onClick={() => setOpen(Object.fromEntries(draft.sections.map((s) => [s.key, true])))}>
-                全部展开
-              </button>
-              <button className="btn-plain" onClick={() => setOpen({})}>
-                全部收起
-              </button>
             </div>
 
             <div className="mt-3">
@@ -431,63 +400,35 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
               />
             </div>
 
-            <div className="mt-3 divide-y divide-slate-100 rounded-xl border border-slate-200">
-              {draft.sections.map((s, i) => {
-                const meta = bundle.meta.sections.find((m) => m.key === s.key);
-                const isOpen = Boolean(open[s.key]);
-                const working = busy.startsWith(`polish:${s.key}`);
-                return (
-                  <div key={s.key}>
-                    <button
-                      className="flex w-full items-center gap-2 px-3 py-2.5 text-left"
-                      onClick={() => setOpen({ ...open, [s.key]: !isOpen })}
-                    >
-                      <span className="w-5 shrink-0 text-xs text-slate-400">{i + 1}</span>
-                      <span className="w-20 shrink-0 pr-2 text-sm text-slate-700">{s.label}</span>
-                      <span className="min-w-0 flex-1 truncate text-xs text-slate-400">
-                        {s.content.trim() ? s.content.replace(/\s+/g, ' ').slice(0, 46) : `待填写：${meta?.hint || ''}`}
-                      </span>
-                      <span className="shrink-0 text-[11px] tabular-nums text-slate-300">{s.content.length || ''}</span>
-                      <span className="shrink-0 text-xs text-slate-400">{isOpen ? '收起' : '展开'}</span>
-                    </button>
+            <textarea
+              className="input mt-3 min-h-96 font-normal leading-7"
+              value={draft.body}
+              disabled={!canEdit}
+              placeholder="生成后，方案会整篇出现在这里。也可以直接写。"
+              onChange={(e) => {
+                setDraft({ ...draft, body: e.target.value });
+                setDirty(true);
+              }}
+            />
 
-                    {isOpen && (
-                      <div className="px-3 pb-3">
-                        <textarea
-                          className="input h-40 font-normal leading-6"
-                          value={s.content}
-                          disabled={!canEdit}
-                          placeholder={meta?.hint}
-                          onChange={(e) => {
-                            setDraft({
-                              ...draft,
-                              sections: draft.sections.map((x) => (x.key === s.key ? { ...x, content: e.target.value } : x)),
-                            });
-                            setDirty(true);
-                          }}
-                        />
-                        {canEdit && (
-                          <div className="mt-2 flex flex-wrap items-center gap-2">
-                            {(['polish', 'expand', 'shorten'] as const).map((action) => (
-                              <button
-                                key={action}
-                                className="btn-plain text-xs"
-                                disabled={pending || !ai.text || !s.content.trim()}
-                                onClick={() => polish(s.key, action)}
-                              >
-                                {working && busy.endsWith(action) ? '处理中…' : AI_ACTION_LABEL[action]}
-                              </button>
-                            ))}
-                            {!s.content.trim() && ai.text && <span className="text-[11px] text-slate-400">空段落先写两句，AI 才有东西可改</span>}
-                            {!ai.text && <span className="text-[11px] text-amber-600">AI 未配置，按钮不可用</span>}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+            {canEdit && filled > 0 && (
+              <div className="mt-3">
+                <label className="label">对整篇的修改意见</label>
+                <textarea
+                  className="input min-h-24"
+                  value={revision}
+                  disabled={pending}
+                  placeholder="例如：这是内部培训，去掉预算和风险预案；议程改成下午两点开始；分工只保留名单里的三个人。"
+                  onChange={(e) => setRevision(e.target.value)}
+                />
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <button className="btn-primary" disabled={pending || !ai.text || !revision.trim()} onClick={() => void revisePlan()}>
+                    {busy === 'revise' || runningJob?.kind === 'plan_revise' ? '正在修改整篇…' : '按意见修改整篇'}
+                  </button>
+                  {!ai.text && <span className="text-xs text-amber-600">AI 未配置，暂时不能修改整篇</span>}
+                </div>
+              </div>
+            )}
 
             {canEdit && (
               <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -558,7 +499,7 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
       {dictateOpen && (
         <Modal title="口述思路" onClose={() => setDictateOpen(false)}>
           <p className="text-xs leading-5 text-slate-400">
-            想到哪写到哪：为什么办、请谁讲、请谁来、卡在哪一步。AI 会按七段归类，缺的地方标注待确认。
+            想到哪写到哪：为什么办、请谁讲、请谁来、卡在哪一步。AI 会写成一整篇方案。
           </p>
           <textarea
             className="input mt-2 h-40"
@@ -609,7 +550,7 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
                     <span className="ml-2 text-xs text-slate-400">{fmtDateCN(v.updated_at)}{v.model ? ` · ${v.model}` : ''}</span>
                     <span className="block truncate text-xs text-slate-400">{v.title}</span>
                   </span>
-                  <button className="shrink-0 text-xs text-ad-700 hover:underline" onClick={() => restore(v.id)}>
+                  <button className="shrink-0 text-xs text-blue-700 hover:underline" onClick={() => restore(v.id)}>
                     回滚到这版
                   </button>
                 </li>

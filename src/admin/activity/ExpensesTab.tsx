@@ -626,7 +626,7 @@ export default function ExpensesTab({ data, reload, canEdit }: Props) {
                       <td className="py-2">
                         {canEdit ? (
                           <div className="flex items-center gap-2">
-                            <button className="text-xs text-ad-700 hover:underline" onClick={() => startEdit(e)}>改</button>
+                            <button className="text-xs text-blue-700 hover:underline" onClick={() => startEdit(e)}>改</button>
                             <button className="text-xs text-slate-400 hover:text-red-500 hover:underline" onClick={() => removeExpense(e)}>删</button>
                           </div>
                         ) : (

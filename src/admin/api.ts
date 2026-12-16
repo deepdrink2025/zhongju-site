@@ -65,6 +65,10 @@ const ACTIVITY_BASE = '/api/activity';
 export const activityApi = <T = unknown>(path: string, opts: RequestInit = {}) =>
   api<T>(path, opts, ACTIVITY_BASE);
 
+/** 共域客户管理接口（/api/crm/*） */
+const CRM_BASE = '/api/crm';
+export const crmApi = <T = unknown>(path: string, opts: RequestInit = {}) => api<T>(path, opts, CRM_BASE);
+
 /**
  * 报名页是公开的，不能带登录头（转发出去的人没有账号）。
  * 注意别复用 activityApi，否则未登录时会被 401 拦回登录页。

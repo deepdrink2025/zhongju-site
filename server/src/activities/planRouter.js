@@ -15,7 +15,9 @@ import {
   PROMO_KINDS,
   emptyPromos,
   normalizePromos,
+  articleSections,
   normalizeSections,
+  planBody,
   planStats,
   renderPlanHtml,
 } from './plan.js';
@@ -28,7 +30,7 @@ const int = (v) => {
   return Number.isInteger(n) && n > 0 ? n : null;
 };
 
-const PLAN_JOB_KINDS = ['policy_extract', 'plan_generate', 'plan_polish', 'promo_generate'];
+const PLAN_JOB_KINDS = ['policy_extract', 'plan_generate', 'plan_revise', 'promo_generate'];
 
 function serializePlan(row) {
   if (!row) return null;
@@ -37,7 +39,7 @@ function serializePlan(row) {
     activity_id: row.activity_id,
     version: Number(row.version || 1),
     title: row.title || '',
-    sections: normalizeSections(safeJson(row.sections, [])),
+    sections: articleSections(planBody(normalizeSections(safeJson(row.sections, [])))),
     digest: safeJson(row.digest, {}) || {},
     promos: normalizePromos(safeJson(row.promos, {})),
     sources: safeJson(row.sources, []) || [],
@@ -197,7 +199,10 @@ export function createPlanRouter(pool, opts = {}) {
     const activityId = req.activity.id;
     const body = req.body || {};
     const latest = await latestPlanRow(activityId);
-    const sections = normalizeSections(body.sections);
+    // 只有策划页会提交 body。文案页保存时不带正文，不能借这个请求把方案重写成一篇。
+    const sections = Object.prototype.hasOwnProperty.call(body, 'body')
+      ? articleSections(str(body.body).slice(0, 20000))
+      : normalizeSections(safeJson(latest?.sections, []));
     const promos = normalizePromos(body.promos ?? (latest ? safeJson(latest.promos, {}) : {}));
     const title = str(body.title).slice(0, 200) || latest?.title || `${req.activity.title}策划方案`;
     const status = body.status === 'final' ? 'final' : 'draft';
@@ -413,19 +418,15 @@ export function createPlanRouter(pool, opts = {}) {
     }
   });
 
-  router.post('/activities/:id/plan/polish', auth, loadMw('edit'), async (req, res, next) => {
+  router.post('/activities/:id/plan/revise', auth, loadMw('edit'), async (req, res, next) => {
     try {
-      const sectionKey = str(req.body?.section_key);
-      if (!PLAN_SECTIONS.some((s) => s.key === sectionKey)) throw err(400, '未知段落');
-      const action = ['polish', 'expand', 'shorten'].includes(req.body?.action) ? req.body.action : 'polish';
-      const content = str(req.body?.content).slice(0, 4000);
-      if (!content) throw err(400, '这一段还是空的，先写两句再让 AI 改');
-      const jobId = await enqueueJob(
-        req.activity.id,
-        'plan_polish',
-        { section_key: sectionKey, action, content },
-        req.user.id
-      );
+      const instruction = str(req.body?.instruction).slice(0, 2000);
+      if (!instruction) throw err(400, '请写下要怎么改整篇方案');
+      const article = str(req.body?.body).slice(0, 20000) || planBody(req.body?.sections);
+      if (!article) throw err(400, '还没有方案正文，先生成一版再改');
+      const title = str(req.body?.title).slice(0, 200);
+      const jobId = await enqueueJob(req.activity.id, 'plan_revise', { instruction, title, body: article }, req.user.id);
+      await addLog(req.activity.id, req.user.id, 'plan_revise', { job_id: jobId });
       res.json({ ok: true, job_id: jobId });
     } catch (e) {
       next(e);
@@ -437,7 +438,7 @@ export function createPlanRouter(pool, opts = {}) {
       const latest = await latestPlanRow(req.activity.id);
       if (!latest) throw err(400, '先写方案，再生成对外文案');
       const stats = planStats(normalizeSections(safeJson(latest.sections, [])));
-      if (!stats.filled) throw err(400, '方案还是空的，先填几段再生成文案');
+      if (!stats.filled) throw err(400, '方案还是空的，先写正文再生成文案');
       const jobId = await enqueueJob(req.activity.id, 'promo_generate', {}, req.user.id);
       await addLog(req.activity.id, req.user.id, 'promo_generate', { job_id: jobId });
       res.json({ ok: true, job_id: jobId });

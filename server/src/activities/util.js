@@ -443,14 +443,15 @@ export function parsePlanBudget(text) {
 export async function applyPlanBudget(pool, activityId, sections, { force = false } = {}) {
   let text = '';
   if (Array.isArray(sections)) {
-    text = String(sections.find((s) => s?.key === 'budget')?.content || '');
+    text = String(sections.find((s) => s?.key === 'budget')?.content || sections.find((s) => s?.key === 'article')?.content || '');
   } else {
     const [rows] = await pool.query(
       'SELECT sections FROM activity_plans WHERE activity_id = ? ORDER BY version DESC LIMIT 1',
       [activityId]
     );
     const secs = safeJson(rows[0]?.sections, []);
-    text = String((Array.isArray(secs) ? secs : []).find((s) => s?.key === 'budget')?.content || '');
+    const list = Array.isArray(secs) ? secs : [];
+    text = String(list.find((s) => s?.key === 'budget')?.content || list.find((s) => s?.key === 'article')?.content || '');
   }
   const parsed = parsePlanBudget(text);
   const [actRows] = await pool.query(

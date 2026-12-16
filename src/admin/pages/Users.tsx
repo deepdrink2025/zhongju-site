@@ -60,13 +60,13 @@ export default function UsersPage() {
   const [error, setError] = useState('');
   const [creating, setCreating] = useState(false);
   const [showLoginLogs, setShowLoginLogs] = useState(false);
-  const [form, setForm] = useState({ name: '', username: '', admin: false, contract: true, activity: false, password: '' });
+  const [form, setForm] = useState({ name: '', username: '', admin: false, contract: true, activity: false, sales: false, password: '' });
   const [busy, setBusy] = useState(false);
   const [q, setQ] = useState('');
   const [role, setRole] = useState('');
   const [status, setStatus] = useState('');
   const [editing, setEditing] = useState<UserRow | null>(null);
-  const [editForm, setEditForm] = useState({ admin: false, contract: false, activity: false });
+  const [editForm, setEditForm] = useState({ admin: false, contract: false, activity: false, sales: false });
 
   const fetchList = useCallback(async () => {
     try {
@@ -87,13 +87,13 @@ export default function UsersPage() {
     try {
       const roles = form.admin
         ? ['admin']
-        : [form.contract ? 'contract_admin' : '', form.activity ? 'activity_admin' : ''].filter(Boolean);
+        : [form.contract ? 'contract_admin' : '', form.activity ? 'activity_admin' : '', form.sales ? 'sales' : ''].filter(Boolean);
       await api('/users', {
         method: 'POST',
         body: JSON.stringify({ name: form.name, username: form.username, roles, password: form.password }),
       });
       setCreating(false);
-      setForm({ name: '', username: '', admin: false, contract: true, activity: false, password: '' });
+      setForm({ name: '', username: '', admin: false, contract: true, activity: false, sales: false, password: '' });
       fetchList();
     } catch (e) {
       alert((e as Error).message);
@@ -119,6 +119,7 @@ export default function UsersPage() {
       admin: roles.includes('admin'),
       contract: roles.includes('contract_admin'),
       activity: roles.includes('activity_admin'),
+      sales: roles.includes('sales'),
     });
   }
 
@@ -126,9 +127,9 @@ export default function UsersPage() {
     if (!editing) return;
     const roles = editForm.admin
       ? ['admin']
-      : [editForm.contract ? 'contract_admin' : '', editForm.activity ? 'activity_admin' : ''].filter(Boolean);
+      : [editForm.contract ? 'contract_admin' : '', editForm.activity ? 'activity_admin' : '', editForm.sales ? 'sales' : ''].filter(Boolean);
     if (!roles.length) {
-      window.alert('至少保留合同管理或活动管理中的一个');
+      window.alert('至少保留合同管理、活动管理或业务员中的一个');
       return;
     }
     setBusy(true);
@@ -158,6 +159,7 @@ export default function UsersPage() {
     if (role === 'admin' && !roles.includes('admin')) return false;
     if (role === 'contract_admin' && !roles.includes('contract_admin')) return false;
     if (role === 'activity_admin' && !roles.includes('activity_admin')) return false;
+    if (role === 'sales' && !roles.includes('sales')) return false;
     if (role === 'both' && !(roles.includes('contract_admin') && roles.includes('activity_admin'))) return false;
     return true;
   });
@@ -169,7 +171,7 @@ export default function UsersPage() {
         <h1 className="shrink-0 text-xl font-bold leading-none text-slate-900">用户管理</h1>
         <p className="min-w-0 flex-1 text-sm text-slate-500">
           {filtering ? `筛选出 ${shown.length} 个，共 ${list.length} 个登录账号。` : `共 ${list.length} 个登录账号。`}
-          合同管理和活动管理可以同时授予。业务负责人不属于账号，在合同表单中输入或选择，新姓名保存合同时自动归档。
+          合同管理、活动管理和业务员可以同时授予。业务负责人不属于账号，在合同表单中输入或选择，新姓名保存合同时自动归档。
         </p>
         <div className="flex shrink-0 gap-2">
           {isMainAdmin && (
@@ -197,7 +199,8 @@ export default function UsersPage() {
           <option value="admin">主管理员</option>
           <option value="contract_admin">合同管理员</option>
           <option value="activity_admin">活动管理员</option>
-          <option value="both">同时拥有两项</option>
+          <option value="sales">业务员</option>
+          <option value="both">同时拥有合同与活动</option>
         </select>
         <select className="select max-w-[8rem]" value={status} onChange={(e) => setStatus(e.target.value)}>
           <option value="">全部状态</option>
@@ -268,7 +271,7 @@ export default function UsersPage() {
                       <button
                         className={
                           u.status === 'active'
-                            ? 'btn ml-2 bg-red-600 text-white hover:bg-red-700'
+                            ? 'btn-danger ml-2'
                             : 'btn ml-2 bg-emerald-600 text-white hover:bg-emerald-700'
                         }
                         onClick={() =>
@@ -297,7 +300,7 @@ export default function UsersPage() {
       {editing && (
         <Modal title={`修改「${editing.name}」的权限`} onClose={() => setEditing(null)}>
           <div className="space-y-3">
-            <p className="text-sm text-slate-500">登录名 {editing.username}。主管理员与两个模块权限不能同时保留。</p>
+            <p className="text-sm text-slate-500">登录名 {editing.username}。主管理员与模块权限不能同时保留。</p>
             <label className="flex items-center gap-2 text-sm text-slate-700">
               <input
                 type="checkbox"
@@ -324,13 +327,22 @@ export default function UsersPage() {
               />
               活动管理员
             </label>
+            <label className="flex items-center gap-2 text-sm text-slate-700">
+              <input
+                type="checkbox"
+                checked={!editForm.admin && editForm.sales}
+                disabled={editForm.admin}
+                onChange={(e) => setEditForm({ ...editForm, sales: e.target.checked })}
+              />
+              业务员
+            </label>
             <div className="flex justify-end gap-2 pt-2">
               <button className="btn-plain" onClick={() => setEditing(null)}>
                 取消
               </button>
               <button
                 className="btn-primary"
-                disabled={busy || (!editForm.admin && !editForm.contract && !editForm.activity)}
+                disabled={busy || (!editForm.admin && !editForm.contract && !editForm.activity && !editForm.sales)}
                 onClick={saveRoles}
               >
                 保存
@@ -371,7 +383,16 @@ export default function UsersPage() {
                 />
                 活动管理员
               </label>
-              <p className="text-xs text-slate-400">两个模块可以同时勾选。只选一个时，登录后直接进入对应页面。</p>
+              <label className="flex items-center gap-2 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={!form.admin && form.sales}
+                  disabled={form.admin}
+                  onChange={(e) => setForm({ ...form, sales: e.target.checked })}
+                />
+                业务员
+              </label>
+              <p className="text-xs text-slate-400">合同、活动、业务员可以同时勾选。只选业务员时，登录后进入客户管理。</p>
             </div>
             <div>
               <label className="label">姓名 *</label>
@@ -398,7 +419,7 @@ export default function UsersPage() {
                   !form.name ||
                   !/^[a-zA-Z0-9_-]{3,30}$/.test(form.username) ||
                   form.password.length < 8 ||
-                  (!form.admin && !form.contract && !form.activity)
+                  (!form.admin && !form.contract && !form.activity && !form.sales)
                 }
                 onClick={create}
               >

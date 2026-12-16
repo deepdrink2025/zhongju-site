@@ -3,6 +3,7 @@
  */
 import { pool, ensureSchema, waitForDb } from './db.js';
 import { createApp } from './app.js';
+import { startCrmScheduler } from './crm/scheduler.js';
 
 const PORT = Number(process.env.PORT || 8787);
 
@@ -19,6 +20,7 @@ const app = createApp({
     const server = app.listen(PORT, () => {
       console.log(`[api] listening on :${PORT}`);
     });
+    startCrmScheduler(pool);
 
     for (const sig of ['SIGTERM', 'SIGINT']) {
       process.on(sig, async () => {

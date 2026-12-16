@@ -1,11 +1,11 @@
 import crypto from 'node:crypto';
 
-// 能登录的角色。合同管理员与活动管理员可以同时授予，存在 users.role 里，用逗号分隔。
-// 主管理员独占，不和其他角色组合。业务员档案在 contract_owners，不属于账号。
-export const ROLES = ['admin', 'contract_admin', 'activity_admin'];
-export const MODULE_ROLES = ['contract_admin', 'activity_admin'];
+// 能登录的角色。合同管理员、活动管理员、业务员可以同时授予，存在 users.role 里，用逗号分隔。
+// 主管理员独占，不和其他角色组合。合同业务负责人档案在 contract_owners，与登录账号分开。
+export const ROLES = ['admin', 'contract_admin', 'activity_admin', 'sales'];
+export const MODULE_ROLES = ['contract_admin', 'activity_admin', 'sales'];
 export const LOGIN_ROLES = ROLES;
-export const ROLE_LABELS = { admin: '主管理员', contract_admin: '合同管理员', activity_admin: '活动管理员' };
+export const ROLE_LABELS = { admin: '主管理员', contract_admin: '合同管理员', activity_admin: '活动管理员', sales: '业务员' };
 
 /** 把库存的角色串或前端传来的数组收成有序列表。主管理员不和其他角色并存。 */
 export function parseRoles(value) {

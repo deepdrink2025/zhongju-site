@@ -2,8 +2,7 @@
  * 活动策划（M1.6）：纯函数层
  *
  * 设计取舍：
- * - 方案不是一篇自由长文，而是**固定七段**。理由：可逐段让 AI 重写（不用整篇推倒）、
- *   哪段空着一眼看得见、导出 Word 层级才对。
+ * - 方案是一整篇正文。生成时由 AI 判断这场活动该写什么，用不上的内容不出现。
  * - AI 只产出结构化 JSON，HTML/Word 由本文件渲染，样式稳定且天然防 XSS。
  * - 没配 AI key 时走 fallbackPlan：给出带提示语的空骨架，让人能直接手写，
  *   而不是白屏或"生成失败"。
@@ -21,6 +20,7 @@ export const PLAN_SECTIONS = Object.freeze([
 ]);
 
 export const SECTION_MAX = 4000;
+export const ARTICLE_MAX = 20000;
 export const PLAN_TITLE_MAX = 200;
 
 /** 人员名单 → 给模型的名单文本。直接写姓名即可，不要求有系统账号 */
@@ -36,63 +36,6 @@ export function buildStaffRoster({ names = [] } = {}) {
   return lines.join('\n');
 }
 
-/** 从名单文本反解出允许出现的人名（白名单用），兼容带括号说明的行 */
-export function rosterNames(staffText) {
-  const s = String(staffText || '');
-  const names = new Set();
-  for (const m of s.matchAll(/·\s*([^\n·]+?)\s*(?:[（(].*)?$/gm)) {
-    const name = m[1].trim();
-    if (name) names.add(name);
-  }
-  return [...names];
-}
-
-/**
- * 分工分配结果 → 分工与物料段正文。
- * person 不在白名单里一律视为"没分到"；模型分活不稳（全塞给一个人或全留空），
- * 所以这里做两步确定性调配：
- * ① 活最多的人只保留第一个岗位，多余的匀给闲置的人；
- * ② 没分到人的岗位用闲置的人轮流补上；名单用完才真正写"待确认"。
- */
-export function renderStaffing({ assignments = [], materials = '', roster = [] } = {}) {
-  const ok = new Set(roster);
-  const rows = (Array.isArray(assignments) ? assignments : [])
-    .map((a) => ({ job: String(a?.job || '').trim(), person: String(a?.person || '').trim() }))
-    .filter((a) => a.job);
-
-  const count = new Map();
-  const give = (a, name) => {
-    a.person = name;
-    count.set(name, (count.get(name) || 0) + 1);
-  };
-  for (const a of rows) if (ok.has(a.person)) count.set(a.person, (count.get(a.person) || 0) + 1);
-  let idle = roster.filter((n) => !count.has(n));
-
-  // ① 匀活： busiest 只留第一个岗位，多余的给闲置的人
-  for (let guard = 0; guard < 30 && idle.length; guard++) {
-    let giver = null;
-    for (const [name, n] of count) if (n > 1 && (!giver || n > count.get(giver))) giver = name;
-    if (!giver) break;
-    const jobs = rows.filter((a) => a.person === giver);
-    give(jobs[1], idle.shift());
-  }
-
-  // ② 补空：没分到人的岗位先用闲置的人，名单里人人有事干之后再给最闲的人
-  for (const a of rows) {
-    if (ok.has(a.person)) continue;
-    if (idle.length) give(a, idle.shift());
-    else if (roster.length) {
-      const least = roster.reduce((min, n) => (count.get(n) || 0) < (count.get(min) || 0) ? n : min, roster[0]);
-      give(a, least);
-    }
-  }
-
-  const lines = rows.map((a) => `· ${a.job}：${ok.has(a.person) ? a.person : '待确认'}`);
-  const mat = String(materials || '').trim();
-  if (mat) lines.push(`所需物料：${mat}`);
-  return lines.join('\n');
-}
-
 export const PROMO_KINDS = Object.freeze([
   { key: 'moment', label: '朋友圈话术', hint: '100 字内，口语，带时间地点和报名方式', max: 600 },
   { key: 'article', label: '公众号摘要', hint: '200 字内，一句标题加一段摘要', max: 600 },
@@ -100,29 +43,85 @@ export const PROMO_KINDS = Object.freeze([
   { key: 'signup', label: '报名页介绍', hint: '150 字内，说清谁该来、来了能拿到什么', max: 600 },
 ]);
 
-/** 生成方式：决定了要往模型里塞什么上下文 */
-export const PLAN_MODES = Object.freeze(['policy', 'dictate', 'manual']);
-
 const SECTION_KEYS = PLAN_SECTIONS.map((s) => s.key);
 const PROMO_KEYS = PROMO_KINDS.map((p) => p.key);
 
 const str = (v, n) => String(v ?? '').trim().slice(0, n);
 
-/** 空骨架：每一段都带提示语，方便直接手写 */
+/** 空骨架：仅在需要列出全部可选板块时使用，生成结果不会自动补齐 */
 export function emptySections() {
   return PLAN_SECTIONS.map((s) => ({ key: s.key, label: s.label, content: '' }));
 }
 
-/** 段落归一化：只认白名单 key，按固定顺序排，未知 key 丢弃，超长截断 */
+/** 整段只是在说「这场用不上」，不能当成写过的正文 */
+export function isDeclinedSection(content) {
+  const text = String(content || '')
+    .replace(/\s+/g, '')
+    .replace(/[。．.！!？?]/g, '');
+  return /^(不需要|无需|不适用|不涉及|本活动不涉及[^，,]{0,20}|没有预算|无预算|无开支|不涉及预算|不涉及费用|不涉及风险|暂无|无|待报价|略|不写|本活动无此项)$/.test(text);
+}
+
+/**
+ * 段落归一化：只保留白名单里、并且真有正文的板块。
+ * 没交给它的板块不会被补成空段，所以预算、风险预案可以不出现。
+ */
+const LEGACY_HEADINGS = [...PLAN_SECTIONS.map((s) => s.label), '目标', '对象'].sort((a, b) => b.length - a.length);
+
+/** 旧稿段首写过「目标与指标：」「对象：」这类板块名，拼成整篇时拿掉，正文留下。 */
+function stripLegacyHeading(text) {
+  let rest = String(text || '').trim();
+  const first = rest.split('\n')[0].trim().replace(/[：:]\s*$/, '');
+  if (LEGACY_HEADINGS.includes(first)) rest = rest.split('\n').slice(1).join('\n').trim();
+  for (const label of LEGACY_HEADINGS) {
+    const marked = `${label}：`;
+    const markedEn = `${label}:`;
+    if (rest.startsWith(marked)) return rest.slice(marked.length).trim();
+    if (rest.startsWith(markedEn)) return rest.slice(markedEn.length).trim();
+  }
+  return rest;
+}
+
+/** 整篇正文。已有「正文」就用它；旧数据仍按段落存时，拼成一篇，不再带板块标题。 */
+export function planBody(sections) {
+  const rows = Array.isArray(sections) ? sections : [];
+  const article = rows.find((row) => String(row?.key || '') === 'article' && realLength(row?.content));
+  if (article) return str(article.content, ARTICLE_MAX);
+  return str(
+    rows
+      .map((row) => stripLegacyHeading(str(row?.content, SECTION_MAX)))
+      .filter((text) => realLength(text) && !isDeclinedSection(text))
+      .join('\n\n'),
+    ARTICLE_MAX
+  );
+}
+
+export function articleSections(text) {
+  const content = str(text, ARTICLE_MAX);
+  if (!realLength(content) || isDeclinedSection(content)) return [];
+  return [{ key: 'article', label: '正文', content }];
+}
+
 export function normalizeSections(input) {
   const rows = Array.isArray(input) ? input : [];
   const byKey = new Map();
   for (const row of rows) {
     const key = String(row?.key || '').trim();
+    if (key === 'article') {
+      const content = str(row?.content, ARTICLE_MAX);
+      if (realLength(content) && !isDeclinedSection(content)) byKey.set('article', content);
+      continue;
+    }
     if (!SECTION_KEYS.includes(key) || byKey.has(key)) continue;
-    byKey.set(key, str(row?.content, SECTION_MAX));
+    const content = str(row?.content, SECTION_MAX);
+    if (!realLength(content) || isDeclinedSection(content)) continue;
+    byKey.set(key, content);
   }
-  return PLAN_SECTIONS.map((s) => ({ key: s.key, label: s.label, content: byKey.get(s.key) || '' }));
+  if (byKey.has('article')) return articleSections(byKey.get('article'));
+  return PLAN_SECTIONS.filter((s) => byKey.has(s.key)).map((s) => ({
+    key: s.key,
+    label: s.label,
+    content: byKey.get(s.key),
+  }));
 }
 
 /**
@@ -137,15 +136,14 @@ export function realLength(content) {
   return rest.length;
 }
 
-/** 段落缺口统计：前端用它显示"3/7 已填"，也用于生成后的完成度提示 */
+/** 完成度：只统计这次方案里实际写入的板块，不再拿固定七段当分母 */
 export function planStats(sections) {
   const list = normalizeSections(sections);
-  const filled = list.filter((s) => realLength(s.content) > 0);
   return {
     total: list.length,
-    filled: filled.length,
+    filled: list.length,
     chars: list.reduce((n, s) => n + s.content.length, 0),
-    missing: list.filter((s) => realLength(s.content) === 0).map((s) => ({ key: s.key, label: s.label })),
+    missing: [],
   };
 }
 
@@ -268,8 +266,11 @@ export function normalizePlan(raw, activity = {}) {
       }))
     );
   } else {
-    sections = emptySections();
+    sections = [];
   }
+  const body = str(src.body, ARTICLE_MAX);
+  if (body) sections = articleSections(body);
+  else sections = articleSections(planBody(sections));
   const title = str(src.title, PLAN_TITLE_MAX) || `${str(activity.title, 80) || '活动'}策划方案`;
   return { title, sections };
 }
@@ -307,15 +308,12 @@ export function fallbackPlan(activity = {}, digest = null, staff = '') {
     .filter(Boolean)
     .join('\n');
 
-  // 只填已经知道的信息，不塞"待填写"占位：占位是输入框的 placeholder，
-  // 写进正文会让人误以为写过了（也会让完成度统计失真）
-  const sections = PLAN_SECTIONS.map((s) => {
-    const body = prefill[s.key] || '';
-    if (s.key === 'audience' && meta) {
-      return { key: s.key, label: s.label, content: `${meta}${body ? `\n${body}` : ''}`.trim() };
-    }
-    return { key: s.key, label: s.label, content: body };
-  });
+  const known = [
+    meta,
+    prefill.background,
+    prefill.staffing,
+  ].filter(Boolean).join('\n\n');
+  const sections = articleSections(known);
 
   return {
     title: `${str(activity.title, 80) || '活动'}策划方案`,
@@ -343,7 +341,7 @@ function textToHtml(text) {
  * mode='export'：带 Word 能识别的 @page 与字号，作为 .doc 下载。
  */
 export function renderPlanHtml({ activity = {}, plan = {}, sources = [], mode = 'preview' } = {}) {
-  const sections = normalizeSections(plan.sections);
+  const article = planBody(plan.sections);
   const points = normalizePointList(plan.digest);
   const title = str(plan.title, PLAN_TITLE_MAX) || `${str(activity.title, 80) || '活动'}策划方案`;
   const startDate = dateOnly(activity.activity_date);
@@ -367,12 +365,7 @@ export function renderPlanHtml({ activity = {}, plan = {}, sources = [], mode = 
         .join('')}</ul></section>`
     : '';
 
-  const body = sections
-    .map((s, i) => {
-      const inner = s.content.trim() ? textToHtml(s.content) : '<p class="blank"></p>';
-      return `<section class="sec"><h2>${i + 1}. ${e(s.label)}</h2>${inner}</section>`;
-    })
-    .join('');
+  const body = article ? textToHtml(article) : '';
 
   const footer = `<p class="foot">${e(str(activity.organizer, 60) || '中聚人力')} · 方案生成于 ${new Date().toLocaleDateString('zh-CN')}</p>`;
 

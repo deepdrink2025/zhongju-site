@@ -98,7 +98,7 @@ export function createContractRouter(pool, opts = {}) {
       const n = String(name || '').trim();
       const storedRole = u.serializeRoles(req.body?.roles ?? req.body?.role);
       if (!n || n.length > 50) return res.status(400).json({ error: '姓名必填且不超过 50 字' });
-      if (!storedRole) return res.status(400).json({ error: '请至少选择合同管理员或活动管理员' });
+      if (!storedRole) return res.status(400).json({ error: '请至少选择合同管理员、活动管理员或业务员' });
 
       const un = String(username || '').trim();
       if (!/^[a-zA-Z0-9_-]{3,30}$/.test(un)) {
@@ -131,7 +131,7 @@ export function createContractRouter(pool, opts = {}) {
       const body = req.body || {};
       const isSelf = id === req.user.id;
       const nextRole = body.roles !== undefined || body.role !== undefined ? u.serializeRoles(body.roles ?? body.role) : null;
-      if (nextRole === '') return res.status(400).json({ error: '请至少选择合同管理员或活动管理员' });
+      if (nextRole === '') return res.status(400).json({ error: '请至少选择合同管理员、活动管理员或业务员' });
       if (isSelf && (body.status === 'disabled' || (nextRole && nextRole !== target.role))) {
         return res.status(400).json({ error: '不能停用自己或修改自己的角色' });
       }

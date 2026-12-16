@@ -11,7 +11,7 @@
 import fsp from 'node:fs/promises';
 import { DESIGN_CSS_RULE, sanitizeDesignCss } from './design.js';
 import { dateOnly, tagsFromText } from './util.js';
-import { rosterNames } from './plan.js';
+import { planBody } from './plan.js';
 
 const trimBase = (v) => String(v || '').trim().replace(/\/+$/, '');
 /** worker 里的活动行 tags 是逗号串，路由层是数组；这里统一成数组 */
@@ -111,7 +111,7 @@ async function request(url, options, timeoutMs = 180000) {
 }
 
 /** 基础对话调用；json=true 时要求模型只输出 JSON 对象 */
-export async function chat(messages, { model, json = false, temperature = 0.3, maxTokens, base, apiKey } = {}) {
+export async function chat(messages, { model, json = false, temperature = 0.3, maxTokens, base, apiKey, webSearch = false, searchQuery = '' } = {}) {
   const cfg = aiConfig();
   const urlBase = trimBase(base) || cfg.base;
   const key = resolveModelAuth({ base: cfg.base, key: process.env.AI_API_KEY, endpoint: urlBase, endpointKey: apiKey }).key;
@@ -122,7 +122,19 @@ export async function chat(messages, { model, json = false, temperature = 0.3, m
     temperature,
     max_tokens: maxTokens || cfg.maxTokens,
   };
-  if (json) body.response_format = { type: 'json_object' };
+  if (json && !webSearch) body.response_format = { type: 'json_object' };
+  if (webSearch) {
+    body.tools = [{
+      type: 'web_search',
+      web_search: {
+        enable: true,
+        search_result: true,
+        search_intent: false,
+        count: 5,
+        ...(searchQuery ? { search_query: String(searchQuery).slice(0, 300) } : {}),
+      },
+    }];
+  }
   // 新模型默认会先输出思考过程，JSON 生成物需要显式关掉。旧模型不认识该字段，所以没配置就不传。
   if (cfg.thinking) body.thinking = { type: cfg.thinking };
   const data = await request(`${urlBase}/chat/completions`, {
@@ -134,9 +146,123 @@ export async function chat(messages, { model, json = false, temperature = 0.3, m
   const usage = data?.usage || {};
   return {
     content,
+    webSearch: Array.isArray(data?.web_search) ? data.web_search : [],
     model: body.model,
     tokens: Number(usage.total_tokens || 0) || null,
     cost: estimateCost(usage),
+  };
+}
+
+function publicSearchProvider(base) {
+  if (/deepseek\.com/i.test(base)) return 'deepseek';
+  if (/bigmodel\.cn/i.test(base)) return 'zhipu';
+  return '';
+}
+
+function asPublicSearchResult(row) {
+  const url = String(row?.url || row?.link || '');
+  const snippet = String(row?.snippet || '');
+  const summary = String(row?.summary || row?.content || snippet);
+  const published = String(row?.publish_date || row?.date || row?.published_at || '');
+  return {
+    title: String(row?.title || ''),
+    url,
+    link: url,
+    snippet,
+    content: summary,
+    media: String(row?.media || row?.site_name || ''),
+    publish_date: published,
+    published_at: published,
+  };
+}
+
+function searchFailureReason(error) {
+  const message = String(error?.message || '');
+  if (/余额不足|无可用资源包|Insufficient Balance|AI 接口返回 402\b/i.test(message)) {
+    return '联网搜索不可用：余额不足或无可用资源包';
+  }
+  return '联网搜索失败';
+}
+
+/**
+ * 公开网页搜索。地址属于 DeepSeek 时调用其搜索接口，属于智谱时调用智谱搜索。
+ * 只返回搜索结果里的链接，不采用模型自己写出的网址。
+ */
+export async function searchPublicWeb(query, count = 5) {
+  const cfg = aiConfig();
+  const key = String(process.env.AI_API_KEY || '').trim();
+  if (!cfg.base || !key) return { skipped: true, reason: '未配置 AI_API_KEY', results: [] };
+  const provider = publicSearchProvider(cfg.base);
+  if (!provider) return { skipped: true, reason: '当前接口不提供独立搜索', results: [] };
+  const searchQuery = String(query || '').replace(/\s+/g, ' ').trim().slice(0, provider === 'deepseek' ? 128 : 300);
+  if (!searchQuery) return { results: [] };
+  const limit = Math.max(1, Math.min(provider === 'deepseek' ? 50 : 10, Number(count) || 5));
+  try {
+    const data = provider === 'deepseek'
+      ? await request('https://api.deepseek.com/v1/tools/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+        body: JSON.stringify({ query: searchQuery, count: limit, need_content: false }),
+      })
+      : await request(`${cfg.base}/web_search`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+        body: JSON.stringify({ search_engine: 'search_std', search_query: searchQuery, count: limit }),
+      });
+    const rows = provider === 'deepseek' ? data?.results : data?.search_result;
+    const results = (Array.isArray(rows) ? rows : []).map(asPublicSearchResult).filter((row) => row.url);
+    return { results };
+  } catch (e) {
+    return { skipped: true, reason: searchFailureReason(e), results: [] };
+  }
+}
+
+function normalizeToolCalls(message) {
+  const calls = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
+  return calls.map((call, index) => {
+    const fn = call?.function || {};
+    let args = fn.arguments;
+    if (typeof args === 'string') {
+      try {
+        args = JSON.parse(args);
+      } catch {
+        args = {};
+      }
+    }
+    if (!args || typeof args !== 'object') args = {};
+    return {
+      id: String(call?.id || `call_${index + 1}`),
+      name: String(fn.name || call?.name || ''),
+      arguments: args,
+    };
+  }).filter((call) => call.name);
+}
+
+/** 带工具的对话。返回模型正文和它要求调用的工具。 */
+export async function chatWithTools(messages, { tools = [], temperature = 0.2, maxTokens = 2500 } = {}) {
+  const cfg = aiConfig();
+  const urlBase = cfg.base;
+  const key = String(process.env.AI_API_KEY || '').trim();
+  if (!urlBase || !key) return { skipped: true, reason: '未配置 AI_API_KEY', content: '', toolCalls: [] };
+  const body = {
+    model: cfg.model,
+    messages,
+    temperature,
+    max_tokens: maxTokens,
+    tools,
+    tool_choice: 'auto',
+  };
+  if (cfg.thinking) body.thinking = { type: cfg.thinking };
+  const data = await request(`${urlBase}/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+    body: JSON.stringify(body),
+  });
+  const message = data?.choices?.[0]?.message || {};
+  return {
+    skipped: false,
+    content: message.content || '',
+    toolCalls: normalizeToolCalls(message),
   };
 }
 
@@ -451,52 +577,18 @@ ${ctx || '（无）'}
   return { ...result, points: parsed.points };
 }
 
-/** 单段润色/扩写/精简：只处理一段，避免整篇重写把别的段落改坏 */
-export async function polishPlanSection({ activity, label, content, action = 'polish', digest, staff }) {
-  const cfg = aiConfig();
-  if (!cfg.text) return { skipped: true, reason: '未配置 AI_API_KEY' };
-  const verb = { polish: '润色', expand: '扩写', shorten: '精简' }[action] || '润色';
-
-  const system =
-    '你是人力资源公司的活动策划。只改写给定的一节，不新增事实、不编造数字与单位名称。' +
-    '原文里的人名一律保留，不得替换或删除。' +
-    '保留原有的中文公文语感，句子短、可执行。只输出改写后的正文，不要标题、不要解释、不要 markdown。';
-
-  const points = (digest?.points || []).map((p) => `· ${p.text}`).join('\n');
-  const user = `活动：${activity?.title || ''}（${dateOnly(activity?.activity_date)}）
-章节：${label}
-${points ? `已知政策口径：\n${points}\n` : ''}
-${staff ? `可安排人员（涉及分工时用这些名字）：\n${staff}\n` : ''}
-原文：
-${content}
-
-请${verb}这一节。${action === 'shorten' ? '压到原文一半以内，只留关键动作。' : ''}${action === 'expand' ? '补充具体做法和分工，但不得引入不存在的信息。' : ''}`;
-
-  const result = await chat(
-    [
-      { role: 'system', content: system },
-      { role: 'user', content: user },
-    ],
-    { temperature: 0.4, maxTokens: 1500 }
-  );
-  if (result.skipped) return result;
-  return { ...result, content: String(result.content || '').trim() };
-}
-
 /** 整篇方案生成：政策口径 + 口述思路 + 活动基本信息 + 人员名单 */
-export async function generateActivityPlan({ activity, digest, dictate, brief, sectionList, staff }) {
+export async function generateActivityPlan({ activity, digest, dictate, brief, staff }) {
   const cfg = aiConfig();
   if (!cfg.text) return { skipped: true, reason: '未配置 AI_API_KEY' };
 
   const points = (digest?.points || []).map((p, i) => `${i + 1}. ${p.text}${p.source ? `（${p.source}）` : ''}`).join('\n');
-  const keys = (sectionList || []).map((s) => `"${s.key}"（${s.label}：${s.hint}）`).join('\n');
 
   const system =
-    '你是人力资源服务公司的活动策划，写的是内部执行方案，不是宣传稿。' +
-    '必须遵守：① 只用给定信息与政策口径，不编造单位名、人名、金额、政策条款；' +
-    '② 信息不足时写清楚"待确认"，不要用漂亮话填空；③ 语气平实，句子短，能直接照着执行；' +
-    '④ 流程议程按时间点排列；⑤ 预算给分项，没有金额就写"待报价"，不要瞎估；' +
-    '⑥ 分工与物料段必须把每项工作写到具体人名，格式"张三：签到、引导"，名单里没有的人一律不写，人不够就写"待确认"。' +
+    '你是人力资源服务公司的活动策划，写的是一篇内部执行方案，不是宣传稿，也不要拆成固定板块。' +
+    '先判断这场活动该怎么策划，再把需要的内容写成连贯正文。用不上的内容直接不写，不要写「不需要」「待报价」来占位。' +
+    '只用给定信息与政策口径，不编造单位名、人名、金额、政策条款。信息不足就写「待确认」。' +
+    '语气平实，句子短。需要议程时用「09:00 签到」这样的时间点；确实有开支时写出分项和金额；涉及分工时只用名单里的人名，格式「张三：签到、引导」，人不够写「待确认」。' +
     '只输出 JSON 对象。';
 
   const user = `活动名称：${activity?.title || ''}
@@ -515,13 +607,10 @@ ${staff || '（未提供名单，分工用岗位名并标注待确认）'}
 策划人思路（口述或手写，优先级高于你的推断，矛盾时以这里为准）：
 ${String(dictate || '').trim() || '（无）'}
 
-请按下面这些段落写，key 必须原样使用：
-${keys}
-
 输出结构：
-{"title":"方案标题","sections":{"background":"正文","goals":"正文", "...":"..."}}
+{"title":"方案标题","body":"一整篇正文，用空行分段，不要用板块标题"}
 
-每段 80-300 字，用中文分句；议程段用"09:00 签到"这样的时间点行；预算段用分项列表。`;
+正文按这场活动需要的篇幅来写，通常 400-1200 字。`;
 
   const result = await chat(
     [
@@ -536,111 +625,54 @@ ${keys}
   return { ...result, raw: parsed };
 }
 
-/** 单段起草：给足上下文，只写一段。小模型整篇输出容易偷懒，逐段写反而稳 */
-export async function draftPlanSection({ activity, digest, dictate, brief, sectionMeta, staff }) {
+/** 按用户对整篇的修改意见重写方案，不另起一篇无关的稿。 */
+export async function reviseActivityPlan({ activity, digest, staff, title, body, sections, instruction }) {
   const cfg = aiConfig();
   if (!cfg.text) return { skipped: true, reason: '未配置 AI_API_KEY' };
   const points = (digest?.points || []).map((p, i) => `${i + 1}. ${p.text}${p.source ? `（${p.source}）` : ''}`).join('\n');
-
-  const staffRule =
-    sectionMeta.key === 'staffing'
-      ? '分工段必须把每项工作写到具体人名，格式"张三：签到、引导"；只能用下面名单里的人，名单不够就写"待确认"，绝不编造名字。'
-      : '涉及人员分工时用名单里的具体名字，名单里没有的人不写。';
+  const current = String(body || '').trim() || (Array.isArray(sections) ? sections : [])
+    .map((s) => String(s.content || '').trim())
+    .filter(Boolean)
+    .join('\n\n');
 
   const system =
-    '你是人力资源服务公司的活动策划，写的是内部执行方案的一段正文。' +
-    '只用给定信息与政策口径，不编造单位名、人名、金额、政策条款；信息不足写"待确认"。' +
-    '语气平实、句子短、能直接照着执行。' + staffRule +
-    '只输出这段正文本身，不要标题、不要解释、不要 markdown、不要 JSON。';
+    '你是人力资源服务公司的活动策划，正在按修改意见改一篇已经写好的内部执行方案。' +
+    '先通读整篇，再只改意见涉及的地方，没提到的事实、时间和人名保持原样。' +
+    '仍然输出一整篇正文，不要拆成板块，也不要加板块标题。' +
+    '不编造单位名、人名、金额和政策条款。分工里的人名只能来自给定名单。只输出 JSON 对象。';
 
   const user = `活动名称：${activity?.title || ''}
 时间：${dateOnly(activity?.activity_date)}${dateOnly(activity?.end_date) ? ` 至 ${dateOnly(activity?.end_date)}` : ''}
 地点：${activity?.location || '未提供'}
 主办：${activity?.organizer || '未提供'}
-活动说明：${brief || activity?.ai_brief || '未提供'}
 
-政策口径（优先遵守）：
+政策口径：
 ${points || '（无）'}
 
-可安排人员（分工写到这些具体名字）：
+可安排人员：
 ${staff || '（未提供名单，分工用岗位名并标注待确认）'}
 
-策划人思路（优先级最高）：
-${String(dictate || '').trim() || '（无）'}
+当前方案标题：${title || '（无）'}
 
-请写「${sectionMeta.label}」这一段（${sectionMeta.hint}）。要求 150-300 字，写成可执行的正文。`;
+当前全文：
+${current || '（空）'}
 
-  const result = await chat(
-    [
-      { role: 'system', content: system },
-      { role: 'user', content: user },
-    ],
-    { temperature: 0.5, maxTokens: 1000 }
-  );
-  if (result.skipped) return result;
-  return { ...result, content: String(result.content || '').trim() };
-}
+修改意见：
+${String(instruction || '').trim()}
 
-/** 分工分配：模型只做"岗位 → 名单里的人"的匹配，白名单校验在 worker 侧渲染时兜底 */
-export async function assignStaff({ activity, staff, digest, dictate, brief }) {
-  const cfg = aiConfig();
-  if (!cfg.text) return { skipped: true, reason: '未配置 AI_API_KEY' };
-  const names = rosterNames(staff);
-  const points = (digest?.points || []).map((p, i) => `${i + 1}. ${p.text}`).join('\n');
-
-  const system =
-    '你是活动执行负责人，任务是把岗位分给具体的人。' +
-    'person 字段只能取"可安排人员"名单里出现的名字；每个人可以同时负责多个岗位，要尽量把每个岗位都分给名单里合适的人，把名单里的人都用上；' +
-    '只有名单里一个人都没有时才允许 person 留空字符串；名单外的人绝不能出现在输出里。只输出 JSON 对象。';
-
-  const user = `活动名称：${activity?.title || ''}
-时间：${dateOnly(activity?.activity_date)}${dateOnly(activity?.end_date) ? ` 至 ${dateOnly(activity?.end_date)}` : ''}
-地点：${activity?.location || '未提供'}
-主办：${activity?.organizer || '未提供'}
-活动说明：${brief || activity?.ai_brief || '未提供'}
-${points ? `政策口径：\n${points}\n` : ''}
-策划人思路（优先级最高）：
-${String(dictate || '').trim() || '（无）'}
-
-可安排人员名单（person 只能从这里选）：
-${staff || '（无名单，全部 person 留空）'}
-
-请输出 JSON：
-{"assignments":[{"job":"岗位名，如 签到与引导","person":"名单里的名字，没有合适的人就留空字符串"}],"materials":"需要的物料，顿号分隔"}
-
-要求：覆盖签到、主持/主讲、物料、现场秩序、记录归档等一场活动该有的岗位，一般 4-8 个岗位；每个岗位都必须给出 person（从名单里选）。`;
+输出结构：{"title":"方案标题","body":"修改后的整篇正文"}`;
 
   const result = await chat(
     [
       { role: 'system', content: system },
       { role: 'user', content: user },
     ],
-    { json: true, temperature: 0.3, maxTokens: 1200 }
+    { json: true, temperature: 0.35, maxTokens: 4000 }
   );
   if (result.skipped) return result;
-  const parsed = parseJson(result.content) || {};
-  // 模型的字段名不老实：数组/对象都可能，key 可能是中文（岗位/人员），都收下来
-  let list = parsed.assignments ?? parsed.分工 ?? parsed.岗位分配;
-  if (!Array.isArray(list) && list && typeof list === 'object') {
-    list = Object.entries(list).map(([job, v]) => ({ job, person: typeof v === 'string' ? v : v?.person || v?.人员 || '' }));
-  }
-  list = (Array.isArray(list) ? list : [])
-    .map((it) => ({
-      job: String(it?.job || it?.岗位 || it?.task || it?.工作 || '').trim(),
-      person: String(it?.person || it?.人员 || it?.负责人 || it?.who || it?.name || '').trim(),
-    }))
-    .filter((x) => x.job);
-  if (!list.length) {
-    console.warn('[activity-ai] 分工分配：岗位列表没解析出来，原始输出前 200 字：', String(result.content || '').slice(0, 200));
-  }
-  let materials = parsed.materials ?? parsed.物料;
-  if (Array.isArray(materials)) materials = materials.join('、');
-  return {
-    ...result,
-    assignments: list,
-    materials: String(materials || '').trim(),
-    names,
-  };
+  const parsed = parseJson(result.content);
+  if (!parsed || typeof parsed !== 'object') throw new Error('模型未返回可解析的方案 JSON');
+  return { ...result, raw: parsed };
 }
 
 /** 对外文案：朋友圈 / 公众号摘要 / 报名页介绍，三种口径一次出 */
@@ -648,7 +680,7 @@ export async function generatePromos({ activity, plan, digest }) {
   const cfg = aiConfig();
   if (!cfg.text) return { skipped: true, reason: '未配置 AI_API_KEY' };
 
-  const body = (plan?.sections || []).filter((s) => s.content).map((s) => `${s.label}：${s.content}`).join('\n\n');
+  const body = planBody(plan?.sections);
   const points = (digest?.points || []).map((p) => `· ${p.text}`).join('\n');
 
   const system =

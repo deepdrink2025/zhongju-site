@@ -1,0 +1,131 @@
+/** 共域客户管理建表（幂等）。表名统一 crm_ 前缀。 */
+
+export async function ensureCrmSchema(pool) {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS crm_rules (
+      id TINYINT NOT NULL PRIMARY KEY,
+      daily_limit INT NOT NULL DEFAULT 8,
+      first_contact_hours INT NOT NULL DEFAULT 4,
+      cooldown_days INT NOT NULL DEFAULT 7,
+      overdue_release_days INT NOT NULL DEFAULT 2,
+      work_start CHAR(5) NOT NULL DEFAULT '09:00',
+      work_end CHAR(5) NOT NULL DEFAULT '18:00',
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+  await pool.query(`
+    INSERT IGNORE INTO crm_rules (id, daily_limit, first_contact_hours, cooldown_days, overdue_release_days, work_start, work_end)
+    VALUES (1, 8, 4, 7, 2, '09:00', '18:00')
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS crm_profiles (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      name VARCHAR(80) NOT NULL,
+      keywords VARCHAR(500) NOT NULL DEFAULT '',
+      region VARCHAR(120) NOT NULL DEFAULT '',
+      demand_types VARCHAR(200) NOT NULL DEFAULT '',
+      sources_json TEXT NOT NULL,
+      run_time CHAR(5) NOT NULL DEFAULT '07:30',
+      confidence_threshold DECIMAL(4,2) NOT NULL DEFAULT 0.70,
+      enabled TINYINT NOT NULL DEFAULT 1,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS crm_fetch_runs (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      profile_id INT NOT NULL,
+      trigger_type ENUM('schedule','manual') NOT NULL DEFAULT 'manual',
+      status ENUM('running','done','failed') NOT NULL DEFAULT 'running',
+      fetched INT NOT NULL DEFAULT 0,
+      inserted INT NOT NULL DEFAULT 0,
+      review_count INT NOT NULL DEFAULT 0,
+      skipped INT NOT NULL DEFAULT 0,
+      error VARCHAR(500) NULL,
+      started_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      finished_at DATETIME NULL,
+      INDEX idx_profile_started (profile_id, started_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS crm_leads (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      company VARCHAR(200) NOT NULL,
+      company_key VARCHAR(200) NOT NULL,
+      summary VARCHAR(1000) NOT NULL,
+      region VARCHAR(120) NOT NULL DEFAULT '',
+      demand_type VARCHAR(80) NOT NULL DEFAULT '',
+      contact_name VARCHAR(80) NOT NULL DEFAULT '',
+      phone VARCHAR(40) NOT NULL DEFAULT '',
+      phone_key VARCHAR(40) NOT NULL DEFAULT '',
+      wechat VARCHAR(80) NOT NULL DEFAULT '',
+      source_type ENUM('ai','manual','admin') NOT NULL,
+      source_name VARCHAR(120) NOT NULL DEFAULT '',
+      source_url VARCHAR(500) NOT NULL DEFAULT '',
+      source_url_key VARCHAR(500) NOT NULL DEFAULT '',
+      excerpt VARCHAR(1000) NOT NULL DEFAULT '',
+      confidence DECIMAL(4,2) NULL,
+      published_at DATE NULL,
+      status VARCHAR(20) NOT NULL,
+      owner_user_id INT NULL,
+      claimed_at DATETIME NULL,
+      first_contact_due_at DATETIME NULL,
+      first_contacted_at DATETIME NULL,
+      next_follow_at DATETIME NULL,
+      last_follow_at DATETIME NULL,
+      last_result VARCHAR(20) NOT NULL DEFAULT '',
+      seen_count INT NOT NULL DEFAULT 1,
+      last_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      created_by INT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      INDEX idx_status (status, created_at),
+      INDEX idx_owner (owner_user_id, status),
+      INDEX idx_company (company_key),
+      INDEX idx_url (source_url_key),
+      INDEX idx_phone (phone_key)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS crm_followups (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      lead_id INT NOT NULL,
+      user_id INT NOT NULL,
+      result VARCHAR(20) NOT NULL,
+      note VARCHAR(1000) NOT NULL DEFAULT '',
+      reason VARCHAR(200) NOT NULL DEFAULT '',
+      next_follow_at DATETIME NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_lead (lead_id, created_at),
+      INDEX idx_user_day (user_id, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS crm_claim_logs (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      lead_id INT NOT NULL,
+      user_id INT NOT NULL,
+      action VARCHAR(30) NOT NULL,
+      detail VARCHAR(300) NOT NULL DEFAULT '',
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_lead (lead_id, created_at),
+      INDEX idx_user_day (user_id, created_at),
+      INDEX idx_action (action, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await addColumn(pool, 'crm_profiles', 'retrieve_prompt', 'retrieve_prompt TEXT NULL');
+  await addColumn(pool, 'crm_profiles', 'request_text', 'request_text TEXT NULL');
+  await addColumn(pool, 'crm_fetch_runs', 'briefing', 'briefing TEXT NULL');
+}
+
+async function addColumn(pool, table, column, ddl) {
+  const [rows] = await pool.query(`SHOW COLUMNS FROM \`${table}\` LIKE ?`, [column]);
+  if (!rows.length) await pool.query(`ALTER TABLE \`${table}\` ADD COLUMN ${ddl}`);
+}

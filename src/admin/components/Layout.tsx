@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import { Link, NavLink, useNavigate } from 'react-router-dom';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import BrandMark from '../../components/BrandMark';
 import { api } from '../api';
 import { adminHome, roleText, rolesOf } from '../types';
@@ -53,6 +53,8 @@ function ChangePasswordModal({ onClose }: { onClose: () => void }) {
 export default function Layout({ children }: { children: ReactNode }) {
   const { user, setUser } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const crmPage = location.pathname.startsWith('/admin/crm');
   const [showPw, setShowPw] = useState(false);
   if (!user) return null;
 
@@ -62,6 +64,7 @@ export default function Layout({ children }: { children: ReactNode }) {
   const canContracts = roles.includes('admin') || roles.includes('contract_admin');
   const canActivities = roles.includes('admin') || roles.includes('activity_admin');
   const canUsers = roles.includes('admin');
+  const canCrm = roles.includes('admin') || roles.includes('sales');
 
   async function logout() {
     try {
@@ -73,14 +76,15 @@ export default function Layout({ children }: { children: ReactNode }) {
     navigate('/admin/login');
   }
 
-  const link = (to: string, label: string, end = false) => (
+  const link = (to: string, label: string, end = false, activePrefix?: string) => (
     <NavLink
       key={to}
       to={to}
       end={end}
-      className={({ isActive }) =>
-        `rounded-lg px-3 py-1.5 text-sm font-medium text-slate-900 ${isActive ? 'bg-ad-50' : 'hover:bg-slate-100'}`
-      }
+      className={({ isActive }) => {
+        const on = activePrefix ? location.pathname === activePrefix || location.pathname.startsWith(`${activePrefix}/`) : isActive;
+        return `rounded-lg px-3 py-1.5 text-sm font-medium ${on ? 'bg-blue-50 text-blue-700' : 'text-slate-900 hover:bg-slate-100'}`;
+      }}
     >
       {label}
     </NavLink>
@@ -99,6 +103,7 @@ export default function Layout({ children }: { children: ReactNode }) {
             {canCards && link('/admin/cards', '名片管理')}
             {canContracts && link('/admin/contracts', '合同管理')}
             {canActivities && link('/admin/activities', '活动管理')}
+            {canCrm && link(roles.includes('admin') ? '/admin/crm' : '/admin/crm/pool', '客户管理', false, roles.includes('admin') ? undefined : '/admin/crm')}
             {canUsers && link('/admin/users', '用户管理')}
           </nav>
           <div className="ml-auto flex items-center gap-3 text-sm">
@@ -114,7 +119,7 @@ export default function Layout({ children }: { children: ReactNode }) {
           </div>
         </div>
       </header>
-      <main className="mx-auto max-w-[1600px] px-4 py-6">{children}</main>
+      <main className={`mx-auto max-w-[1600px] px-4 py-6 ${crmPage ? 'crm-ui' : ''}`}>{children}</main>
       {showPw && <ChangePasswordModal onClose={() => setShowPw(false)} />}
     </div>
   );

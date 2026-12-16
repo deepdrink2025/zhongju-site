@@ -10,9 +10,9 @@ const PAGE_SIZE = 10;
 
 const chipBase =
   'inline-flex items-center rounded-md border px-2.5 py-1 text-xs font-medium transition disabled:opacity-40 disabled:cursor-not-allowed';
-const chipGo = `${chipBase} bg-white border-ad-100 text-ad-700 hover:bg-ad-50`;
+const chipGo = `${chipBase} bg-white border-blue-200 text-blue-700 hover:bg-blue-50`;
 const chipNeutral = `${chipBase} bg-white border-slate-200 text-slate-500 hover:bg-slate-50`;
-const chipActive = `${chipBase} border-ad-600 bg-ad-600 text-white`;
+const chipActive = `${chipBase} border-blue-600 bg-blue-600 text-white`;
 const chipIdle = `${chipBase} bg-white border-slate-200 text-slate-500 hover:bg-slate-50`;
 
 interface ListResp {

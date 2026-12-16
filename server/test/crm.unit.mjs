@@ -1,0 +1,322 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parseRoles, serializeRoles } from '../src/contracts/util.js';
+import {
+  addWorkingMinutes,
+  claimBlockReason,
+  firstContactDue,
+  isOverdue,
+  maskPhone,
+  normalizeCompany,
+  eachDay,
+  parseCrmRange,
+  parseLeadListQuery,
+  recentFetchSince,
+  shanghaiParts,
+  validateFollowup,
+} from '../src/crm/rules.js';
+import {
+  htmlToText,
+  isPrivateAddress,
+  normalizeExtracted,
+  readStoredSources,
+  robotsAllows,
+  searchResultLinks,
+  shouldAutoPublish,
+  splitSourceBrief,
+  urlKey,
+} from '../src/crm/fetch.js';
+import { DEFAULT_RETRIEVE_PROMPT, acceptRetrievedLeads, alignWorkbuddyPrompt, hasWorkbuddyPromptFormat, optimizeRetrievePrompt, resolveRetrievePrompt, runRetrieval } from '../src/crm/retrieve.js';
+
+test('业务员角色可与合同、活动角色同时保存', () => {
+  assert.equal(serializeRoles(['sales', 'contract_admin']), 'contract_admin,sales');
+  assert.deepEqual(parseRoles('activity_admin,sales'), ['activity_admin', 'sales']);
+  assert.deepEqual(parseRoles('admin,sales'), ['admin']);
+});
+
+test('临近下班认领时，首联时限顺延到下一工作日', () => {
+  const claimed = new Date('2026-12-11T16:30:00+08:00'); // 周五
+  const due = firstContactDue(claimed, { first_contact_hours: 4, work_start: '09:00', work_end: '18:00' });
+  const parts = shanghaiParts(due);
+  assert.equal(parts.day, '2026-12-14');
+  assert.equal(parts.hour, 11);
+  assert.equal(parts.minute, 30);
+});
+
+test('周末认领从下一个工作日上班开始计时', () => {
+  const claimed = new Date('2026-12-12T10:00:00+08:00'); // 周六
+  const due = addWorkingMinutes(claimed, 60, { work_start: '09:00', work_end: '18:00' });
+  const parts = shanghaiParts(due);
+  assert.equal(parts.day, '2026-12-14');
+  assert.equal(parts.hour, 10);
+});
+
+test('未首联或逾期时不能继续认领', () => {
+  assert.match(claimBlockReason({ pendingFirst: 1 }), /未写联系结果/);
+  assert.match(claimBlockReason({ overdueCount: 1 }), /逾期/);
+  assert.match(claimBlockReason({ claimsToday: 8, rules: { daily_limit: 8 } }), /每日上限/);
+  assert.equal(claimBlockReason({ claimsToday: 1, rules: { daily_limit: 8 } }), null);
+});
+
+test('联系结果校验与电话打码', () => {
+  assert.equal(validateFollowup({ result: '有意向' }), '请填写下次跟进时间');
+  assert.equal(validateFollowup({ result: '无效信息' }), '无效信息必须填写原因');
+  assert.equal(validateFollowup({ result: '已接通无需求' }), null);
+  assert.equal(maskPhone('13812345678'), '138****5678');
+  assert.equal(normalizeCompany(' 中聚（人力） '), '中聚人力');
+});
+
+test('已约访且下次时间未到不算逾期', () => {
+  const lead = { status: 'appointed', next_follow_at: '2026-12-20T10:00:00+08:00' };
+  assert.equal(isOverdue(lead, new Date('2026-12-12T10:00:00+08:00')), false);
+  assert.equal(isOverdue({ status: 'intention', next_follow_at: '2026-12-11T10:00:00+08:00' }, new Date('2026-12-12T10:00:00+08:00')), true);
+});
+
+test('robots 与公开页文本抽取', () => {
+  assert.equal(robotsAllows('User-agent: *\nDisallow: /private', '/jobs'), true);
+  assert.equal(robotsAllows('User-agent: *\nDisallow: /private', '/private/a'), false);
+  assert.equal(htmlToText('<html><script>x</script><p>招聘 派遣</p></html>'), '招聘 派遣');
+  assert.equal(urlKey('https://Example.com/a/#top'), 'https://example.com/a');
+  assert.equal(isPrivateAddress('127.0.0.1'), true);
+  assert.equal(isPrivateAddress('8.8.8.8'), false);
+});
+
+test('最近检索默认从上海时间今天往前数满 7 天', () => {
+  const since = recentFetchSince(new Date('2026-12-16T01:00:00Z'));
+  assert.equal(shanghaiParts(since).day, '2026-12-10');
+  assert.equal(shanghaiParts(since).hour, 0);
+  assert.equal(shanghaiParts(since).minute, 0);
+});
+
+test('总览区间：单日、近一周和超长区间', () => {
+  assert.deepEqual(parseCrmRange({ date: '2026-12-12' }, '2026-12-12'), { from: '2026-12-12', to: '2026-12-12', days: 1 });
+  assert.deepEqual(parseCrmRange({ from: '2026-12-06', to: '2026-12-12' }, '2026-12-12'), {
+    from: '2026-12-06',
+    to: '2026-12-12',
+    days: 7,
+  });
+  assert.equal(eachDay('2026-12-11', '2026-12-12').join(','), '2026-12-11,2026-12-12');
+  assert.equal(parseCrmRange({ from: '2025-01-01', to: '2026-12-12' }, '2026-12-12').error, '筛选区间不能超过 366 天');
+});
+
+test('客户追踪筛选：搜索、认领人、状态和逾期', () => {
+  assert.deepEqual(parseLeadListQuery({ q: ' 临邑 ', owner: 'none', status: 'active', overdue: '1' }), {
+    q: '临邑',
+    status: 'active',
+    owner: 'none',
+    overdue: true,
+  });
+  assert.equal(parseLeadListQuery({ owner: '8' }).owner, 8);
+  assert.equal(parseLeadListQuery({ status: 'discarded' }).error, '状态筛选不正确');
+  assert.equal(parseLeadListQuery({ owner: '0' }).error, '认领人不正确');
+});
+
+test('来源说明：自由描述和网址可以写在一起，旧方案仍能读出网址', () => {
+  const split = splitSourceBrief(
+    '山东政府采购网的劳务派遣公告。\n站点名|https://www.ccgp.gov.cn/\nhttps://www.ccgp.gov.cn/'
+  );
+  assert.equal(split.brief.includes('山东政府采购网的劳务派遣公告'), true);
+  assert.equal(split.urls.length, 1);
+  assert.equal(split.urls[0].url, 'https://www.ccgp.gov.cn');
+  const legacy = readStoredSources(JSON.stringify([{ name: '德州公共就业网', url: 'https://example.com/jobs/' }]));
+  assert.equal(legacy.searchBrief, '');
+  assert.equal(legacy.urls[0].url, 'https://example.com/jobs');
+  assert.deepEqual(searchResultLinks([{ title: '公告', link: 'https://example.com/a' }, { url: 'https://example.com/a/' }]), [
+    { name: '公告', url: 'https://example.com/a' },
+  ]);
+});
+
+test('置信度达标且字段齐全才自动进入共域', () => {
+  const lead = normalizeExtracted(
+    { company: '示例公司', summary: '招聘派遣员工', source_url: 'https://example.com/job/1', confidence: 0.86 },
+    'https://example.com/list'
+  );
+  assert.equal(shouldAutoPublish(lead, 0.7), true);
+  assert.equal(shouldAutoPublish({ ...lead, confidence: 0.4 }, 0.7), false);
+  assert.equal(shouldAutoPublish({ ...lead, company: '' }, 0.7), false);
+});
+
+test('空白检索提示词回落到默认说明，管理员改过的提示词原样保留', () => {
+  assert.equal(resolveRetrievePrompt(''), DEFAULT_RETRIEVE_PROMPT);
+  assert.equal(resolveRetrievePrompt('  只查德州公开招聘  '), '只查德州公开招聘');
+  assert.equal(hasWorkbuddyPromptFormat(DEFAULT_RETRIEVE_PROMPT), true);
+  const aligned = alignWorkbuddyPrompt('执行"每日德州劳务派遣招标检索"任务（客户：管理员）。步骤如下：\n\n【第1步：读取规则与档案】\n核对库内线索。');
+  assert.match(aligned, /客户：临邑中聚人力资源有限公司/);
+  assert.match(aligned, /每日德州劳务派遣招标检索/);
+});
+
+test('只有本次打开过的页面才能作为检索来源入库', () => {
+  const opened = ['https://example.com/job'];
+  const accepted = acceptRetrievedLeads(
+    [{ company: '甲公司', summary: '招工 20 人', source_url: 'https://example.com/job', confidence: 0.8 }],
+    opened
+  );
+  assert.equal(accepted.leads.length, 1);
+  const rejected = acceptRetrievedLeads(
+    [{ company: '乙公司', summary: '招工 20 人', source_url: 'https://other.example/job', confidence: 0.9 }],
+    opened
+  );
+  assert.equal(rejected.leads.length, 0);
+  assert.match(rejected.rejected[0], /本次打开过的页面/);
+});
+
+test('检索只把已保存的提示词交给模型', async () => {
+  let user = '';
+  await runRetrieval(
+    { name: '测试', keywords: '派遣', region: '德州', demand_types: '外包', confidence_threshold: 0.7, retrieve_prompt: '只查济南招标' },
+    { brief: '旧来源说明', urls: [{ url: 'https://example.com/list' }] },
+    {
+      today: '2026-12-14',
+      async chat(messages) {
+        user = messages[1].content;
+        return { content: JSON.stringify({ briefing: '没有新线索', leads: [] }) };
+      },
+      async search() {
+        return { results: [] };
+      },
+      async open(url) {
+        return { url, text: '' };
+      },
+      async findExisting() {
+        return [];
+      },
+    }
+  );
+  assert.match(user, /只查济南招标/);
+  assert.match(user, /https:\/\/example.com\/list/);
+  assert.equal(user.includes('关键词'), false);
+  assert.equal(user.includes('旧来源说明'), false);
+  assert.equal(user.includes('德州'), false);
+});
+
+test('管理员写下的需求可以整理成检索提示词', async () => {
+  const prompt = await optimizeRetrievePrompt('每天找德州近 10 天的劳务派遣招标', {
+    urls: ['https://example.com/list'],
+    currentPrompt: '',
+    async chatFn(messages) {
+      assert.match(messages[0].content, /【第1步：读取规则与档案】/);
+      assert.equal(messages[0].content.includes('A组·招标公告'), false);
+      assert.equal(messages[0].content.includes('B组·企业用工缺口'), false);
+      assert.match(messages[1].content, /德州近 10 天的劳务派遣招标/);
+      assert.match(messages[1].content, /https:\/\/example.com\/list/);
+      return { content: DEFAULT_RETRIEVE_PROMPT };
+    },
+  });
+  assert.equal(hasWorkbuddyPromptFormat(prompt), true);
+  assert.match(prompt, /【第6步：生成并推送简报】/);
+  assert.equal(prompt.includes('A组·招标公告'), false);
+  assert.equal(prompt.includes('B组·企业用工缺口'), false);
+});
+
+test('第6步没有 A 组 B 组时，六步格式仍然可用', async () => {
+  const prompt = await optimizeRetrievePrompt('每天找德州近 10 天的劳务派遣招标', {
+    async chatFn() {
+      return {
+        content: [
+          '执行"每日德州劳务派遣招标检索"任务（客户：临邑中聚人力资源有限公司，主营劳务派遣、劳务外包、代理招聘）。步骤如下：',
+          '【第1步：读取规则与档案】',
+          '【第2步：多渠道搜索】',
+          '【第3步：筛选】',
+          '【第4步：提取字段与联系方式补全】',
+          '【第5步：去重与商机库更新】',
+          '【第6步：生成并推送简报】',
+          '列出企业名称、联系方式和来源链接。',
+        ].join('\n'),
+      };
+    },
+  });
+  assert.equal(hasWorkbuddyPromptFormat(prompt), true);
+  assert.equal(prompt.includes('A组·招标公告'), false);
+});
+
+test('没有按六步格式生成的提示词不能直接使用', async () => {
+  await assert.rejects(
+    () =>
+      optimizeRetrievePrompt('每天找德州劳务派遣', {
+        async chatFn() {
+          return { content: '只查德州劳务派遣。' };
+        },
+      }),
+    /步骤格式/
+  );
+  await assert.rejects(
+    () =>
+      optimizeRetrievePrompt('每天找德州劳务派遣', {
+        async chatFn() {
+          return {
+            content: [
+              '执行"每日商机简报"任务（客户：临邑中聚人力资源有限公司，主营劳务派遣、劳务外包、代理招聘）。步骤如下：',
+              '【第1步：读取规则与档案】',
+              '【第2步：多渠道搜索】',
+              '【第3步：筛选】',
+              '【第4步：提取字段与联系方式补全】',
+              '【第5步：去重与商机库更新】',
+              '只写企业名称和来源链接。',
+            ].join('\n'),
+          };
+        },
+      }),
+    /步骤格式/
+  );
+});
+
+test('检索对话会先打开页面，再接收核对后的线索', async () => {
+  let turns = 0;
+  const result = await runRetrieval(
+    { name: '测试', confidence_threshold: 0.7, retrieve_prompt: '只查公开页' },
+    { brief: '', urls: [] },
+    {
+      today: '2026-12-14',
+      async chat() {
+        turns += 1;
+        if (turns === 1) return { toolCalls: [{ id: '1', name: 'open_page', arguments: { url: 'https://example.com/job' } }] };
+        return {
+          content: JSON.stringify({
+            briefing: '核对完成',
+            leads: [{ company: '甲公司', summary: '招工 20 人', source_url: 'https://example.com/job', confidence: 0.9 }],
+          }),
+        };
+      },
+      async search() {
+        return { results: [] };
+      },
+      async open(url) {
+        return { url, text: '甲公司招聘 20 人' };
+      },
+      async findExisting() {
+        return [];
+      },
+    }
+  );
+  assert.equal(result.leads.length, 1);
+  assert.equal(result.leads[0].company, '甲公司');
+  assert.match(result.briefing, /核对完成/);
+});
+
+test('联网搜索不可用时，本次检索记为失败，不把空结果当成完成', async () => {
+  let turns = 0;
+  const result = await runRetrieval(
+    { name: '测试', confidence_threshold: 0.7, retrieve_prompt: '只查公开页' },
+    { brief: '', urls: [] },
+    {
+      today: '2026-12-14',
+      async chat() {
+        turns += 1;
+        return { toolCalls: [{ id: '1', name: 'search_web', arguments: { query: '德州 劳务派遣' } }] };
+      },
+      async search() {
+        return { skipped: true, reason: '联网搜索不可用：余额不足或无可用资源包', results: [] };
+      },
+      async open() {
+        return { url: '', text: '' };
+      },
+      async findExisting() {
+        return [];
+      },
+    }
+  );
+  assert.equal(turns, 1);
+  assert.equal(result.failed, true);
+  assert.match(result.reason, /余额不足/);
+  assert.equal(result.leads.length, 0);
+});

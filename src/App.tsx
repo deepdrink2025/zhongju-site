@@ -1,5 +1,5 @@
 import { useEffect, type ReactNode } from 'react';
-import { Routes, Route, Navigate, useLocation, useParams } from 'react-router-dom';
+import { Routes, Route, Navigate, Link, useLocation, useParams } from 'react-router-dom';
 import Home from './pages/Home';
 import CardPage from './pages/CardPage';
 import { AdminAuthProvider, useAuth } from './admin/auth';
@@ -16,6 +16,14 @@ import SignupEntries from './admin/pages/SignupEntries';
 import ArtifactsList from './admin/pages/ArtifactsList';
 import PublicActivityPage from './pages/PublicActivityPage';
 import Users from './admin/pages/Users';
+import CrmHome from './admin/pages/CrmHome';
+import CrmPool from './admin/pages/CrmPool';
+import CrmMine from './admin/pages/CrmMine';
+import CrmLead from './admin/pages/CrmLead';
+import CrmLeads from './admin/pages/CrmLeads';
+import CrmReview from './admin/pages/CrmReview';
+import CrmFetch from './admin/pages/CrmFetch';
+import CrmRules from './admin/pages/CrmRules';
 import { adminHome, rolesOf } from './admin/types';
 import type { Role } from './admin/types';
 
@@ -53,6 +61,13 @@ function Protected({ children, roles }: { children: ReactNode; roles?: Role[] })
   if (!user) return <Navigate to="/admin/login" replace />;
   if (roles && !roles.some((role) => rolesOf(user).includes(role))) return <Navigate to={adminHome(user)} replace />;
   return <AdminLayout>{children}</AdminLayout>;
+}
+
+/** 业务员的客户管理入口是共域中心；管理员仍看总览 */
+function CrmHomeRoute() {
+  const { user } = useAuth();
+  if (!rolesOf(user).includes('admin')) return <Navigate to="/admin/crm/pool" replace />;
+  return <CrmHome />;
 }
 
 /** 已登录时不再展示登录页 */
@@ -149,6 +164,84 @@ export default function App() {
           element={
             <Protected roles={['admin']}>
               <Users />
+            </Protected>
+          }
+        />
+        <Route
+          path="/admin/crm"
+          element={
+            <Protected roles={['admin', 'sales']}>
+              <CrmHomeRoute />
+            </Protected>
+          }
+        />
+        <Route
+          path="/admin/crm/pool"
+          element={
+            <Protected roles={['admin', 'sales']}>
+              <CrmPool />
+            </Protected>
+          }
+        />
+        <Route
+          path="/admin/crm/mine"
+          element={
+            <Protected roles={['admin', 'sales']}>
+              <CrmMine />
+            </Protected>
+          }
+        />
+        <Route
+          path="/admin/crm/leads"
+          element={
+            <Protected roles={['admin']}>
+              <CrmLeads />
+            </Protected>
+          }
+        />
+        <Route
+          path="/admin/crm/leads/:id"
+          element={
+            <Protected roles={['admin', 'sales']}>
+              <CrmLead />
+            </Protected>
+          }
+        />
+        <Route
+          path="/admin/crm/review"
+          element={
+            <Protected roles={['admin']}>
+              <CrmReview />
+            </Protected>
+          }
+        />
+        <Route
+          path="/admin/crm/fetch"
+          element={
+            <Protected roles={['admin']}>
+              <CrmFetch />
+            </Protected>
+          }
+        />
+        <Route path="/admin/crm/dynamics" element={<Navigate to="/admin/crm" replace />} />
+        <Route
+          path="/admin/*"
+          element={
+            <Protected>
+              <div className="rounded-xl bg-white p-6 text-sm text-slate-600">
+                <p>这个后台页面不存在。</p>
+                <Link to="/admin/crm" className="mt-3 inline-block text-ad-700 hover:underline">
+                  返回客户管理
+                </Link>
+              </div>
+            </Protected>
+          }
+        />
+        <Route
+          path="/admin/crm/rules"
+          element={
+            <Protected roles={['admin']}>
+              <CrmRules />
             </Protected>
           }
         />

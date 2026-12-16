@@ -240,7 +240,6 @@ export default function PromosTab({ activityId, canEdit, reload, draft, setDraft
         method: 'POST',
         body: JSON.stringify({
           title: plan?.title || '',
-          sections: plan?.sections || [],
           promos: draft,
           confirm_sensitive: confirmSensitive,
         }),
@@ -275,7 +274,7 @@ export default function PromosTab({ activityId, canEdit, reload, draft, setDraft
             <div className="text-sm font-medium text-slate-700">对外文案</div>
             <div className="text-xs text-slate-400">
               {plan ? `依据当前方案 v${plan.version}` : '还没有方案'}
-              {plan ? `（${filled}/7 段已填）` : ''}
+              {plan ? '（依据整篇方案）' : ''}
               {dirty ? ' · 有未保存修改' : ''}
             </div>
           </div>
@@ -293,10 +292,10 @@ export default function PromosTab({ activityId, canEdit, reload, draft, setDraft
         {filled === 0 && canEdit && (
           <p className="mt-2 text-xs text-slate-400">
             文案是从方案派生的——先去
-            <button className="mx-1 text-ad-700 underline-offset-2 hover:underline" onClick={() => goTab('plan')}>
+            <button className="mx-1 text-blue-700 underline-offset-2 hover:underline" onClick={() => goTab('plan')}>
               「策划」
             </button>
-            把七段写出来（至少写一段），再回来生成。
+            把方案写出来，再回来生成。
           </p>
         )}
         {pendingJob && (
@@ -327,7 +326,7 @@ export default function PromosTab({ activityId, canEdit, reload, draft, setDraft
                 </label>
                 {canEdit && ai.text && draft[p.key].trim() && (
                   <button
-                    className="text-xs text-ad-700 hover:underline"
+                    className="text-xs text-blue-700 hover:underline"
                     disabled={revJobId != null}
                     onClick={() => {
                       setRevBlock(p.key);
@@ -367,7 +366,7 @@ export default function PromosTab({ activityId, canEdit, reload, draft, setDraft
           </button>
           {canEdit && ai.text && (af.title.trim() || af.paragraphs.some((t) => t.trim())) && (
             <button
-              className="text-xs text-ad-700 hover:underline"
+              className="text-xs text-blue-700 hover:underline"
               disabled={revJobId != null}
               onClick={() => {
                 setRevBlock('article_full');

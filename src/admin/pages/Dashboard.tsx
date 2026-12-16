@@ -88,10 +88,16 @@ export default function Dashboard() {
             <p className="mt-1 text-sm text-slate-500">策划、素材、报名、总结与公开页</p>
           </Link>
         )}
+        {rolesOf(user).includes('admin') && (
+          <Link to="/admin/crm" className="rounded-xl bg-white p-5 shadow-sm transition hover:shadow-md">
+            <p className="font-semibold text-slate-900">客户管理</p>
+            <p className="mt-1 text-sm text-slate-500">共域认领、跟进结果与每日工作动态</p>
+          </Link>
+        )}
         {(rolesOf(user).includes('admin') || rolesOf(user).includes('contract_admin')) && (
           <Link to="/admin/users" className="rounded-xl bg-white p-5 shadow-sm transition hover:shadow-md">
             <p className="font-semibold text-slate-900">用户管理</p>
-            <p className="mt-1 text-sm text-slate-500">登录账号与角色（主管理员 / 合同管理员 / 活动管理员）</p>
+            <p className="mt-1 text-sm text-slate-500">登录账号与角色（主管理员 / 合同管理员 / 活动管理员 / 业务员）</p>
           </Link>
         )}
       </div>

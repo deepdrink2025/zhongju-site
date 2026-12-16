@@ -10,14 +10,15 @@ import {
   normalizePointList,
   normalizePromos,
   normalizeSections,
+  planBody,
   planStats,
   renderPlanHtml,
 } from '../src/activities/plan.js';
 import { policyKind, tidyChineseText, isUsableText } from '../src/activities/policydoc.js';
 import { tagsOf } from '../src/activities/ai.js';
-import { buildStaffRoster, rosterNames, renderStaffing, normalizeArticleFull, articleFullText, renderPromoText } from '../src/activities/plan.js';
+import { buildStaffRoster, normalizeArticleFull, articleFullText, renderPromoText } from '../src/activities/plan.js';
 
-test('方案骨架固定七段，顺序与 key 都稳定', () => {
+test('可选板块清单仍是七个，空骨架只在需要时列出', () => {
   const sections = emptySections();
   assert.equal(sections.length, 7);
   assert.deepEqual(
@@ -28,50 +29,47 @@ test('方案骨架固定七段，顺序与 key 都稳定', () => {
   assert.equal(PLAN_SECTIONS.length, 7);
 });
 
-test('段落归一化：未知 key 丢弃、重复 key 只留第一条、顺序固定、超长截断', () => {
+test('段落归一化：只保留写过的板块，空段和用不上的不补', () => {
   const out = normalizeSections([
-    { key: 'risk', content: '风险' },
+    { key: 'risk', content: '人手不足时从其他项目组调' },
     { key: 'unknown', content: '不该出现' },
     { key: 'goals', content: '  目标  ' },
     { key: 'goals', content: '第二条要被丢掉' },
-    { key: 'budget', content: 'x'.repeat(5000) },
+    { key: 'budget', content: '待报价' },
+    { key: 'agenda', content: 'x'.repeat(5000) },
     null,
     'garbage',
   ]);
   assert.deepEqual(
     out.map((s) => s.key),
-    ['background', 'goals', 'audience', 'agenda', 'staffing', 'budget', 'risk']
+    ['goals', 'agenda', 'risk']
   );
-  assert.equal(out[1].content, '目标');
-  assert.equal(out[0].content, '');
-  assert.equal(out[5].content.length, 4000);
+  assert.equal(out[0].content, '目标');
+  assert.equal(out[1].content.length, 4000);
 });
 
-test('段落归一化：非数组输入不炸，回落到空骨架', () => {
-  assert.equal(normalizeSections(null).length, 7);
-  assert.equal(normalizeSections({ background: 'x' }).every((s) => s.content === ''), true);
+test('段落归一化：非数组输入不炸，也不铺出七个空段', () => {
+  assert.equal(normalizeSections(null).length, 0);
+  assert.equal(normalizeSections({ background: 'x' }).length, 0);
 });
 
-test('完成度统计：只剩占位提示的不算填过', () => {
+test('完成度统计：只算实际写入的板块', () => {
   const st = planStats([{ key: 'goals', content: '（待填写：到场多少家）' }, { key: 'risk', content: '风险预案：人手不足时从其他项目组调' }]);
   assert.equal(st.filled, 1);
-  assert.equal(st.missing.length, 6);
+  assert.equal(st.total, 1);
+  assert.deepEqual(st.missing, []);
 });
 
-test('完成度统计：哪几段还空着要能报出来', () => {
+test('完成度统计：空段不计入', () => {
   const sections = normalizeSections([
     { key: 'background', content: '背景' },
     { key: 'goals', content: '  ' },
     { key: 'agenda', content: '议程' },
   ]);
   const st = planStats(sections);
-  assert.equal(st.total, 7);
+  assert.equal(st.total, 2);
   assert.equal(st.filled, 2);
   assert.equal(st.chars, 4);
-  assert.deepEqual(
-    st.missing.map((m) => m.key),
-    ['goals', 'audience', 'staffing', 'budget', 'risk']
-  );
 });
 
 test('政策要点：字符串/对象/去重/限 12 条', () => {
@@ -96,18 +94,33 @@ test('对外文案：四种形态固定，缺的补空串', () => {
   assert.equal(Object.keys(emptyPromos()).length, 4);
 });
 
-test('模型输出归一化：sections 支持对象与数组两种形态', () => {
+test('旧分段拼成整篇时去掉段首的板块标题', () => {
+  const body = planBody([
+    { key: 'goals', content: '目标与指标：\n1. 到场率：80%' },
+    { key: 'audience', content: '对象：面向用工单位 HR' },
+    { key: 'budget', content: '场地费用：预计5000元' },
+  ]);
+  assert.equal(body.includes('目标与指标'), false);
+  assert.equal(body.includes('对象：'), false);
+  assert.ok(body.includes('1. 到场率：80%'));
+  assert.ok(body.includes('面向用工单位 HR'));
+  assert.ok(body.includes('场地费用：预计5000元'));
+});
+
+test('模型输出归一化：无论按段还是整篇，都收成一篇正文', () => {
   const a = normalizePlan({ title: '方案 A', sections: { background: '背景', agenda: ['09:00 签到', '10:00 开始'] } }, { title: '活动' });
   assert.equal(a.title, '方案 A');
-  assert.equal(a.sections.find((s) => s.key === 'background').content, '背景');
-  assert.equal(a.sections.find((s) => s.key === 'agenda').content, '09:00 签到\n10:00 开始');
+  assert.equal(a.sections.length, 1);
+  assert.equal(a.sections[0].key, 'article');
+  assert.ok(a.sections[0].content.includes('背景'));
+  assert.ok(a.sections[0].content.includes('09:00 签到'));
 
-  const b = normalizePlan({ sections: [{ key: 'risk', content: '风险' }] }, { title: '招聘会' });
+  const b = normalizePlan({ body: '这是一整篇方案。' }, { title: '招聘会' });
   assert.equal(b.title, '招聘会策划方案');
-  assert.equal(b.sections.find((s) => s.key === 'risk').content, '风险');
+  assert.equal(b.sections[0].content, '这是一整篇方案。');
 
   const c = normalizePlan(null, {});
-  assert.equal(c.sections.length, 7);
+  assert.equal(c.sections.length, 0);
   assert.ok(c.title.includes('策划方案'));
 });
 
@@ -124,14 +137,12 @@ test('无 AI 降级骨架：已知信息先填进去，空段落带提示', () =
   );
   assert.equal(plan.fallback, true);
   assert.ok(plan.title.includes('灵活用工合规沙龙'));
-  const bg = plan.sections.find((s) => s.key === 'background');
-  assert.ok(bg.content.includes('参会对象限用工单位 HR'));
-  assert.ok(bg.content.includes('办法第 5 条'));
-  const audience = plan.sections.find((s) => s.key === 'audience');
-  assert.ok(audience.content.includes('产业园 3 楼'));
-  assert.ok(audience.content.includes('2026-11-26 至 2026-11-27'));
-  const budget = plan.sections.find((s) => s.key === 'budget');
-  assert.equal(budget.content, '', '没有信息就留空，不塞占位文字');
+  assert.equal(plan.sections.length, 1);
+  assert.equal(plan.sections[0].key, 'article');
+  assert.ok(plan.sections[0].content.includes('参会对象限用工单位 HR'));
+  assert.ok(plan.sections[0].content.includes('办法第 5 条'));
+  assert.ok(plan.sections[0].content.includes('产业园 3 楼'));
+  assert.ok(plan.sections[0].content.includes('2026-11-26 至 2026-11-27'));
 });
 
 test('方案 HTML：文本转义、段落顺序、导出模式带 Word 页边距', () => {
@@ -151,11 +162,23 @@ test('方案 HTML：文本转义、段落顺序、导出模式带 Word 页边距
   assert.ok(html.includes('第二行'));
   assert.ok(html.includes('政策口径'));
   assert.ok(html.includes('@page'));
-  assert.ok(html.indexOf('背景与依据') < html.indexOf('流程议程'));
+  assert.ok(!html.includes('目标与指标'));
+  assert.ok(!html.includes('风险预案'));
 
-  const preview = renderPlanHtml({ activity: {}, plan: { sections: [] }, mode: 'preview' });
-  assert.ok(!preview.includes('@page'));
-  assert.ok(preview.includes('风险预案'));
+  const ordered = renderPlanHtml({
+    activity: {},
+    plan: {
+      sections: [
+        { key: 'agenda', content: '09:00 签到' },
+        { key: 'background', content: '为什么办' },
+      ],
+    },
+    mode: 'preview',
+  });
+  assert.ok(ordered.includes('09:00 签到'));
+  assert.ok(ordered.includes('为什么办'));
+  assert.ok(!ordered.includes('背景与依据'));
+  assert.ok(!ordered.includes('风险预案'));
 });
 
 test('政策文件类型识别', () => {
@@ -196,95 +219,6 @@ test('人员名单：直接收姓名列表，去重去空，不再依赖用户�
   assert.equal(text, '· 张三\n· 李四\n· 赵六');
   assert.equal(buildStaffRoster({ names: [] }), '');
   assert.equal(buildStaffRoster({}), '');
-});
-
-test('rosterNames：反解白名单，兼容裸姓名行与带括号说明的行', () => {
-  const roster = buildStaffRoster({ names: ['张三', '李四', '王五'] });
-  assert.deepEqual(rosterNames(roster).sort(), ['张三', '李四', '王五'].sort());
-  assert.deepEqual(rosterNames('· 主管理员（活动负责人，总协调）\n· 李红').sort(), ['主管理员', '李红'].sort());
-  assert.deepEqual(rosterNames(''), []);
-});
-
-test('renderStaffing：名单外的人名替换/闲置的人补空岗，物料单独一行', () => {
-  const text = renderStaffing({
-    assignments: [
-      { job: '签到与引导', person: '张三' },
-      { job: '摄影摄像', person: '赵六' },
-      { job: '现场秩序', person: '' },
-      { job: '', person: '李四' },
-    ],
-    materials: ' 签到表、培训手册 ',
-    roster: ['张三', '李四'],
-  });
-  assert.ok(text.includes('· 签到与引导：张三'));
-  assert.ok(!text.includes('赵六'));
-  assert.ok(text.includes('所需物料：签到表、培训手册'));
-});
-
-test('renderStaffing：活全塞给一个人时，多余的匀给闲置的人', () => {
-  const text = renderStaffing({
-    assignments: [
-      { job: '签到', person: '主管理员' },
-      { job: '主持', person: '主管理员' },
-      { job: '物料', person: '主管理员' },
-      { job: '秩序', person: '主管理员' },
-    ],
-    materials: '',
-    roster: ['主管理员', '李红', '王强'],
-  });
-  assert.ok(text.includes('· 签到：主管理员'));
-  assert.ok(text.includes('· 主持：李红') || text.includes('· 主持：王强'));
-  assert.ok(text.includes('· 秩序：主管理员') || text.includes('· 秩序：李红') || text.includes('· 秩序：王强'));
-  assert.equal(text.includes('待确认'), false);
-  // 三个岗位没有全部落在同一个人身上
-  const assigned = [...text.matchAll(/：([^\n]+)$/gm)].map((m) => m[1]);
-  assert.ok(new Set(assigned).size >= 2);
-});
-
-test('renderStaffing：名单只有一个人时，多岗位都给他，不用待确认', () => {
-  const text = renderStaffing({
-    assignments: [
-      { job: '签到', person: '' },
-      { job: '主持', person: '张三' },
-    ],
-    materials: '',
-    roster: ['张三'],
-  });
-  assert.ok(text.includes('· 签到：张三'));
-  assert.ok(text.includes('· 主持：张三'));
-  assert.equal(text.includes('待确认'), false);
-});
-
-test('renderStaffing：名单非空时每个岗位都落到人名，最闲的人兜底', () => {
-  const text = renderStaffing({
-    assignments: [
-      { job: '签到', person: '张三' },
-      { job: '外请讲师对接', person: '' },
-    ],
-    materials: '',
-    roster: ['张三', '李红', '王强'],
-  });
-  assert.ok(text.includes('· 签到：张三'));
-  assert.ok(/· 外请讲师对接：(李红|王强)/.test(text));
-  assert.equal(text.includes('待确认'), false);
-});
-
-test('renderStaffing：名单为空时才写待确认', () => {
-  const text = renderStaffing({
-    assignments: [
-      { job: '签到', person: '' },
-      { job: '主持', person: '张三' },
-    ],
-    materials: '',
-    roster: [],
-  });
-  assert.ok(text.includes('· 签到：待确认'));
-  assert.ok(text.includes('· 主持：待确认'));
-});
-
-test('renderStaffing：空输入不崩', () => {
-  assert.equal(renderStaffing({}), '');
-  assert.equal(renderStaffing({ assignments: null, materials: '' }), '');
 });
 
 test('normalizePromos：嵌套对象不再变成 [object Object]', () => {

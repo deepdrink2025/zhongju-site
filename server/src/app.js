@@ -8,6 +8,7 @@ import { createContractRouter } from './contracts/router.js';
 import { createActivityRouter } from './activities/router.js';
 import { createSignupRouter } from './activities/signupRouter.js';
 import { createPlanRouter } from './activities/planRouter.js';
+import { createCrmRouter } from './crm/router.js';
 import * as auth from './auth.js';
 import { hashPassword, verifyPassword, TOKEN_EXPIRE_HOURS, parseRoles, hasRole } from './contracts/util.js';
 
@@ -370,6 +371,9 @@ export function createApp({
   app.use('/api/activity', createSignupRouter(pool, { filesDir: process.env.FILES_DIR }));
   // 策划子模块，同上
   app.use('/api/activity', createPlanRouter(pool, { filesDir: process.env.FILES_DIR }));
+
+  // 共域客户管理：业务员认领、跟进，管理员看每日动态与采集
+  app.use('/api/crm', createCrmRouter(pool));
 
   app.use((_req, _res, next) => next(error(404, 'not_found')));
   app.use((err, _req, res, _next) => {

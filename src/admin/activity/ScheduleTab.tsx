@@ -214,13 +214,13 @@ export default function ScheduleTab({ data, reload, canEdit, onPreview, onOpenAr
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex overflow-hidden rounded-lg border border-slate-200">
             <button
-              className={`px-3 py-1.5 text-sm ${mode === 'week' ? 'bg-ad-50 text-ad-700' : 'text-slate-600 hover:bg-slate-50'}`}
+              className={`px-3 py-1.5 text-sm ${mode === 'week' ? 'bg-blue-50 text-blue-700' : 'text-slate-600 hover:bg-slate-50'}`}
               onClick={() => setMode('week')}
             >
               周历
             </button>
             <button
-              className={`px-3 py-1.5 text-sm ${mode === 'list' ? 'bg-ad-50 text-ad-700' : 'text-slate-600 hover:bg-slate-50'}`}
+              className={`px-3 py-1.5 text-sm ${mode === 'list' ? 'bg-blue-50 text-blue-700' : 'text-slate-600 hover:bg-slate-50'}`}
               onClick={() => setMode('list')}
             >
               全部
@@ -343,7 +343,7 @@ export default function ScheduleTab({ data, reload, canEdit, onPreview, onOpenAr
                         {art ? <span className="text-xs text-emerald-600">v{art.version}</span> : <span className="text-xs text-slate-400">未生成</span>}
                       </td>
                       <td className="py-2">
-                        <button className="text-xs text-ad-700 hover:underline" onClick={(e) => { e.stopPropagation(); onSelectDay(d.id); }}>
+                        <button className="text-xs text-blue-700 hover:underline" onClick={(e) => { e.stopPropagation(); onSelectDay(d.id); }}>
                           查看
                         </button>
                       </td>
@@ -431,7 +431,7 @@ export default function ScheduleTab({ data, reload, canEdit, onPreview, onOpenAr
           <div className="mt-3 flex flex-wrap gap-3 text-[11px] text-slate-400">
             <span>整场共有 {totalAssets} 份素材</span>
             {canEdit && totalAssets > 0 && (
-              <button className="text-ad-700 hover:underline" onClick={() => goTab('artifacts')}>
+              <button className="text-blue-700 hover:underline" onClick={() => goTab('artifacts')}>
                 生成整场总览 →
               </button>
             )}

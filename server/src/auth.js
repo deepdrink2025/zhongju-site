@@ -7,7 +7,7 @@
 import crypto from 'node:crypto';
 import { sha256, verifyPassword, TOKEN_EXPIRE_HOURS, ROLES, parseRoles, hasAnyRole } from './contracts/util.js';
 
-export const LOGIN_ROLES = ROLES; // 主管理员、合同管理员、活动管理员均可登录
+export const LOGIN_ROLES = ROLES; // 主管理员、合同管理员、活动管理员、业务员均可登录
 
 const WINDOW = 10 * 60 * 1000;
 const MAX_FAILS = Number(process.env.LOGIN_LIMIT || 10);
