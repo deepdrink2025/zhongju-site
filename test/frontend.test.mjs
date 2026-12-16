@@ -191,6 +191,15 @@ test('后台各页面模块可加载（统一后台路由齐全）', async () =>
     '/src/admin/pages/Contracts.tsx',
     '/src/admin/pages/ContractDetail.tsx',
     '/src/admin/pages/Users.tsx',
+    '/src/admin/pages/CrmHome.tsx',
+    '/src/admin/pages/CrmPool.tsx',
+    '/src/admin/pages/CrmLead.tsx',
+    '/src/admin/pages/CrmLeads.tsx',
+    '/src/admin/pages/CrmReview.tsx',
+    '/src/admin/pages/CrmFetch.tsx',
+    '/src/admin/pages/CrmMine.tsx',
+    '/src/admin/pages/CrmRules.tsx',
+
     '/src/admin/components/Layout.tsx',
     '/src/admin/components/ContractForm.tsx',
   ]) {

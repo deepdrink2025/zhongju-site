@@ -1,31 +1,32 @@
-import { useEffect, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, type ReactNode } from 'react';
 import { Routes, Route, Navigate, Link, useLocation, useParams } from 'react-router-dom';
 import Home from './pages/Home';
 import CardPage from './pages/CardPage';
 import { AdminAuthProvider, useAuth } from './admin/auth';
 import AdminLayout from './admin/components/Layout';
 import Login from './admin/pages/Login';
-import Dashboard from './admin/pages/Dashboard';
-import Cards from './admin/pages/Cards';
-import Contracts from './admin/pages/Contracts';
-import ContractDetail from './admin/pages/ContractDetail';
-import Activities from './admin/pages/Activities';
-import ActivityDetail from './admin/pages/ActivityDetail';
 import SignupPage from './admin/pages/SignupPage';
-import SignupEntries from './admin/pages/SignupEntries';
-import ArtifactsList from './admin/pages/ArtifactsList';
 import PublicActivityPage from './pages/PublicActivityPage';
-import Users from './admin/pages/Users';
-import CrmHome from './admin/pages/CrmHome';
-import CrmPool from './admin/pages/CrmPool';
-import CrmMine from './admin/pages/CrmMine';
-import CrmLead from './admin/pages/CrmLead';
-import CrmLeads from './admin/pages/CrmLeads';
-import CrmReview from './admin/pages/CrmReview';
-import CrmFetch from './admin/pages/CrmFetch';
-import CrmRules from './admin/pages/CrmRules';
 import { adminHome, rolesOf } from './admin/types';
 import type { Role } from './admin/types';
+
+const Dashboard = lazy(() => import('./admin/pages/Dashboard'));
+const Cards = lazy(() => import('./admin/pages/Cards'));
+const Contracts = lazy(() => import('./admin/pages/Contracts'));
+const ContractDetail = lazy(() => import('./admin/pages/ContractDetail'));
+const Activities = lazy(() => import('./admin/pages/Activities'));
+const ActivityDetail = lazy(() => import('./admin/pages/ActivityDetail'));
+const SignupEntries = lazy(() => import('./admin/pages/SignupEntries'));
+const ArtifactsList = lazy(() => import('./admin/pages/ArtifactsList'));
+const Users = lazy(() => import('./admin/pages/Users'));
+const CrmHome = lazy(() => import('./admin/pages/CrmHome'));
+const CrmPool = lazy(() => import('./admin/pages/CrmPool'));
+const CrmMine = lazy(() => import('./admin/pages/CrmMine'));
+const CrmLead = lazy(() => import('./admin/pages/CrmLead'));
+const CrmLeads = lazy(() => import('./admin/pages/CrmLeads'));
+const CrmReview = lazy(() => import('./admin/pages/CrmReview'));
+const CrmFetch = lazy(() => import('./admin/pages/CrmFetch'));
+const CrmRules = lazy(() => import('./admin/pages/CrmRules'));
 
 /** 公开报名页：不走后台布局、不需要登录（转发出去的人没有账号） */
 function SignupRoute() {
@@ -60,7 +61,11 @@ function Protected({ children, roles }: { children: ReactNode; roles?: Role[] })
   }
   if (!user) return <Navigate to="/admin/login" replace />;
   if (roles && !roles.some((role) => rolesOf(user).includes(role))) return <Navigate to={adminHome(user)} replace />;
-  return <AdminLayout>{children}</AdminLayout>;
+  return (
+    <AdminLayout>
+      <Suspense fallback={<p className="p-4 text-sm text-slate-500">正在加载…</p>}>{children}</Suspense>
+    </AdminLayout>
+  );
 }
 
 /** 业务员的客户管理入口是共域中心；管理员仍看总览 */
