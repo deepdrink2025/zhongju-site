@@ -4,6 +4,7 @@
  * 用途：业务员保存后直接发到微信聊天，效果类似小程序卡片，而非一串链接。
  * 图标全部矢量绘制（电话听筒 / 微信气泡），不依赖 emoji，跨设备渲染一致。
  */
+import { company } from '../data/company';
 import type { CardData } from './cardCodec';
 
 const BRAND_500 = '#FF6B35';
@@ -176,17 +177,18 @@ export async function generatePoster(
   ctx.fill();
 
   // 头部品牌标志。字是镂空的，垫一块白底，橙渐变上也能看清。
-  const logo = await loadImage('/images/logo.png');
-  const logoH = 78;
-  const logoW = logoH * (logo.width / logo.height);
-  const logoX = 48;
-  const logoY = 28;
-  ctx.fillStyle = '#FFFFFF';
-  drawRoundRect(ctx, logoX - 10, logoY - 8, logoW + 20, logoH + 16, 18);
-  ctx.fill();
-  ctx.drawImage(logo, logoX, logoY, logoW, logoH);
-
-  const brandX = logoX + logoW + 28;
+  const logo = await loadImage(company.logo).catch(() => null);
+  let brandX = 48;
+  if (logo) {
+    const logoH = 78;
+    const logoW = logoH * (logo.width / logo.height);
+    const logoY = 28;
+    ctx.fillStyle = '#FFFFFF';
+    drawRoundRect(ctx, brandX - 10, logoY - 8, logoW + 20, logoH + 16, 18);
+    ctx.fill();
+    ctx.drawImage(logo, brandX, logoY, logoW, logoH);
+    brandX += logoW + 28;
+  }
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
   ctx.fillStyle = '#FFFFFF';

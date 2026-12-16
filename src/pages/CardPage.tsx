@@ -1,8 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { QRCodeCanvas, QRCodeSVG } from 'qrcode.react';
-import Navbar from '../components/Navbar';
-import Footer from '../components/Footer';
 import Icon from '../components/Icon';
 import { findMember, type Member } from '../data/members';
 import { company, stats } from '../data/company';
@@ -200,7 +198,6 @@ export default function CardPage() {
   if (!member) {
     return (
       <div className="flex min-h-screen flex-col bg-neutral-50">
-        <Navbar />
         <main className="flex flex-1 items-center justify-center px-4 pt-16">
           <div className="rounded-2xl bg-white p-10 text-center shadow-card">
             <p className="text-lg font-bold text-neutral-900">未找到该名片</p>
@@ -215,7 +212,6 @@ export default function CardPage() {
             </Link>
           </div>
         </main>
-        <Footer />
       </div>
     );
   }

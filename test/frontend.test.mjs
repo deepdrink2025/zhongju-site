@@ -180,6 +180,7 @@ test('裸 /card 不进入永久骨架屏', () => {
   const html = render('/card');
   assert.ok(html.includes('未找到该名片'));
   assert.ok(!html.includes('animate-pulse'));
+  assert.doesNotMatch(html, /<(?:nav|footer)\b/);
 });
 
 test('后台各页面模块可加载（统一后台路由齐全）', async () => {
