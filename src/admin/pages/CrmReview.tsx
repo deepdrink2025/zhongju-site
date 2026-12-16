@@ -1,30 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useLeadPage } from '../crm/useLeadPage';
 import { crmApi } from '../api';
 import CrmNav from '../crm/CrmNav';
-import type { CrmLead } from '../crmTypes';
 
 export default function CrmReview() {
-  const [leads, setLeads] = useState<CrmLead[]>([]);
-  const [error, setError] = useState('');
 
-  const load = useCallback(async () => {
-    try {
-      const d = await crmApi<{ leads: CrmLead[] }>('/review');
-      setLeads(d.leads);
-      setError('');
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const { leads, error, pager, reload } = useLeadPage('/review');
 
   async function act(id: number, action: 'publish' | 'discard') {
     try {
       await crmApi(`/review/${id}/${action}`, { method: 'POST', body: '{}' });
-      await load();
+      reload();
     } catch (e) {
       alert((e as Error).message);
     }
@@ -67,6 +52,7 @@ export default function CrmReview() {
           </article>
         ))}
       </div>
+      {pager}
     </div>
   );
 }

@@ -134,17 +134,20 @@ export default function CrmHome() {
 
   useEffect(() => {
     const query = admin ? `?${rangeQuery}` : '';
-    crmApi<SalesDash | AdminDash>(`/dashboard${query}`)
-      .then(setData)
-      .catch((e) => setError((e as Error).message));
-    if (!admin) return;
-    crmApi<{ people: Person[] }>(`/dynamics?${rangeQuery}`)
+    const controller = new AbortController();
+    const { signal } = controller;
+    setError('');
+    const report = (e: Error) => { if (!signal.aborted) setError(e.message); };
+    crmApi<SalesDash | AdminDash>(`/dashboard${query}`, { signal })
+      .then(value => { if (!signal.aborted) setData(value); }).catch(report);
+    if (admin) crmApi<{ people: Person[] }>(`/dynamics?${rangeQuery}`, { signal })
       .then((d) => {
+        if (signal.aborted) return;
         setPeople(d.people);
         setPicked(null);
         setEvents([]);
-      })
-      .catch((e) => setError((e as Error).message));
+      }).catch(report);
+    return () => controller.abort();
   }, [admin, rangeQuery]);
 
   async function open(person: Person) {
@@ -206,7 +209,7 @@ export default function CrmHome() {
           )}
           {data?.role === 'admin' && (
             <p className="text-sm text-slate-500">
-              认领率 {data.summary.claim_rate == null ? '—' : `${data.summary.claim_rate}%`} · 按时首联率{' '}
+              认领率 {data.summary.claim_rate == null ? '—' : `${data.summary.claim_rate}%`} · 区间内认领的按时首联率{' '}
               {data.summary.on_time_rate == null ? '—' : `${data.summary.on_time_rate}%`}
             </p>
           )}
@@ -260,11 +263,11 @@ export default function CrmHome() {
           </section>
           <div className="grid gap-4 lg:grid-cols-2">
             <section className="rounded-xl bg-white shadow-sm">
-              <h2 className="border-b border-slate-100 px-4 py-3 font-semibold">即将到期未首联</h2>
+              <h2 className="border-b border-slate-100 px-4 py-3 font-semibold">即将到期未首联 <Link className="ml-2 text-sm text-ad-600" to="/admin/crm/leads?status=claimed">查看全部</Link></h2>
               <LeadRows rows={data.pending_first} empty="没有待首联线索" />
             </section>
             <section className="rounded-xl bg-white shadow-sm">
-              <h2 className="border-b border-slate-100 px-4 py-3 font-semibold">跟进已逾期</h2>
+              <h2 className="border-b border-slate-100 px-4 py-3 font-semibold">跟进已逾期 <Link className="ml-2 text-sm text-ad-600" to="/admin/crm/leads?overdue=1">查看全部</Link></h2>
               <LeadRows rows={data.overdue} empty="没有逾期跟进" />
             </section>
           </div>

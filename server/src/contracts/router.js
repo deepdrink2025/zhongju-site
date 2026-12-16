@@ -1,3 +1,4 @@
+import { handoverLeads } from '../crm/leads.js';
 import { cloudKey, sendObject, sendWorkbook, queueRemove } from '../storage.js';
 import { withTransaction } from '../activities/access.js';
 import express from 'express';
@@ -160,11 +161,24 @@ export function createContractRouter(pool, opts = {}) {
         params.push(body.status);
       }
       if (!sets.length) return res.status(400).json({ error: '没有需要修改的字段' });
-      await pool.query(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, [...params, id]);
-      if (body.status === 'disabled') {
-        await pool.query('DELETE FROM contract_sessions WHERE user_id = ?', [id]);
-      }
-      res.json({ ok: true });
+      const transferred = await withTransaction(pool, async db => {
+        // 交接期间同时锁定双方，避免接管账号并发失去权限，按账号顺序加锁。
+        const [locked] = await db.query('SELECT id, name, role, status FROM users WHERE id IN (?) ORDER BY id FOR UPDATE',
+          [[id, req.user.id]]);
+        const current = locked.find(row => row.id === id);
+        const receiver = locked.find(row => row.id === req.user.id);
+        if (!current) throw Object.assign(new Error('用户不存在'), { status: 404 });
+        if (receiver?.status !== 'active' || !u.hasRole(receiver, 'admin')) {
+          throw Object.assign(new Error('管理员权限已变更，请刷新'), { status: 403 });
+        }
+        const removesAccess = body.status === 'disabled' || (nextRole && !u.hasAnyRole(nextRole, ['admin', 'sales']));
+        const count = removesAccess && u.hasAnyRole(current, ['admin', 'sales'])
+          ? await handoverLeads(db, id, receiver) : 0;
+        await db.query(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, [...params, id]);
+        if (body.status === 'disabled') await db.query('DELETE FROM contract_sessions WHERE user_id = ?', [id]);
+        return count;
+      });
+      res.json({ ok: true, transferred });
     } catch (e) {
       next(e);
     }

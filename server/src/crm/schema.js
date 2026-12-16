@@ -123,6 +123,32 @@ export async function ensureCrmSchema(pool) {
   await addColumn(pool, 'crm_profiles', 'retrieve_prompt', 'retrieve_prompt TEXT NULL');
   await addColumn(pool, 'crm_profiles', 'request_text', 'request_text TEXT NULL');
   await addColumn(pool, 'crm_fetch_runs', 'briefing', 'briefing TEXT NULL');
+  await pool.query(`CREATE TABLE IF NOT EXISTS crm_companies (
+    company_key VARCHAR(200) PRIMARY KEY
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS crm_lead_sources (
+    lead_id INT NOT NULL, source_url_key VARCHAR(500) NOT NULL,
+    last_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (lead_id, source_url_key)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+  await addColumn(pool, 'crm_claim_logs', 'first_due_at', 'first_due_at DATETIME NULL');
+  await addColumn(pool, 'crm_claim_logs', 'contacted_at', 'contacted_at DATETIME NULL');
+  // 历史数据仅在仍持有同一次认领且时间可核实时补录，不能把前任的业绩转给现任。
+  await pool.query(`UPDATE crm_claim_logs c JOIN crm_leads l ON c.lead_id=l.id AND c.user_id=l.owner_user_id
+    LEFT JOIN crm_claim_logs later ON later.lead_id=c.lead_id AND later.action='claim' AND later.id>c.id
+    SET c.first_due_at=l.first_contact_due_at,
+        c.contacted_at=IF(l.status <> 'claimed' AND l.first_contacted_at >= c.created_at, l.first_contacted_at, NULL)
+    WHERE c.action='claim' AND c.first_due_at IS NULL AND l.first_contact_due_at IS NOT NULL
+      AND c.created_at=l.claimed_at AND later.id IS NULL`);
+  for (const [table, name, columns] of [
+    ['crm_leads', 'idx_first_due', 'status, first_contact_due_at'],
+    ['crm_leads', 'idx_next_follow', 'next_follow_at, status'],
+    ['crm_leads', 'idx_created', 'created_at'],
+    ['crm_followups', 'idx_created', 'created_at'],
+  ]) {
+    const [rows] = await pool.query(`SHOW INDEX FROM \`${table}\` WHERE Key_name = ?`, [name]);
+    if (!rows.length) await pool.query(`ALTER TABLE \`${table}\` ADD INDEX ${name} (${columns})`);
+  }
 }
 
 async function addColumn(pool, table, column, ddl) {

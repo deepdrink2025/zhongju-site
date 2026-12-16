@@ -83,7 +83,7 @@ export default function CrmLeadPage() {
 
   const mine = Boolean(lead && lead.owner_user_id != null && user?.id != null && Number(lead.owner_user_id) === Number(user.id));
   const canFollow = Boolean(mine && lead && !['pool', 'review', 'no_need', 'invalid'].includes(lead.status));
-  const firstContact = Boolean(canFollow && lead && !followups.length);
+  const firstContact = Boolean(canFollow && lead?.status === 'claimed');
   const canReturn = Boolean(mine && lead?.status === 'claimed');
   const returnLogs = logs.filter((item) => ['sales_return', 'timeout_release', 'overdue_release', 'admin_recall'].includes(item.action));
   const records = [...followups].reverse();
@@ -167,7 +167,7 @@ export default function CrmLeadPage() {
                   退回共域
                 </button>
               )}
-              {admin && lead.owner_user_id && (
+              {admin && lead.owner_user_id && !['no_need', 'invalid', 'review'].includes(lead.status) && (
                 <button
                   className="btn-danger"
                   onClick={async () => {
@@ -184,7 +184,7 @@ export default function CrmLeadPage() {
                 </button>
               )}
             </div>
-            {admin && (
+            {admin && !['no_need', 'invalid', 'review'].includes(lead.status) && (
               <div className="flex flex-wrap items-end gap-2">
                 <div>
                   <label className="label">改派给</label>

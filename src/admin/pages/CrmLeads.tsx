@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { useLeadPage } from '../crm/useLeadPage';
+import { Link, useSearchParams } from 'react-router-dom';
 import { crmApi } from '../api';
 import CrmNav from '../crm/CrmNav';
-import { CRM_STATUS, fmtTime, type CrmLead } from '../crmTypes';
+import { CRM_STATUS, fmtTime } from '../crmTypes';
 
 const STATUS_FILTERS = [
   ['', '全部状态'],
@@ -21,33 +22,14 @@ const STATUS_FILTERS = [
 ] as const;
 
 export default function CrmLeads() {
-  const [leads, setLeads] = useState<CrmLead[]>([]);
   const [owners, setOwners] = useState<{ id: number; name: string }[]>([]);
   const [q, setQ] = useState('');
   const [owner, setOwner] = useState('');
-  const [status, setStatus] = useState('');
-  const [overdue, setOverdue] = useState(false);
-  const [error, setError] = useState('');
+  const [params] = useSearchParams();
+  const [status, setStatus] = useState(params.get('status') || '');
+  const [overdue, setOverdue] = useState(params.get('overdue') === '1');
 
-  const load = useCallback(async () => {
-    const params = new URLSearchParams();
-    if (q.trim()) params.set('q', q.trim());
-    if (owner) params.set('owner', owner);
-    if (status) params.set('status', status);
-    if (overdue) params.set('overdue', '1');
-    const query = params.toString();
-    try {
-      const d = await crmApi<{ leads: CrmLead[] }>(`/leads${query ? `?${query}` : ''}`);
-      setLeads(d.leads);
-      setError('');
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }, [q, owner, status, overdue]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const { leads, error, pager } = useLeadPage('/leads', { q: q.trim(), owner, status, overdue: overdue ? '1' : '' });
 
   useEffect(() => {
     crmApi<{ users: { id: number; name: string }[] }>('/assignees')
@@ -145,6 +127,7 @@ export default function CrmLeads() {
           </tbody>
         </table>
       </div>
+      {pager}
     </div>
   );
 }

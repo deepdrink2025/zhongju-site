@@ -22,9 +22,11 @@ export function activityEditable(user, row) {
   return hasRole(user, 'activity_admin') && row.owner_user_id === user.id;
 }
 
-export async function withTransaction(pool, operation) {
+export async function withTransaction(pool, operation, { readCommitted = false } = {}) {
   const conn = await pool.getConnection();
   try {
+    // 企业键已有唯一行锁，避免对尚不存在的需求加间隙锁，阻塞其他企业并发入库。
+    if (readCommitted) await conn.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
     await conn.beginTransaction();
     const result = await operation(conn);
     await conn.commit();

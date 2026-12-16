@@ -14,7 +14,10 @@ export default function FollowForm({
   const [next, setNext] = useState(toLocalInput());
   const [msg, setMsg] = useState('');
 
+  const [saving, setSaving] = useState(false);
   async function submit() {
+    if (busy || saving) return;
+    setSaving(true);
     setMsg('');
     try {
       await onSubmit({
@@ -27,6 +30,8 @@ export default function FollowForm({
       setReason('');
     } catch (e) {
       setMsg((e as Error).message);
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -57,7 +62,7 @@ export default function FollowForm({
         <textarea className="input min-h-20" value={note} onChange={(e) => setNote(e.target.value)} />
       </div>
       {msg && <p className="text-sm text-red-600">{msg}</p>}
-      <button className="btn-primary" disabled={busy} onClick={submit}>
+      <button className="btn-primary" disabled={busy || saving} onClick={submit}>
         保存联系结果
       </button>
     </div>

@@ -60,7 +60,7 @@ export default function UsersPage() {
   const [error, setError] = useState('');
   const [creating, setCreating] = useState(false);
   const [showLoginLogs, setShowLoginLogs] = useState(false);
-  const [form, setForm] = useState({ name: '', username: '', admin: false, contract: true, activity: false, sales: false, password: '' });
+  const [form, setForm] = useState({ name: '', username: '', admin: false, contract: false, activity: false, sales: false, password: '' });
   const [busy, setBusy] = useState(false);
   const [q, setQ] = useState('');
   const [role, setRole] = useState('');
@@ -93,7 +93,7 @@ export default function UsersPage() {
         body: JSON.stringify({ name: form.name, username: form.username, roles, password: form.password }),
       });
       setCreating(false);
-      setForm({ name: '', username: '', admin: false, contract: true, activity: false, sales: false, password: '' });
+      setForm({ name: '', username: '', admin: false, contract: false, activity: false, sales: false, password: '' });
       fetchList();
     } catch (e) {
       alert((e as Error).message);
@@ -132,6 +132,8 @@ export default function UsersPage() {
       window.alert('至少保留合同管理、活动管理或业务员中的一个');
       return;
     }
+    if (rolesOf(editing).some(r => r === 'admin' || r === 'sales') && !editForm.admin && !editForm.sales &&
+        !window.confirm('移除客户管理权限后，该账号在跟的线索将转给你。确认继续？')) return;
     setBusy(true);
     try {
       await api(`/users/${editing.id}`, { method: 'PATCH', body: JSON.stringify({ roles }) });
@@ -279,7 +281,7 @@ export default function UsersPage() {
                             u.id,
                             { status: u.status === 'active' ? 'disabled' : 'active' },
                             u.status === 'active'
-                              ? `确认停用「${u.name}」？该账号将无法登录。`
+                              ? `确认停用「${u.name}」？该账号将无法登录，在跟的线索将转给你。`
                               : `确认启用「${u.name}」？`
                           )
                         }

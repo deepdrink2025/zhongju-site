@@ -47,19 +47,20 @@ export function statusFromResult(result) {
   return RESULT_STATUS[result] || null;
 }
 
+const shanghaiFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: TZ,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+  weekday: 'short',
+});
+
 export function shanghaiParts(date = new Date()) {
-  const fmt = new Intl.DateTimeFormat('en-CA', {
-    timeZone: TZ,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-    weekday: 'short',
-  });
-  const parts = Object.fromEntries(fmt.formatToParts(date).map((p) => [p.type, p.value]));
+  const parts = Object.fromEntries(shanghaiFormatter.formatToParts(date).map((p) => [p.type, p.value]));
   return {
     day: `${parts.year}-${parts.month}-${parts.day}`,
     hour: Number(parts.hour),
@@ -179,9 +180,21 @@ export function maskPhone(phone) {
   const raw = String(phone || '').trim();
   if (!raw) return '';
   const digits = normalizePhone(raw);
-  if (digits.length >= 7) return `${digits.slice(0, 3)}****${digits.slice(-4)}`;
+  if (digits.length >= 11) return `${digits.slice(0, 3)}****${digits.slice(-4)}`;
+  if (digits.length >= 5) return `${digits.slice(0, 2)}****${digits.slice(-2)}`;
   if (raw.length <= 2) return '*'.repeat(raw.length);
   return `${raw.slice(0, 1)}***${raw.slice(-1)}`;
+}
+
+// 公海的自由文本也可能带着录入人粘贴的联系方式。
+export function publicText(value, lead) {
+  let text = String(value || '');
+  for (const field of [lead.phone, lead.wechat, lead.contact_name]) {
+    if (field) text = text.replaceAll(field, '***');
+  }
+  return text.replace(/[\w.+-]+@[\w.-]+\.[a-z]+/gi, '***')
+    .replace(/(?:微信号?|微号|weixin|wechat|vx)\s*[:：]?\s*[\w.-]+/gi, '微信***')
+    .replace(/\+?\d[\d\s()（）-]{5,}\d/g, '***');
 }
 
 export function maskWechat(wechat) {
@@ -191,7 +204,7 @@ export function maskWechat(wechat) {
   return `${raw.slice(0, 1)}***`;
 }
 
-export function validateFollowup(body = {}) {
+export function validateFollowup(body = {}, now = new Date()) {
   const result = String(body.result || '').trim();
   if (!RESULTS.includes(result)) return '请选择联系结果';
   const reason = String(body.reason || '').trim();
@@ -202,6 +215,7 @@ export function validateFollowup(body = {}) {
   if (NEED_NEXT.has(result)) {
     const next = body.next_follow_at ? new Date(body.next_follow_at) : null;
     if (!next || Number.isNaN(next.getTime())) return '请填写下次跟进时间';
+    if (next <= now) return '下次跟进时间必须晚于当前时间';
   }
   return null;
 }
@@ -229,7 +243,7 @@ export function parseCrmRange(query = {}, today) {
   const start = new Date(`${from}T00:00:00+08:00`);
   const endDay = new Date(`${to}T00:00:00+08:00`);
   const days = Math.round((endDay.getTime() - start.getTime()) / 86400000) + 1;
-  if (!Number.isFinite(days) || days < 1) return { error: '日期区间不正确' };
+  if (!Number.isFinite(days) || days < 1 || shanghaiParts(start).day !== from || shanghaiParts(endDay).day !== to) return { error: '日期区间不正确' };
   if (days > 366) return { error: '筛选区间不能超过 366 天' };
   return { from, to, days };
 }
@@ -239,6 +253,7 @@ export function eachDay(from, to) {
   let cursor = from;
   while (cursor <= to) {
     days.push(cursor);
+    if (cursor === to) break;
     const next = new Date(`${cursor}T12:00:00+08:00`);
     next.setTime(next.getTime() + 86400000);
     cursor = shanghaiParts(next).day;

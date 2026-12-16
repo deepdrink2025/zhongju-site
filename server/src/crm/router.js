@@ -9,17 +9,14 @@ import { withTransaction } from '../activities/access.js';
 import {
   ACTIVE_STATUSES,
   CLOSED_STATUSES,
-  DEFAULT_RULES,
   MANUAL_SOURCES,
   claimBlockReason,
-  firstContactDue,
   isOverdue,
-  maskPhone,
+  maskPhone, publicText,
   maskWechat,
   normalizeCompany,
   normalizePhone,
   normalizeRules,
-  overdueReleaseAt,
   parseCrmRange,
   parseLeadListQuery,
   eachDay,
@@ -30,6 +27,8 @@ import {
 } from './rules.js';
 import { DEFAULT_CONFIDENCE_THRESHOLD, packSourceBrief, readStoredSources, splitSourceBrief, urlKey } from './fetch.js';
 import { DEFAULT_RETRIEVE_PROMPT, optimizeRetrievePrompt, resolveRetrievePrompt } from './retrieve.js';
+import { assignLead, duplicateDemand, loadRules, lockCompany, lockOwner, logClaim, releaseIfExpired } from './leads.js';
+export { sweepExpired } from './leads.js';
 import { runProfile } from './scheduler.js';
 
 const err = (status, message) => Object.assign(new Error(message), { status });
@@ -55,17 +54,17 @@ function presentLead(lead, user, ownerName) {
   const plain = canSeeContact(user, lead);
   return {
     id: lead.id,
-    company: lead.company,
-    summary: lead.summary,
-    region: lead.region,
-    demand_type: lead.demand_type,
+    company: plain ? lead.company : publicText(lead.company, lead),
+    summary: plain ? lead.summary : publicText(lead.summary, lead),
+    region: plain ? lead.region : publicText(lead.region, lead),
+    demand_type: plain ? lead.demand_type : publicText(lead.demand_type, lead),
     contact_name: plain ? lead.contact_name : lead.contact_name ? `${String(lead.contact_name).slice(0, 1)}*` : '',
     phone: plain ? lead.phone : maskPhone(lead.phone),
     wechat: plain ? lead.wechat : maskWechat(lead.wechat),
     contact_masked: !plain,
     source_type: lead.source_type,
-    source_name: lead.source_name,
-    source_url: lead.source_url,
+    source_name: plain ? lead.source_name : publicText(lead.source_name, lead),
+    source_url: plain ? lead.source_url : '',
     excerpt: isAdmin(user) || sameUser(lead.owner_user_id, user.id) ? lead.excerpt : '',
     confidence: lead.confidence == null ? null : Number(lead.confidence),
     published_at: lead.published_at,
@@ -84,11 +83,6 @@ function presentLead(lead, user, ownerName) {
     created_at: lead.created_at,
     overdue: isOverdue(lead),
   };
-}
-
-async function loadRules(pool) {
-  const [rows] = await pool.query('SELECT * FROM crm_rules WHERE id = 1');
-  return normalizeRules(rows[0] || {}, DEFAULT_RULES);
 }
 
 async function latestNotes(pool, leadIds) {
@@ -115,80 +109,12 @@ async function ownerNames(pool, ids) {
   return new Map(rows.map((r) => [r.id, r.name]));
 }
 
-async function logClaim(conn, leadId, userId, action, detail = '') {
-  await conn.query('INSERT INTO crm_claim_logs (lead_id, user_id, action, detail) VALUES (?, ?, ?, ?)', [
-    leadId,
-    userId,
-    action,
-    String(detail || '').slice(0, 300),
-  ]);
-}
-
-export async function sweepExpired(pool, now = new Date()) {
-  const rules = await loadRules(pool);
-  const [claimed] = await pool.query(
-    "SELECT id, owner_user_id FROM crm_leads WHERE status = 'claimed' AND first_contact_due_at IS NOT NULL AND first_contact_due_at <= ?",
-    [now]
-  );
-  for (const row of claimed) {
-    await withTransaction(pool, async (conn) => {
-      const [locked] = await conn.query('SELECT * FROM crm_leads WHERE id = ? FOR UPDATE', [row.id]);
-      const lead = locked[0];
-      if (!lead || lead.status !== 'claimed' || !lead.first_contact_due_at || new Date(lead.first_contact_due_at) > now) return;
-      await conn.query(
-        `UPDATE crm_leads SET status = 'pool', owner_user_id = NULL, claimed_at = NULL, first_contact_due_at = NULL, updated_at = NOW() WHERE id = ?`,
-        [lead.id]
-      );
-      if (lead.owner_user_id) await logClaim(conn, lead.id, lead.owner_user_id, 'timeout_release', '超时未联，自动退回共域');
-    });
-  }
-
-  const [open] = await pool.query(
-    `SELECT id, owner_user_id, status, next_follow_at FROM crm_leads
-     WHERE status IN ('following','intention','appointed','paused','unreachable') AND next_follow_at IS NOT NULL`
-  );
-  for (const row of open) {
-    const releaseAt = overdueReleaseAt(row.next_follow_at, rules);
-    if (!releaseAt || releaseAt > now) continue;
-    await withTransaction(pool, async (conn) => {
-      const [locked] = await conn.query('SELECT * FROM crm_leads WHERE id = ? FOR UPDATE', [row.id]);
-      const lead = locked[0];
-      if (!lead || !ACTIVE_STATUSES.includes(lead.status) || lead.status === 'claimed') return;
-      const again = overdueReleaseAt(lead.next_follow_at, rules);
-      if (!again || again > now) return;
-      await conn.query(
-        `UPDATE crm_leads SET status = 'pool', owner_user_id = NULL, claimed_at = NULL, first_contact_due_at = NULL,
-         next_follow_at = NULL, updated_at = NOW() WHERE id = ?`,
-        [lead.id]
-      );
-      if (lead.owner_user_id) await logClaim(conn, lead.id, lead.owner_user_id, 'overdue_release', '跟进逾期，自动退回共域');
-    });
-  }
-}
-
-async function findDuplicate(pool, { companyKey, phoneKey, sourceUrlKey, excludeId }) {
-  const clauses = [];
-  const params = [];
-  if (sourceUrlKey) {
-    clauses.push('source_url_key = ?');
-    params.push(sourceUrlKey);
-  }
-  if (companyKey && phoneKey) {
-    clauses.push('(company_key = ? AND phone_key = ?)');
-    params.push(companyKey, phoneKey);
-  } else if (companyKey) {
-    clauses.push('company_key = ?');
-    params.push(companyKey);
-  }
-  if (!clauses.length) return null;
-  let sql = `SELECT * FROM crm_leads WHERE status <> 'discarded' AND (${clauses.join(' OR ')})`;
-  if (excludeId) {
-    sql += ' AND id <> ?';
-    params.push(excludeId);
-  }
-  sql += ' ORDER BY id DESC LIMIT 1';
-  const [rows] = await pool.query(sql, params);
-  return rows[0] || null;
+async function leadPage(pool, sql, params, order, query) {
+  const page = Math.min(int(query.page) || 1, 1000000);
+  const limit = Math.min(int(query.limit) || 50, 200);
+  const [[count]] = await pool.query(sql.replace('SELECT *', 'SELECT COUNT(*) AS n'), params);
+  const [rows] = await pool.query(sql + ' ORDER BY ' + order + ' LIMIT ? OFFSET ?', [...params, limit, (page - 1) * limit]);
+  return { rows, pagination: { page, limit, total: Number(count.n) } };
 }
 
 function dayRange(day) {
@@ -210,10 +136,7 @@ export function createCrmRouter(pool) {
 
   const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
-  router.use(auth, crmUser, wrap(async (_req, _res, next) => {
-    await sweepExpired(pool);
-    next();
-  }));
+  router.use(auth, crmUser);
 
   router.get('/rules', wrap(async (_req, res) => {
     res.json({ rules: await loadRules(pool) });
@@ -230,7 +153,7 @@ export function createCrmRouter(pool) {
   }));
 
   router.get('/pool', wrap(async (req, res) => {
-    const q = str(req.query.q);
+    const q = str(req.query.q).slice(0, 80);
     const source = str(req.query.source).slice(0, 120);
     const params = [];
     let sql = "SELECT * FROM crm_leads WHERE status = 'pool'";
@@ -244,13 +167,12 @@ export function createCrmRouter(pool) {
       sql += ' AND (company LIKE ? OR summary LIKE ? OR region LIKE ?)';
       params.push(`%${q}%`, `%${q}%`, `%${q}%`);
     }
-    sql += ' ORDER BY last_seen_at DESC, id DESC LIMIT 200';
-    const [rows] = await pool.query(sql, params);
+    const { rows, pagination } = await leadPage(pool, sql, params, 'last_seen_at DESC, id DESC', req.query);
     const [profileRows] = await pool.query('SELECT name FROM crm_profiles ORDER BY id DESC');
     const categories = [];
     const seen = new Set();
     for (const row of profileRows) {
-      const name = String(row.name || '').trim();
+      const name = isAdmin(req.user) ? row.name : publicText(row.name, {});
       if (!name || seen.has(name)) continue;
       seen.add(name);
       categories.push(name);
@@ -265,7 +187,7 @@ export function createCrmRouter(pool) {
     const claimedToday = Number(claimed.n);
     res.json({
       leads: rows.map((row) => presentLead(row, req.user)),
-      categories,
+      categories, pagination,
       quota: {
         daily_limit: rules.daily_limit,
         claimed_today: claimedToday,
@@ -312,11 +234,11 @@ export function createCrmRouter(pool) {
       sql += ` AND status IN (${overdueStatuses.map(() => '?').join(',')}) AND next_follow_at IS NOT NULL AND next_follow_at <= NOW()`;
       params.push(...overdueStatuses);
     }
-    sql += ' ORDER BY COALESCE(last_follow_at, updated_at, created_at) DESC, id DESC LIMIT 300';
-    const [rows] = await pool.query(sql, params);
+    const { rows, pagination } = await leadPage(pool, sql, params, 'COALESCE(last_follow_at, updated_at, created_at) DESC, id DESC', req.query);
     const names = await ownerNames(pool, rows.map((row) => row.owner_user_id));
     const notes = await latestNotes(pool, rows.map((row) => row.id));
     res.json({
+      pagination,
       leads: rows.map((row) => {
         const note = notes.get(row.id);
         return {
@@ -367,33 +289,37 @@ export function createCrmRouter(pool) {
     if (!summary || summary.length > 1000) throw err(400, '请填写需求摘要');
     const phone = str(req.body?.phone).slice(0, 40);
     const sourceUrl = urlKey(req.body?.source_url);
-    const dup = await findDuplicate(pool, {
-      companyKey: normalizeCompany(company),
-      phoneKey: normalizePhone(phone),
-      sourceUrlKey: sourceUrl,
-    });
-    if (dup) throw err(409, '已有相同单位或来源的线索，未重复入库');
-    const [ins] = await pool.query(
-      `INSERT INTO crm_leads
-        (company, company_key, summary, region, demand_type, contact_name, phone, phone_key, wechat, source_type, source_name, source_url, source_url_key, excerpt, status, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'admin', ?, ?, ?, ?, 'pool', ?)`,
-      [
-        company,
-        normalizeCompany(company),
-        summary,
-        str(req.body?.region).slice(0, 120),
-        str(req.body?.demand_type).slice(0, 80),
-        str(req.body?.contact_name).slice(0, 80),
-        phone,
-        normalizePhone(phone),
-        str(req.body?.wechat).slice(0, 80),
-        str(req.body?.source_name).slice(0, 120) || '管理员录入',
-        sourceUrl,
-        sourceUrl,
-        str(req.body?.excerpt).slice(0, 1000),
-        req.user.id,
-      ]
-    );
+    const companyKey = normalizeCompany(company);
+    if (str(req.body?.source_url) && !sourceUrl) throw err(400, '请填写有效的公开来源网址');
+    if (sourceUrl.length > 500) throw err(400, '来源网址过长');
+    const ins = await withTransaction(pool, async (conn) => {
+      const hits = await lockCompany(conn, companyKey);
+      if (duplicateDemand(hits, { phone_key: normalizePhone(phone), source_url_key: sourceUrl, summary, demand_type: str(req.body.demand_type).slice(0, 80) })) {
+        throw err(409, '已有相同单位的重复线索，未重复入库');
+      }
+      const [ins] = await conn.query(
+        `INSERT INTO crm_leads
+          (company, company_key, summary, region, demand_type, contact_name, phone, phone_key, wechat, source_type, source_name, source_url, source_url_key, excerpt, status, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'admin', ?, ?, ?, ?, 'pool', ?)`,
+        [
+          company,
+          normalizeCompany(company),
+          summary,
+          str(req.body?.region).slice(0, 120),
+          str(req.body?.demand_type).slice(0, 80),
+          str(req.body?.contact_name).slice(0, 80),
+          phone,
+          normalizePhone(phone),
+          str(req.body?.wechat).slice(0, 80),
+          str(req.body?.source_name).slice(0, 120) || '管理员录入',
+          sourceUrl,
+          sourceUrl,
+          str(req.body?.excerpt).slice(0, 1000),
+          req.user.id,
+        ]
+      );
+      return ins;
+    }, { readCommitted: true });
     const [rows] = await pool.query('SELECT * FROM crm_leads WHERE id = ?', [ins.insertId]);
     res.json({ lead: presentLead(rows[0], req.user) });
   }));
@@ -411,22 +337,19 @@ export function createCrmRouter(pool) {
     if (followErr) throw err(400, followErr);
     const phone = str(req.body?.phone).slice(0, 40);
     const companyKey = normalizeCompany(company);
-    const [hits] = await pool.query(
-      "SELECT * FROM crm_leads WHERE company_key = ? AND status <> 'discarded' ORDER BY id DESC LIMIT 5",
-      [companyKey]
-    );
-    const poolHit = hits.find((row) => row.status === 'pool');
-    if (poolHit) throw err(409, '共域里已有这家单位，请直接去认领');
-    const other = hits.find((row) => row.owner_user_id && !sameUser(row.owner_user_id, req.user.id) && ACTIVE_STATUSES.includes(row.status));
-    if (other) throw err(409, '已有同事在跟');
-    const mine = hits.find((row) => sameUser(row.owner_user_id, req.user.id) && ACTIVE_STATUSES.includes(row.status));
-    if (mine) throw err(409, '你已经在跟这家单位');
-    if (hits.some((row) => row.status === 'review')) throw err(409, '这家单位的线索还在待审');
-
-    const status = statusFromResult(req.body.result);
+    const status = statusFromResult(str(req.body.result));
     const nextFollow = req.body.next_follow_at ? new Date(req.body.next_follow_at) : null;
     const closed = CLOSED_STATUSES.includes(status);
     const leadId = await withTransaction(pool, async (conn) => {
+      await lockOwner(conn, req.user.id);
+      const hits = await lockCompany(conn, companyKey);
+      const poolHit = hits.find((row) => row.status === 'pool');
+      if (poolHit) throw err(409, '共域里已有这家单位，请直接去认领');
+      const other = hits.find((row) => row.owner_user_id && !sameUser(row.owner_user_id, req.user.id) && ACTIVE_STATUSES.includes(row.status));
+      if (other) throw err(409, '已有同事在跟');
+      const mine = hits.find((row) => sameUser(row.owner_user_id, req.user.id) && ACTIVE_STATUSES.includes(row.status));
+      if (mine) throw err(409, '你已经在跟这家单位');
+      if (hits.some((row) => row.status === 'review')) throw err(409, '这家单位的线索还在待审');
       const [ins] = await conn.query(
         `INSERT INTO crm_leads
           (company, company_key, summary, region, demand_type, contact_name, phone, phone_key, wechat, source_type, source_name, excerpt, status, owner_user_id, claimed_at, first_contacted_at, next_follow_at, last_follow_at, last_result, created_by)
@@ -443,20 +366,20 @@ export function createCrmRouter(pool) {
           str(req.body?.wechat).slice(0, 80),
           sourceName === '其他' ? `其他：${sourceNote}`.slice(0, 120) : sourceName,
           str(req.body?.excerpt).slice(0, 1000),
-          closed ? status : status,
+          status,
           req.user.id,
           closed ? null : nextFollow,
-          req.body.result,
+          str(req.body.result),
           req.user.id,
         ]
       );
       await conn.query(
         'INSERT INTO crm_followups (lead_id, user_id, result, note, reason, next_follow_at) VALUES (?, ?, ?, ?, ?, ?)',
-        [ins.insertId, req.user.id, req.body.result, str(req.body?.note).slice(0, 1000), str(req.body?.reason).slice(0, 200), closed ? null : nextFollow]
+        [ins.insertId, req.user.id, str(req.body.result), str(req.body?.note).slice(0, 1000), str(req.body?.reason).slice(0, 200), closed ? null : nextFollow]
       );
       await logClaim(conn, ins.insertId, req.user.id, 'manual_create', sourceName);
       return ins.insertId;
-    });
+    }, { readCommitted: true });
     const [rows] = await pool.query('SELECT * FROM crm_leads WHERE id = ?', [leadId]);
     res.json({ lead: presentLead(rows[0], req.user, req.user.name) });
   }));
@@ -465,9 +388,9 @@ export function createCrmRouter(pool) {
     const id = int(req.params.id);
     if (!id) throw err(400, '参数不合法');
     const rules = await loadRules(pool);
-    const today = shanghaiParts().day;
-    const [start, end] = dayRange(today);
     const lead = await withTransaction(pool, async (conn) => {
+      const owner = await lockOwner(conn, req.user.id);
+      const [start, end] = dayRange(shanghaiParts().day);
       const [locked] = await conn.query('SELECT * FROM crm_leads WHERE id = ? FOR UPDATE', [id]);
       const row = locked[0];
       if (!row || row.status !== 'pool') throw err(409, '这条线索当前不能认领');
@@ -475,12 +398,18 @@ export function createCrmRouter(pool) {
         "SELECT COUNT(*) AS n FROM crm_claim_logs WHERE user_id = ? AND action = 'claim' AND created_at >= ? AND created_at < ?",
         [req.user.id, start, end]
       );
-      const [pending] = await conn.query("SELECT COUNT(*) AS n FROM crm_leads WHERE owner_user_id = ? AND status = 'claimed'", [req.user.id]);
       const [owned] = await conn.query(
-        `SELECT status, next_follow_at FROM crm_leads WHERE owner_user_id = ? AND status IN (${ACTIVE_STATUSES.map(() => '?').join(',')})`,
-        [req.user.id, ...ACTIVE_STATUSES]
+        `SELECT id, owner_user_id, status, first_contact_due_at, next_follow_at FROM crm_leads
+         WHERE owner_user_id = ? AND status IN (?) AND (status = 'claimed' OR next_follow_at <= NOW()) FOR UPDATE`,
+        [req.user.id, ACTIVE_STATUSES]
       );
-      const overdueCount = owned.filter((item) => isOverdue(item)).length;
+      let overdueCount = 0;
+      let pendingFirst = 0;
+      for (const item of owned) {
+        if (await releaseIfExpired(conn, item, rules)) continue;
+        if (item.status === 'claimed') pendingFirst++;
+        else if (isOverdue(item)) overdueCount++;
+      }
       const [cool] = await conn.query(
         `SELECT id FROM crm_claim_logs WHERE lead_id = ? AND user_id = ? AND action IN ('timeout_release','overdue_release','admin_recall','sales_return') AND created_at >= DATE_SUB(NOW(), INTERVAL ? DAY) LIMIT 1`,
         [id, req.user.id, rules.cooldown_days]
@@ -488,20 +417,15 @@ export function createCrmRouter(pool) {
       const reason = claimBlockReason({
         rules,
         claimsToday: Number(claimRows[0].n),
-        pendingFirst: Number(pending[0].n),
+        pendingFirst,
         overdueCount,
         cooling: rules.cooldown_days > 0 && cool.length > 0,
       });
       if (reason) throw err(409, reason);
-      const due = firstContactDue(new Date(), rules);
-      await conn.query(
-        `UPDATE crm_leads SET status = 'claimed', owner_user_id = ?, claimed_at = NOW(), first_contact_due_at = ?, next_follow_at = NULL, updated_at = NOW() WHERE id = ?`,
-        [req.user.id, due, id]
-      );
-      await logClaim(conn, id, req.user.id, 'claim', '认领');
+      await assignLead(conn, row, owner, rules, '认领');
       const [fresh] = await conn.query('SELECT * FROM crm_leads WHERE id = ?', [id]);
       return fresh[0];
-    });
+    }, { readCommitted: true });
     res.json({ lead: presentLead(lead, req.user, req.user.name) });
   }));
 
@@ -510,9 +434,10 @@ export function createCrmRouter(pool) {
     if (!id) throw err(400, '参数不合法');
     const followErr = validateFollowup(req.body || {});
     if (followErr) throw err(400, followErr);
-    const status = statusFromResult(req.body.result);
+    const status = statusFromResult(str(req.body.result));
     const closed = CLOSED_STATUSES.includes(status);
     const nextFollow = closed ? null : new Date(req.body.next_follow_at);
+    const rules = await loadRules(pool);
     const lead = await withTransaction(pool, async (conn) => {
       const [locked] = await conn.query('SELECT * FROM crm_leads WHERE id = ? FOR UPDATE', [id]);
       const row = locked[0];
@@ -520,51 +445,63 @@ export function createCrmRouter(pool) {
       if (!sameUser(row.owner_user_id, req.user.id) && !isAdmin(req.user)) throw err(403, '只能更新自己认领的线索');
       if (!ACTIVE_STATUSES.includes(row.status)) throw err(409, '这条线索已经结束，不能再写跟进');
       if (isAdmin(req.user) && !sameUser(row.owner_user_id, req.user.id)) throw err(403, '管理员请先改派给自己，再写跟进');
+      if (await releaseIfExpired(conn, row, rules)) return null;
+      if (row.status === 'claimed') {
+        await conn.query(`UPDATE crm_claim_logs SET contacted_at=NOW()
+          WHERE lead_id=? AND user_id=? AND action='claim' ORDER BY id DESC LIMIT 1`, [id, req.user.id]);
+      }
       await conn.query(
         'INSERT INTO crm_followups (lead_id, user_id, result, note, reason, next_follow_at) VALUES (?, ?, ?, ?, ?, ?)',
-        [id, req.user.id, req.body.result, str(req.body?.note).slice(0, 1000), str(req.body?.reason).slice(0, 200), nextFollow]
+        [id, req.user.id, str(req.body.result), str(req.body?.note).slice(0, 1000), str(req.body?.reason).slice(0, 200), nextFollow]
       );
       await conn.query(
-        `UPDATE crm_leads SET status = ?, first_contacted_at = COALESCE(first_contacted_at, NOW()), last_follow_at = NOW(), last_result = ?, next_follow_at = ?, updated_at = NOW() WHERE id = ?`,
-        [status, req.body.result, nextFollow, id]
+        `UPDATE crm_leads SET status = ?, first_contacted_at = IF(? = 'claimed', NOW(), COALESCE(first_contacted_at, NOW())), last_follow_at = NOW(), last_result = ?, next_follow_at = ?, updated_at = NOW() WHERE id = ?`,
+        [status, row.status, str(req.body.result), nextFollow, id]
       );
       const [fresh] = await conn.query('SELECT * FROM crm_leads WHERE id = ?', [id]);
       return fresh[0];
     });
+    if (!lead) throw err(409, '线索已超时退回，请刷新');
     res.json({ lead: presentLead(lead, req.user, req.user.name) });
   }));
 
   router.post('/leads/:id/return', wrap(async (req, res) => {
     const id = int(req.params.id);
     if (!id) throw err(400, '参数不合法');
-    await withTransaction(pool, async (conn) => {
+    const rules = await loadRules(pool);
+    const released = await withTransaction(pool, async (conn) => {
       const [locked] = await conn.query('SELECT * FROM crm_leads WHERE id = ? FOR UPDATE', [id]);
       const row = locked[0];
       if (!row) throw err(404, '线索不存在');
       if (!sameUser(row.owner_user_id, req.user.id)) throw err(403, '只能退回自己认领的线索');
       if (row.status !== 'claimed') throw err(409, '已经写过联系结果的线索不能按未联系退回');
+      if (await releaseIfExpired(conn, row, rules)) return true;
       await conn.query(
-        `UPDATE crm_leads SET status = 'pool', owner_user_id = NULL, claimed_at = NULL, first_contact_due_at = NULL, next_follow_at = NULL, updated_at = NOW() WHERE id = ?`,
+        `UPDATE crm_leads SET status = 'pool', owner_user_id = NULL, claimed_at = NULL, first_contact_due_at = NULL, first_contacted_at = NULL, next_follow_at = NULL, updated_at = NOW() WHERE id = ?`,
         [id]
       );
       await logClaim(conn, id, req.user.id, 'sales_return', `${req.user.name} 认领后未联系，退回共域`);
     });
+    if (released) throw err(409, '线索已超时退回，请刷新');
     res.json({ ok: true });
   }));
 
   router.post('/leads/:id/recall', adminOnly, wrap(async (req, res) => {
     const id = int(req.params.id);
     if (!id) throw err(400, '参数不合法');
-    await withTransaction(pool, async (conn) => {
+    const rules = await loadRules(pool);
+    const released = await withTransaction(pool, async (conn) => {
       const [locked] = await conn.query('SELECT * FROM crm_leads WHERE id = ? FOR UPDATE', [id]);
       const row = locked[0];
       if (!row || !ACTIVE_STATUSES.includes(row.status)) throw err(409, '这条线索当前不能收回');
+      if (await releaseIfExpired(conn, row, rules)) return true;
       await conn.query(
-        `UPDATE crm_leads SET status = 'pool', owner_user_id = NULL, claimed_at = NULL, first_contact_due_at = NULL, next_follow_at = NULL, updated_at = NOW() WHERE id = ?`,
+        `UPDATE crm_leads SET status = 'pool', owner_user_id = NULL, claimed_at = NULL, first_contact_due_at = NULL, first_contacted_at = NULL, next_follow_at = NULL, updated_at = NOW() WHERE id = ?`,
         [id]
       );
       if (row.owner_user_id) await logClaim(conn, id, row.owner_user_id, 'admin_recall', `管理员 ${req.user.name} 收回`);
     });
+    if (released) throw err(409, '线索已超时退回，请刷新');
     res.json({ ok: true });
   }));
 
@@ -572,25 +509,16 @@ export function createCrmRouter(pool) {
     const id = int(req.params.id);
     const userId = int(req.body?.user_id);
     if (!id || !userId) throw err(400, '请选择改派对象');
-    const [users] = await pool.query("SELECT id, name, role, status FROM users WHERE id = ? LIMIT 1", [userId]);
-    const target = users[0];
-    if (!target || target.status !== 'active') throw err(400, '目标账号不存在或已停用');
-    const roles = parseRoles(target.role);
-    if (!roles.includes('admin') && !roles.includes('sales')) throw err(400, '只能改派给业务员或主管理员');
     const rules = await loadRules(pool);
-    await withTransaction(pool, async (conn) => {
+    const released = await withTransaction(pool, async (conn) => {
+      const target = await lockOwner(conn, userId);
       const [locked] = await conn.query('SELECT * FROM crm_leads WHERE id = ? FOR UPDATE', [id]);
       const row = locked[0];
       if (!row || (!ACTIVE_STATUSES.includes(row.status) && row.status !== 'pool')) throw err(409, '这条线索当前不能改派');
-      const due = row.status === 'claimed' || row.status === 'pool' ? firstContactDue(new Date(), rules) : row.first_contact_due_at;
-      const nextStatus = row.first_contacted_at && row.status !== 'pool' && row.status !== 'claimed' ? row.status : 'claimed';
-      await conn.query(
-        `UPDATE crm_leads SET status = ?, owner_user_id = ?, claimed_at = NOW(), first_contact_due_at = ?, updated_at = NOW() WHERE id = ?`,
-        [nextStatus === 'claimed' ? 'claimed' : row.status, userId, nextStatus === 'claimed' ? due : row.first_contact_due_at, id]
-      );
-      if (row.owner_user_id) await logClaim(conn, id, row.owner_user_id, 'reassign', `改派给 ${target.name}`);
-      await logClaim(conn, id, userId, 'claim', `管理员改派`);
+      if (await releaseIfExpired(conn, row, rules)) return true;
+      await assignLead(conn, row, target, rules, '管理员改派');
     });
+    if (released) throw err(409, '线索已超时退回，请刷新');
     res.json({ ok: true });
   }));
 
@@ -610,7 +538,6 @@ export function createCrmRouter(pool) {
     const today = shanghaiParts().day;
     const range = isAdmin(req.user) ? parseCrmRange(req.query, today) : { from: today, to: today, days: 1 };
     if (range.error) throw err(400, range.error);
-    const day = range.from;
     const [start] = dayRange(range.from);
     const end = dayRange(range.to)[1];
     if (!isAdmin(req.user)) {
@@ -630,23 +557,21 @@ export function createCrmRouter(pool) {
       });
       return;
     }
-    const [[poolCount]] = await pool.query("SELECT COUNT(*) AS n FROM crm_leads WHERE status = 'pool'");
-    const [[reviewCount]] = await pool.query("SELECT COUNT(*) AS n FROM crm_leads WHERE status = 'review'");
-    const [[inflow]] = await pool.query('SELECT COUNT(*) AS n FROM crm_leads WHERE created_at >= ? AND created_at < ? AND source_type <> \'manual\'', [start, end]);
-    const [[claims]] = await pool.query("SELECT COUNT(*) AS n FROM crm_claim_logs WHERE action = 'claim' AND created_at >= ? AND created_at < ?", [start, end]);
-    const [[onTime]] = await pool.query(
-      `SELECT COUNT(*) AS n FROM crm_leads WHERE first_contacted_at >= ? AND first_contacted_at < ? AND claimed_at IS NOT NULL AND first_contact_due_at IS NOT NULL AND first_contacted_at <= first_contact_due_at`,
-      [start, end]
+    const [[claims]] = await pool.query(
+      `SELECT COUNT(*) AS n, COUNT(IF(contacted_at <= first_due_at, 1, NULL)) AS on_time
+       FROM crm_claim_logs WHERE action = 'claim' AND created_at >= ? AND created_at < ?`, [start, end]
     );
+    const overdueWhere = "status IN (?) AND next_follow_at <= NOW()";
+    const followStatuses = ACTIVE_STATUSES.filter(status => status !== 'claimed');
+    const [[overdue]] = await pool.query(`SELECT COUNT(*) AS n FROM crm_leads WHERE ${overdueWhere}`, [followStatuses]);
     const [pending] = await pool.query(
       "SELECT * FROM crm_leads WHERE status = 'claimed' ORDER BY first_contact_due_at ASC LIMIT 50"
     );
     const [open] = await pool.query(
-      `SELECT * FROM crm_leads WHERE status IN ('following','intention','appointed','paused','unreachable') AND next_follow_at IS NOT NULL AND next_follow_at <= NOW() ORDER BY next_follow_at ASC LIMIT 50`
+      `SELECT * FROM crm_leads WHERE ${overdueWhere} ORDER BY next_follow_at, id LIMIT 50`, [followStatuses]
     );
     const names = await ownerNames(pool, [...pending, ...open].map((row) => row.owner_user_id));
     const claimN = Number(claims.n);
-    const overdueRows = open.filter((row) => isOverdue(row));
     const [statusRows] = await pool.query(
       "SELECT status, COUNT(*) AS n FROM crm_leads WHERE status <> 'discarded' GROUP BY status"
     );
@@ -657,42 +582,34 @@ export function createCrmRouter(pool) {
       `SELECT COUNT(*) AS n FROM crm_leads WHERE status IN ('no_need','invalid') AND last_follow_at >= ? AND last_follow_at < ?`,
       [start, end]
     );
-    const trend = [];
-    for (const pointDay of eachDay(range.from, range.to)) {
-      const [pointStart, pointEnd] = dayRange(pointDay);
-      const [[pointIn]] = await pool.query(
-        "SELECT COUNT(*) AS n FROM crm_leads WHERE created_at >= ? AND created_at < ? AND source_type <> 'manual'",
-        [pointStart, pointEnd]
-      );
-      const [[pointClaim]] = await pool.query(
-        "SELECT COUNT(*) AS n FROM crm_claim_logs WHERE action = 'claim' AND created_at >= ? AND created_at < ?",
-        [pointStart, pointEnd]
-      );
-      const [[pointFollow]] = await pool.query(
-        'SELECT COUNT(*) AS n FROM crm_followups WHERE created_at >= ? AND created_at < ?',
-        [pointStart, pointEnd]
-      );
-      trend.push({
-        day: pointDay,
-        inflow: Number(pointIn.n),
-        claims: Number(pointClaim.n),
-        followups: Number(pointFollow.n),
-      });
+    // 数据库存 UTC，按上海自然日聚合。保持范围过滤可用索引，缺失日期在内存补零。
+    const days = new Map(eachDay(range.from, range.to).map(day => [day, { day, inflow: 0, claims: 0, followups: 0 }]));
+    for (const [key, table, filter] of [
+      ['inflow', 'crm_leads', "source_type <> 'manual'"],
+      ['claims', 'crm_claim_logs', "action = 'claim'"],
+      ['followups', 'crm_followups', '1'],
+    ]) {
+      const [counts] = await pool.query(
+        `SELECT DATE_FORMAT(DATE_ADD(created_at, INTERVAL 8 HOUR), '%Y-%m-%d') AS day_key, COUNT(*) AS n
+         FROM ${table} WHERE created_at >= ? AND created_at < ? AND ${filter} GROUP BY day_key`, [start, end]);
+      for (const row of counts) days.get(row.day_key)[key] = Number(row.n);
     }
+    const trend = [...days.values()];
+    const poolN = statusCount.pool || 0;
     res.json({
       role: 'admin',
       date: range.from,
       from: range.from,
       to: range.to,
       summary: {
-        inflow: Number(inflow.n),
-        pool: Number(poolCount.n),
-        review: Number(reviewCount.n),
+        inflow: trend.reduce((total, point) => total + point.inflow, 0),
+        pool: poolN,
+        review: statusCount.review || 0,
         claims: claimN,
-        pending_first: pending.length,
-        overdue: overdueRows.length,
-        on_time_rate: claimN ? Math.round((Number(onTime.n) / claimN) * 100) : null,
-        claim_rate: Number(poolCount.n) + claimN ? Math.round((claimN / (Number(poolCount.n) + claimN)) * 100) : null,
+        pending_first: statusCount.claimed || 0,
+        overdue: Number(overdue.n),
+        on_time_rate: claimN ? Math.round((Number(claims.on_time) / claimN) * 100) : null,
+        claim_rate: poolN + claimN ? Math.round((claimN / (poolN + claimN)) * 100) : null,
       },
       composition: [
         { key: 'pool', label: '待认领', value: statusCount.pool || 0 },
@@ -700,19 +617,18 @@ export function createCrmRouter(pool) {
         { key: 'following', label: '跟进中', value: following },
         { key: 'intention', label: '有意向', value: statusCount.intention || 0 },
         { key: 'appointed', label: '已约访', value: statusCount.appointed || 0 },
-        { key: 'overdue', label: '逾期', value: overdueRows.length },
+        { key: 'overdue', label: '逾期', value: Number(overdue.n) },
         { key: 'closed', label: range.from === range.to ? '当日结束' : '区间结束', value: Number(closed.n) },
       ],
       trend,
       pending_first: pending.map((row) => presentLead(row, req.user, names.get(row.owner_user_id))),
-      overdue: overdueRows.map((row) => presentLead(row, req.user, names.get(row.owner_user_id))),
+      overdue: open.map((row) => presentLead(row, req.user, names.get(row.owner_user_id))),
     });
   }));
 
   router.get('/dynamics', adminOnly, wrap(async (req, res) => {
     const range = parseCrmRange(req.query, shanghaiParts().day);
     if (range.error) throw err(400, range.error);
-    const day = range.from;
     const [start] = dayRange(range.from);
     const end = dayRange(range.to)[1];
     const [users] = await pool.query("SELECT id, name, role FROM users WHERE status = 'active' ORDER BY id");
@@ -737,14 +653,14 @@ export function createCrmRouter(pool) {
       [start, end]
     );
     const [onTime] = await pool.query(
-      `SELECT owner_user_id AS user_id, COUNT(*) AS n FROM crm_leads
-       WHERE first_contacted_at >= ? AND first_contacted_at < ? AND first_contact_due_at IS NOT NULL AND first_contacted_at <= first_contact_due_at
-       GROUP BY owner_user_id`,
-      [start, end]
+      `SELECT user_id, COUNT(*) AS n FROM crm_claim_logs
+       WHERE action='claim' AND created_at >= ? AND created_at < ? AND contacted_at <= first_due_at
+       GROUP BY user_id`, [start, end]
     );
-    const [owned] = await pool.query(
-      `SELECT owner_user_id, status, next_follow_at FROM crm_leads WHERE owner_user_id IS NOT NULL AND status IN (${ACTIVE_STATUSES.map(() => '?').join(',')})`,
-      ACTIVE_STATUSES
+    const [overdue] = await pool.query(
+      `SELECT owner_user_id AS user_id, COUNT(*) AS n FROM crm_leads WHERE owner_user_id IS NOT NULL
+       AND status IN (?) AND next_follow_at <= NOW() GROUP BY owner_user_id`,
+      [ACTIVE_STATUSES.filter(status => status !== 'claimed')]
     );
     const countMap = (rows) => new Map(rows.map((r) => [r.user_id, Number(r.n)]));
     const claimMap = countMap(claims);
@@ -759,12 +675,9 @@ export function createCrmRouter(pool) {
       if (row.result === '有意向') intentionMap.set(row.user_id, Number(row.n));
       if (row.result === '无效信息') invalidMap.set(row.user_id, Number(row.n));
     }
-    const overdueMap = new Map();
-    for (const row of owned) {
-      if (isOverdue(row)) overdueMap.set(row.owner_user_id, (overdueMap.get(row.owner_user_id) || 0) + 1);
-    }
+    const overdueMap = countMap(overdue);
     res.json({
-      date: day,
+      date: range.from,
       from: range.from,
       to: range.to,
       people: people.map((user) => ({
@@ -822,8 +735,8 @@ export function createCrmRouter(pool) {
   }));
 
   router.get('/review', adminOnly, wrap(async (_req, res) => {
-    const [rows] = await pool.query("SELECT * FROM crm_leads WHERE status = 'review' ORDER BY id DESC LIMIT 200");
-    res.json({ leads: rows.map((row) => presentLead(row, _req.user)) });
+    const { rows, pagination } = await leadPage(pool, "SELECT * FROM crm_leads WHERE status = 'review'", [], 'id DESC', _req.query);
+    res.json({ leads: rows.map((row) => presentLead(row, _req.user)), pagination });
   }));
 
   router.post('/review/:id/publish', adminOnly, wrap(async (req, res) => {

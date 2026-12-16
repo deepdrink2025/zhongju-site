@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useLeadPage } from '../crm/useLeadPage';
 import { Link, useNavigate } from 'react-router-dom';
 import { crmApi } from '../api';
 import CrmNav from '../crm/CrmNav';
 import Modal from '../components/Modal';
-import { CRM_STATUS, fmtTime, type CrmLead, type CrmQuota } from '../crmTypes';
+import { CRM_STATUS, fmtTime, type CrmLead } from '../crmTypes';
 import { rolesOf } from '../types';
 import { useAuth } from '../auth';
 
@@ -43,37 +44,15 @@ export default function CrmPool() {
   const { user } = useAuth();
   const admin = rolesOf(user).includes('admin');
   const navigate = useNavigate();
-  const [leads, setLeads] = useState<CrmLead[]>([]);
   const [q, setQ] = useState('');
   const [source, setSource] = useState('all');
-  const [categories, setCategories] = useState<string[]>([]);
-  const [error, setError] = useState('');
   const [todo, setTodo] = useState<SalesDash | null>(null);
   const [todoError, setTodoError] = useState('');
-  const [quota, setQuota] = useState<CrmQuota | null>(null);
   const [creating, setCreating] = useState(false);
   const [form, setForm] = useState({ company: '', summary: '', region: '', demand_type: '', contact_name: '', phone: '', source_name: '', source_url: '' });
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(async () => {
-    try {
-      const params = new URLSearchParams();
-      if (q.trim()) params.set('q', q.trim());
-      if (source !== 'all') params.set('source', source);
-      const query = params.toString();
-      const d = await crmApi<{ leads: CrmLead[]; quota?: CrmQuota; categories?: string[] }>(`/pool${query ? `?${query}` : ''}`);
-      setLeads(d.leads);
-      setCategories(d.categories || []);
-      setQuota(d.quota || null);
-      setError('');
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }, [q, source]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const { leads, categories, quota, error, pager, reload } = useLeadPage('/pool', { q: q.trim(), source });
 
   useEffect(() => {
     if (admin) return;
@@ -101,7 +80,7 @@ export default function CrmPool() {
       await crmApi('/leads', { method: 'POST', body: JSON.stringify(form) });
       setCreating(false);
       setForm({ company: '', summary: '', region: '', demand_type: '', contact_name: '', phone: '', source_name: '', source_url: '' });
-      await load();
+      reload();
     } catch (e) {
       alert((e as Error).message);
     } finally {
@@ -206,6 +185,7 @@ export default function CrmPool() {
           </tbody>
         </table>
       </div>
+      {pager}
       {creating && (
         <Modal title="手工推入共域" onClose={() => setCreating(false)}>
           <div className="space-y-3">
