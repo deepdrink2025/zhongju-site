@@ -13,7 +13,8 @@ COPY . .
 ARG VITE_CARD_API_BASE=
 ENV VITE_CARD_API_BASE=$VITE_CARD_API_BASE
 
-RUN npm run build
+# public 中的静态文件可能继承部署机的受限权限，确保 Nginx 工作进程可读。
+RUN npm run build && chmod -R a+rX,go-w dist
 
 # Pin the version: registry mirrors may retain stale moving tags.
 FROM nginx:1.30.6-alpine
