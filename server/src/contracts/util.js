@@ -81,13 +81,17 @@ export function canSeeMoney(role) {
   return hasAnyRole(role, ['admin', 'contract_admin']);
 }
 
+// DATE 列表示自然日。mysql2 以 UTC 解码，合同到期日和统计均按北京时间换日。
+export function contractDay(now = new Date()) {
+  return new Date(now.getTime() + 8 * 3600000).toISOString().slice(0, 10);
+}
+
 function daysToExpiry(endDate, now) {
   if (!endDate) return null;
   const end = endDate instanceof Date ? endDate : new Date(endDate);
   if (Number.isNaN(end.getTime())) return null;
-  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
-  const endDay = Date.UTC(end.getFullYear(), end.getMonth(), end.getDate());
-  return Math.round((endDay - today) / 86400000);
+  const endDay = Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), end.getUTCDate());
+  return Math.round((endDay - Date.parse(contractDay(now))) / 86400000);
 }
 
 export function computeDisplayStatus(row, now = new Date()) {

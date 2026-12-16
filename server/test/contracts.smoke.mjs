@@ -45,6 +45,14 @@ test('展示状态计算', () => {
   assert.equal(computeDisplayStatus(mk('2027-01-01', 'active', '2026-11-01'), now), '已删除');
 });
 
+test('北京时间跨日时到期筛选和剩余天数同时切换，不依赖进程时区', () => {
+  const row = { end_date: new Date('2026-12-31T00:00:00Z'), status: 'active' };
+  const before = sanitizeContract(row, 'admin', new Date('2026-12-31T15:59:59Z'));
+  const after = sanitizeContract(row, 'admin', new Date('2026-12-31T16:00:00Z'));
+  assert.deepEqual([before.days_to_expiry, before.display_status], [0, '即将到期']);
+  assert.deepEqual([after.days_to_expiry, after.display_status], [-1, '已到期']);
+});
+
 test('合同字段校验', () => {
   const ok = validateContractInput({
     name: '测试合同', type: CONTRACT_TYPES[0], customer_name: '德州某某机械有限公司', owner_user_id: 2,

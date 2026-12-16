@@ -32,6 +32,9 @@ export const pool = mysql.createPool({
   timezone: 'Z',
 });
 
+// mysql2 的 timezone 只控制编解码，数据库的 NOW() 也必须与传入的 Date 使用同一时区。
+pool.on('connection', (connection) => connection.query("SET SESSION time_zone = '+00:00'"));
+
 async function columnExists(table, column) {
   const [rows] = await pool.query(
     'SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?',

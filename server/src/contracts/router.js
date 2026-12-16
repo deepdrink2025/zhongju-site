@@ -304,9 +304,12 @@ export function createContractRouter(pool, opts = {}) {
     if (status === 'deleted') {
       // 已在上面作为回收站筛选处理，不再当作合同状态
     } else if (status === 'expiring') {
-      where.push("c.status = 'active' AND c.end_date >= CURDATE() AND c.end_date <= DATE_ADD(CURDATE(), INTERVAL 30 DAY)");
+      const today = u.contractDay();
+      where.push("c.status = 'active' AND c.end_date BETWEEN ? AND DATE_ADD(?, INTERVAL 30 DAY)");
+      params.push(today, today);
     } else if (status === 'expired') {
-      where.push("c.status = 'active' AND c.end_date < CURDATE()");
+      where.push("c.status = 'active' AND c.end_date < ?");
+      params.push(u.contractDay());
     } else if (status) {
       where.push('c.status = ?');
       params.push(status);
@@ -387,7 +390,7 @@ export function createContractRouter(pool, opts = {}) {
       ws.getRow(1).font = { bold: true };
       ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2EFE9' } };
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-      const fname = encodeURIComponent(`合同台账_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      const fname = encodeURIComponent(`合同台账_${u.contractDay()}.xlsx`);
       res.setHeader('Content-Disposition', `attachment; filename="contracts.xlsx"; filename*=UTF-8''${fname}`);
       await sendWorkbook(res, wb, decodeURIComponent(fname));
     } catch (e) {
@@ -397,12 +400,13 @@ export function createContractRouter(pool, opts = {}) {
 
   router.get('/contracts/stats', auth, contractUser, async (req, res, next) => {
     try {
+      const today = u.contractDay();
       const [rows] = await pool.query(
         `
         SELECT type, COUNT(*) AS total,
-               SUM(CASE WHEN status IN ('active','renewed') AND end_date >= CURDATE() THEN 1 ELSE 0 END) AS active
+               SUM(CASE WHEN status IN ('active','renewed') AND end_date >= ? THEN 1 ELSE 0 END) AS active
         FROM contracts WHERE deleted_at IS NULL GROUP BY type
-      `
+      `, [today]
       );
       const byType = new Map(rows.map((r) => [r.type, { total: r.total, active: Number(r.active) || 0 }]));
       const categories = u.CONTRACT_CATEGORIES.map((cat) => {
@@ -424,13 +428,13 @@ export function createContractRouter(pool, opts = {}) {
       const [ov] = await pool.query(
         `
         SELECT COUNT(*) AS total,
-               SUM(CASE WHEN status IN ('active','renewed') AND end_date >= CURDATE() THEN 1 ELSE 0 END) AS active,
-               SUM(CASE WHEN sign_date >= DATE_FORMAT(CURDATE(), '%Y-%m-01') THEN 1 ELSE 0 END) AS signed_this_month,
-               SUM(CASE WHEN status = 'active' AND end_date >= CURDATE()
-                         AND end_date <= DATE_ADD(CURDATE(), INTERVAL 30 DAY) THEN 1 ELSE 0 END) AS expiring,
-               SUM(CASE WHEN status = 'active' AND end_date < CURDATE() THEN 1 ELSE 0 END) AS expired
+               SUM(CASE WHEN status IN ('active','renewed') AND end_date >= ? THEN 1 ELSE 0 END) AS active,
+               SUM(CASE WHEN sign_date >= DATE_FORMAT(?, '%Y-%m-01') AND sign_date < DATE_ADD(DATE_FORMAT(?, '%Y-%m-01'), INTERVAL 1 MONTH) THEN 1 ELSE 0 END) AS signed_this_month,
+               SUM(CASE WHEN status = 'active' AND end_date >= ?
+                         AND end_date <= DATE_ADD(?, INTERVAL 30 DAY) THEN 1 ELSE 0 END) AS expiring,
+               SUM(CASE WHEN status = 'active' AND end_date < ? THEN 1 ELSE 0 END) AS expired
         FROM contracts WHERE deleted_at IS NULL
-      `
+      `, [today, today, today, today, today, today]
       );
       const ovRow = ov[0] || {};
       const overview = {
