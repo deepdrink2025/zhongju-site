@@ -235,6 +235,11 @@ test('手动提交立即返回，定时与手动互斥，慢任务不会被另�
   assert.equal(await releaseInterruptedRuns(pool), 1);
   assert.equal((await api(admin, 'crm/fetch/runs/' + stale.id)).run.status, 'failed');
   assert.equal(await runProfile(pool, id, 'schedule'), null);
+  assert.equal((await api(admin, 'crm/fetch/runs/' + stale.id, null, 'DELETE')).http, 200);
+  assert.equal((await api(admin, 'crm/fetch/runs/' + stale.id)).http, 404);
+  const queued = await runProfile(pool, id);
+  assert.equal((await api(admin, 'crm/fetch/runs/' + queued.id, null, 'DELETE')).http, 409);
+  assert.equal((await api(admin, 'crm/fetch/runs/' + queued.id)).run.status, 'queued');
 });
 
 test('同页多家单位分别落库，非法日期转待审，同批重复只计一次，失败批次整体回滚', async () => {

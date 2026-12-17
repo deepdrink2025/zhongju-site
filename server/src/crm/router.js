@@ -856,6 +856,19 @@ export function createCrmRouter(pool) {
     res.json({ run });
   }));
 
+  router.delete('/fetch/runs/:id', adminOnly, wrap(async (req, res) => {
+    const id = int(req.params.id);
+    if (!id) throw err(404, '任务不存在');
+    const [result] = await pool.query(
+      `DELETE FROM crm_fetch_runs WHERE id=? AND profile_id > 0 AND status IN ('done','failed')`,
+      [id]
+    );
+    if (result.affectedRows) return res.json({ ok: true });
+    const [[row]] = await pool.query('SELECT status FROM crm_fetch_runs WHERE id=? AND profile_id > 0', [id]);
+    if (!row) throw err(404, '任务不存在');
+    throw err(409, '排队或正在检索的记录不能删除');
+  }));
+
   router.post('/fetch/run', adminOnly, wrap(async (req, res) => {
     const profileId = int(req.body?.profile_id);
     if (!profileId) throw err(400, '请选择检索方案');

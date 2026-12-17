@@ -73,6 +73,7 @@ export default function CrmFetch() {
   const [runningId, setRunningId] = useState<number | null>(null);
   const [togglingId, setTogglingId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [deletingRunId, setDeletingRunId] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
   const [activeId, setActiveId] = useState<number | null>(null);
 
@@ -213,6 +214,26 @@ export default function CrmFetch() {
     }
   }
 
+  function canRemoveRun(run: FetchRun) {
+    return run.status === 'done' || run.status === 'failed';
+  }
+
+  async function removeRun(run: FetchRun) {
+    if (!canRemoveRun(run)) return;
+    const label = run.status === 'failed' ? '这条失败记录' : '这条检索记录';
+    if (!window.confirm(`删除${label}？已经入库的线索仍保留。`)) return;
+    setDeletingRunId(run.id);
+    try {
+      await crmApi(`/fetch/runs/${run.id}`, { method: 'DELETE' });
+      if (selectedRun?.id === run.id) setSelectedRun(null);
+      setRuns((list) => list.filter((item) => item.id !== run.id));
+    } catch (e) {
+      alert((e as Error).message);
+    } finally {
+      setDeletingRunId(null);
+    }
+  }
+
   async function run(id: number) {
     setBusy(true);
     setRunningId(id);
@@ -331,8 +352,8 @@ export default function CrmFetch() {
               const status = RUN_STATUS[String(run.status)] || String(run.status || '');
               const preview = String(run.error || run.briefing || '没有当日说明').replace(/\s+/g, ' ').trim();
               return (
-                <li key={run.id}>
-                  <button type="button" className="flex w-full items-center gap-4 px-4 py-3 text-left hover:bg-slate-50" onClick={() => setSelectedRun(run)}>
+                <li key={run.id} className="flex items-center gap-2 px-2 py-2 hover:bg-slate-50">
+                  <button type="button" className="flex min-w-0 flex-1 items-center gap-4 px-2 py-1 text-left" onClick={() => setSelectedRun(run)}>
                     <div className="w-20 shrink-0">
                       <p className="text-xl font-semibold tabular-nums leading-none text-slate-900">{clock.time}</p>
                       <p className="mt-1 text-xs text-slate-500">{clock.date}</p>
@@ -353,6 +374,16 @@ export default function CrmFetch() {
                       ›
                     </span>
                   </button>
+                  {canRemoveRun(run) && (
+                    <button
+                      type="button"
+                      className="btn-plain shrink-0 px-3 py-1 text-sm"
+                      disabled={deletingRunId === run.id}
+                      onClick={() => void removeRun(run)}
+                    >
+                      {deletingRunId === run.id ? '正在删除…' : '删除'}
+                    </button>
+                  )}
                 </li>
               );
             })}
@@ -399,6 +430,18 @@ export default function CrmFetch() {
               <h3 className="font-medium text-slate-900">当日说明</h3>
               <p className="mt-2 whitespace-pre-wrap text-slate-600">{selectedRun.briefing || '没有当日说明'}</p>
             </div>
+            {canRemoveRun(selectedRun) && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  className="btn-danger"
+                  disabled={deletingRunId === selectedRun.id}
+                  onClick={() => void removeRun(selectedRun)}
+                >
+                  {deletingRunId === selectedRun.id ? '正在删除…' : '删除这条记录'}
+                </button>
+              </div>
+            )}
           </div>
         </Modal>
       )}

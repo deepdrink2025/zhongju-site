@@ -2,6 +2,7 @@
  * AI 能力接入（OpenAI 兼容协议）
  *
  * - 文本生成：AI_BASE_URL + AI_API_KEY + AI_MODEL
+ * - 公开网页搜索：AI_SEARCH_URL + AI_SEARCH_FORMAT，钥匙默认同文本，可用 AI_SEARCH_KEY 分开
  * - 图像理解：默认同文本接口；可用 AI_VISION_BASE_URL / AI_VISION_KEY / AI_VISION_MODEL 分开
  * - 语音转写：ASR_PROVIDER=cloud。地址和文本接口不同时必须单独填 ASR_KEY，不会借用文本钥匙
  * - ASR_FORMAT=text 只提交 file 与 model（硅基流动 SenseVoice）；verbose 才带时间片段（Whisper）
@@ -87,7 +88,31 @@ export function aiConfig() {
     asrFormat: String(process.env.ASR_FORMAT || '').trim(),
     thinking: thinking === 'enabled' || thinking === 'disabled' ? thinking : '',
     maxTokens: Number(process.env.AI_MAX_TOKENS || 4000),
+    searchUrl: trimBase(process.env.AI_SEARCH_URL),
+    searchKey: String(process.env.AI_SEARCH_KEY || '').trim(),
+    searchFormat: String(process.env.AI_SEARCH_FORMAT || '').trim().toLowerCase(),
   };
+}
+
+/** 两种已接入的搜索请求体。地址本身来自 AI_SEARCH_URL，不在这里写死。 */
+function searchProtocol(format) {
+  if (format === 'deepseek') {
+    return {
+      queryLimit: 128,
+      countLimit: 50,
+      body: (query, count) => ({ query, count, need_content: false }),
+      rows: (data) => data?.results,
+    };
+  }
+  if (format === 'zhipu') {
+    return {
+      queryLimit: 300,
+      countLimit: 10,
+      body: (query, count) => ({ search_engine: 'search_std', search_query: query, count }),
+      rows: (data) => data?.search_result,
+    };
+  }
+  return null;
 }
 
 export function aiCapabilities() {
@@ -153,12 +178,6 @@ export async function chat(messages, { model, json = false, temperature = 0.3, m
   };
 }
 
-function publicSearchProvider(base) {
-  if (/deepseek\.com/i.test(base)) return 'deepseek';
-  if (/bigmodel\.cn/i.test(base)) return 'zhipu';
-  return '';
-}
-
 function asPublicSearchResult(row) {
   const url = String(row?.url || row?.link || '');
   const snippet = String(row?.snippet || '');
@@ -185,31 +204,26 @@ function searchFailureReason(error) {
 }
 
 /**
- * 公开网页搜索。地址属于 DeepSeek 时调用其搜索接口，属于智谱时调用智谱搜索。
+ * 公开网页搜索。完整地址、协议和钥匙都来自配置，文本模型换服务商时不必改这里。
  * 只返回搜索结果里的链接，不采用模型自己写出的网址。
  */
 export async function searchPublicWeb(query, count = 5) {
   const cfg = aiConfig();
-  const key = String(process.env.AI_API_KEY || '').trim();
-  if (!cfg.base || !key) return { skipped: true, reason: '未配置 AI_API_KEY', results: [] };
-  const provider = publicSearchProvider(cfg.base);
-  if (!provider) return { skipped: true, reason: '当前接口不提供独立搜索', results: [] };
-  const searchQuery = String(query || '').replace(/\s+/g, ' ').trim().slice(0, provider === 'deepseek' ? 128 : 300);
+  const key = cfg.searchKey || String(process.env.AI_API_KEY || '').trim();
+  if (!cfg.searchUrl) return { skipped: true, reason: '未配置搜索接口', results: [] };
+  if (!key) return { skipped: true, reason: '未配置搜索钥匙', results: [] };
+  const protocol = searchProtocol(cfg.searchFormat);
+  if (!protocol) return { skipped: true, reason: '搜索协议只支持 deepseek 或 zhipu', results: [] };
+  const searchQuery = String(query || '').replace(/\s+/g, ' ').trim().slice(0, protocol.queryLimit);
   if (!searchQuery) return { results: [] };
-  const limit = Math.max(1, Math.min(provider === 'deepseek' ? 50 : 10, Number(count) || 5));
+  const limit = Math.max(1, Math.min(protocol.countLimit, Number(count) || 5));
   try {
-    const data = provider === 'deepseek'
-      ? await request('https://api.deepseek.com/v1/tools/search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-        body: JSON.stringify({ query: searchQuery, count: limit, need_content: false }),
-      })
-      : await request(`${cfg.base}/web_search`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-        body: JSON.stringify({ search_engine: 'search_std', search_query: searchQuery, count: limit }),
-      });
-    const rows = provider === 'deepseek' ? data?.results : data?.search_result;
+    const data = await request(cfg.searchUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      body: JSON.stringify(protocol.body(searchQuery, limit)),
+    });
+    const rows = protocol.rows(data);
     const results = (Array.isArray(rows) ? rows : []).map(asPublicSearchResult).filter((row) => row.url);
     return { results };
   } catch (e) {

@@ -33,9 +33,14 @@ python3 bootstrap.py --shared-network bridge-network --http-port 8080
 | 看照片 | `AI_VISION_MODEL` | `glm-4v-flash` | `glm-4.6v`；若文本模型本身能看图，可改成和 `AI_MODEL` 相同 |
 | 地址 | `AI_BASE_URL` | `https://open.bigmodel.cn/api/paas/v4` | 仍用智谱就不用改 |
 | 钥匙 | `AI_API_KEY` | 智谱开放平台的钥匙 | 换账号时才改 |
+| 搜索地址 | `AI_SEARCH_URL` | `https://open.bigmodel.cn/api/paas/v4/web_search` | 换成另一家搜索服务的完整地址 |
+| 搜索协议 | `AI_SEARCH_FORMAT` | `zhipu` | `deepseek` 或 `zhipu` |
+| 搜索钥匙 | `AI_SEARCH_KEY` | 留空，沿用文本钥匙 | 搜索和对话不是同一家时单独填写 |
 | 语音 | `ASR_MODEL` | `FunAudioLLM/SenseVoiceSmall` | 仍用硅基流动时，可改成 `TeleAI/TeleSpeechASR` |
 
 视觉如果要换到另一家供应商，再填 `AI_VISION_BASE_URL` 和 `AI_VISION_KEY`。留空时视觉与文本共用一把钥匙、同一个地址。
+
+商机检索的联网搜索不走文本模型地址。`AI_SEARCH_URL` 填搜索接口的完整地址，`AI_SEARCH_FORMAT` 只能是 `deepseek` 或 `zhipu`：前者提交 `query`、`count`、`need_content`，结果读 `results`；后者提交 `search_engine`、`search_query`、`count`，结果读 `search_result`。`AI_SEARCH_KEY` 留空时使用 `AI_API_KEY`。对话改到硅基流动或其他服务商时，只改 `AI_BASE_URL`、`AI_API_KEY` 和 `AI_MODEL`；搜索要换服务商时，只改上面三项搜索配置，然后执行 `./deploy.sh restart`。硅基流动没有独立搜索接口，不要把 `AI_SEARCH_URL` 指到 `api.siliconflow.cn`。留空搜索地址时，检索任务会失败并提示「未配置搜索接口」。
 
 智谱较新的模型会先输出一段思考过程，结构化结果会被带乱。换到 `glm-4.7`、`glm-5.4` 这类模型时，加上：
 

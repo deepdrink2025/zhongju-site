@@ -671,11 +671,10 @@ test('语音钥匙：转写地址不同时不借用文本钥匙', () => {
   assert.equal(same.base, 'https://open.bigmodel.cn/api/paas/v4');
 });
 
-test('DeepSeek 搜索走独立搜索接口，并把长摘要交给后续核对', async (t) => {
-  const previous = {
-    AI_BASE_URL: process.env.AI_BASE_URL,
-    AI_API_KEY: process.env.AI_API_KEY,
-  };
+function withSearchEnv(t, values) {
+  const keys = ['AI_BASE_URL', 'AI_API_KEY', 'AI_SEARCH_URL', 'AI_SEARCH_KEY', 'AI_SEARCH_FORMAT'];
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  const originalFetch = globalThis.fetch;
   t.after(() => {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];
@@ -683,13 +682,22 @@ test('DeepSeek 搜索走独立搜索接口，并把长摘要交给后续核对',
     }
     globalThis.fetch = originalFetch;
   });
-  process.env.AI_BASE_URL = 'https://api.deepseek.com/v1';
-  process.env.AI_API_KEY = 'unit-deepseek';
-  const originalFetch = globalThis.fetch;
+  for (const key of keys) delete process.env[key];
+  Object.assign(process.env, values);
+}
+
+test('搜索地址按配置发送，不跟随文本模型的域名', async (t) => {
+  withSearchEnv(t, {
+    AI_BASE_URL: 'https://api.siliconflow.cn/v1',
+    AI_API_KEY: 'unit-chat',
+    AI_SEARCH_URL: 'https://search.example/v1/tools/search/',
+    AI_SEARCH_KEY: 'unit-search',
+    AI_SEARCH_FORMAT: 'deepseek',
+  });
   const calls = [];
   globalThis.fetch = async (url, options) => {
     calls.push({ url, options });
-    return new Response(JSON.stringify({
+    return Response.json({
       results: [{
         title: '甲公司招标',
         url: 'https://example.com/a',
@@ -699,12 +707,12 @@ test('DeepSeek 搜索走独立搜索接口，并把长摘要交给后续核对',
         date: '2026-12-01T00:00:00+00:00',
         content: '',
       }],
-    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
   };
   const found = await searchPublicWeb(`德州劳务派遣${'扩'.repeat(200)}`, 8);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, 'https://api.deepseek.com/v1/tools/search');
-  assert.equal(calls[0].options.headers.Authorization, 'Bearer unit-deepseek');
+  assert.equal(calls[0].url, 'https://search.example/v1/tools/search');
+  assert.equal(calls[0].options.headers.Authorization, 'Bearer unit-search');
   const body = JSON.parse(calls[0].options.body);
   assert.equal(body.query.length, 128);
   assert.equal(body.count, 8);
@@ -716,21 +724,50 @@ test('DeepSeek 搜索走独立搜索接口，并把长摘要交给后续核对',
   assert.equal(found.results[0].publish_date, '2026-12-01T00:00:00+00:00');
 });
 
-test('DeepSeek 搜索余额不足时按不可用返回', async (t) => {
-  const previous = {
-    AI_BASE_URL: process.env.AI_BASE_URL,
-    AI_API_KEY: process.env.AI_API_KEY,
-  };
-  const originalFetch = globalThis.fetch;
-  t.after(() => {
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-    globalThis.fetch = originalFetch;
+test('智谱搜索协议使用配置地址和 search_result', async (t) => {
+  withSearchEnv(t, {
+    AI_BASE_URL: 'https://api.siliconflow.cn/v1',
+    AI_API_KEY: 'unit-chat',
+    AI_SEARCH_URL: 'https://open.bigmodel.cn/api/paas/v4/web_search',
+    AI_SEARCH_FORMAT: 'zhipu',
   });
-  process.env.AI_BASE_URL = 'https://api.deepseek.com';
-  process.env.AI_API_KEY = 'unit-deepseek';
+  let sent;
+  globalThis.fetch = async (url, options) => {
+    sent = { url, options };
+    return Response.json({
+      search_result: [{ title: '乙公司', link: 'https://example.com/b', content: '招聘外包', media: '公示' }],
+    });
+  };
+  const found = await searchPublicWeb('劳务派遣', 20);
+  assert.equal(sent.url, 'https://open.bigmodel.cn/api/paas/v4/web_search');
+  assert.equal(sent.options.headers.Authorization, 'Bearer unit-chat');
+  assert.deepEqual(JSON.parse(sent.options.body), {
+    search_engine: 'search_std', search_query: '劳务派遣', count: 10,
+  });
+  assert.equal(found.results[0].url, 'https://example.com/b');
+  assert.equal(found.results[0].content, '招聘外包');
+});
+
+test('未配置搜索地址或协议时不请求文本模型', async (t) => {
+  withSearchEnv(t, {
+    AI_BASE_URL: 'https://api.deepseek.com/v1',
+    AI_API_KEY: 'unit-chat',
+  });
+  globalThis.fetch = async () => { throw new Error('不应发出搜索请求'); };
+  const missing = await searchPublicWeb('德州 劳务派遣', 5);
+  assert.equal(missing.skipped, true);
+  assert.equal(missing.reason, '未配置搜索接口');
+  process.env.AI_SEARCH_URL = 'https://search.example/custom';
+  const format = await searchPublicWeb('德州 劳务派遣', 5);
+  assert.equal(format.reason, '搜索协议只支持 deepseek 或 zhipu');
+});
+
+test('搜索余额不足时按不可用返回', async (t) => {
+  withSearchEnv(t, {
+    AI_SEARCH_URL: 'https://search.example/v1/tools/search',
+    AI_SEARCH_KEY: 'unit-search',
+    AI_SEARCH_FORMAT: 'DeepSeek',
+  });
   globalThis.fetch = async () => new Response(JSON.stringify({
     error: { message: 'Insufficient Balance', type: 'insufficient_quota' },
   }), { status: 402, headers: { 'Content-Type': 'application/json' } });
