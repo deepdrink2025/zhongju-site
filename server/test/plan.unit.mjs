@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import {
   PLAN_SECTIONS,
   PROMO_KINDS,
@@ -14,7 +17,7 @@ import {
   planStats,
   renderPlanHtml,
 } from '../src/activities/plan.js';
-import { policyKind, tidyChineseText, isUsableText } from '../src/activities/policydoc.js';
+import { PDF_TEXT_MIN, extractDocText, policyKind, renderPdfPageImages, tidyChineseText, isUsableText } from '../src/activities/policydoc.js';
 import { tagsOf } from '../src/activities/ai.js';
 import { buildStaffRoster, normalizeArticleFull, articleFullText, renderPromoText } from '../src/activities/plan.js';
 
@@ -198,6 +201,31 @@ test('PDF 正文整理：汉字间的空格去掉，英文单词间保留', () =
   assert.equal(tidyChineseText('中 聚 人力 Hello World'), '中聚人力 Hello World');
   assert.equal(tidyChineseText('第一条 ： 适用范围'), '第一条：适用范围');
   assert.equal(tidyChineseText('文件\n\n\n\n正文'), '文件\n\n正文');
+});
+
+test('没有文字层的 PDF 可以渲成图片，交给视觉模型', async () => {
+  const { default: PDFDocument } = await import('pdfkit');
+  const chunks = [];
+  const pdf = new PDFDocument({ size: 'A4' });
+  pdf.on('data', (chunk) => chunks.push(chunk));
+  const finished = new Promise((resolve) => pdf.on('end', resolve));
+  pdf.rect(72, 72, 240, 120).fill('#333333');
+  pdf.end();
+  await finished;
+  const dir = await mkdtemp(path.join(tmpdir(), 'zj-scan-'));
+  const file = path.join(dir, 'scan.pdf');
+  try {
+    await writeFile(file, Buffer.concat(chunks));
+    const extracted = await extractDocText({ filePath: file, name: 'scan.pdf', mime: 'application/pdf' });
+    assert.ok(extracted.chars < PDF_TEXT_MIN);
+    const rendered = await renderPdfPageImages(file, { maxPages: 1, scale: 1 });
+    assert.equal(rendered.total, 1);
+    assert.equal(rendered.pages.length, 1);
+    assert.equal(rendered.pages[0][0], 0xff);
+    assert.equal(rendered.pages[0][1], 0xd8);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('正文可用性判断：太短的（封面、空白页）不算依据', () => {

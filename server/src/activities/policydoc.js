@@ -5,12 +5,17 @@
  * 先在本机把正文抽成文本再喂给模型，既省钱又能把"抽不出来"明确报出来——
  * 扫描件抽不出文字时就该提示用户，而不是让模型对着空白瞎编。
  *
- * 支持：pdf / docx / txt / md / csv；.doc 老格式与扫描件走不同路径（见下）。
+ * 支持：pdf / docx / txt / md / csv；.doc 老格式无法直接抽字。
+ * 文字层不足的 PDF 由调用方把页面渲成图片，交给视觉模型识别。
  */
 import fsp from 'node:fs/promises';
 import { extOf } from './util.js';
 
 export const TEXT_MAX = 60000;
+/** 少于此字数视为没有可用文字层，改走视觉识别 */
+export const PDF_TEXT_MIN = 60;
+/** 一次最多识别的页数，避免一份长扫描件占满模型额度 */
+export const PDF_OCR_MAX_PAGES = 8;
 
 /** 单个文件能抽出的类型（extOf 带点，这里统一去掉） */
 export function policyKind(name, mime = '') {
@@ -42,6 +47,29 @@ export function tidyChineseText(input) {
   s = s.split('\n').map((line) => line.replace(/[ ]{2,}/g, ' ').trim()).join('\n');
   s = s.replace(/\n{3,}/g, '\n\n').trim();
   return s;
+}
+
+/**
+ * 把 PDF 页渲成 JPEG，供视觉模型阅读。扫描件没有文字层时使用。
+ * 返回已渲染的页；总页数超过上限时 truncated 为 true。
+ */
+export async function renderPdfPageImages(filePath, { maxPages = PDF_OCR_MAX_PAGES, scale = 2 } = {}) {
+  const { getDocumentProxy, renderPageAsImage } = await import('unpdf');
+  const buf = await fsp.readFile(filePath);
+  const doc = await getDocumentProxy(new Uint8Array(buf), { verbosity: 0 });
+  const total = Number(doc.numPages || 0);
+  const count = Math.max(0, Math.min(total, maxPages));
+  const pages = [];
+  for (let page = 1; page <= count; page += 1) {
+    const bytes = await renderPageAsImage(doc, page, {
+      canvasImport: () => import('@napi-rs/canvas'),
+      scale,
+      format: 'jpeg',
+      quality: 0.72,
+    });
+    pages.push(Buffer.from(bytes));
+  }
+  return { pages, total, truncated: total > count };
 }
 
 async function readPdf(filePath) {

@@ -734,11 +734,15 @@ article_full 的 paragraphs 给 4-6 段、合计 400-600 字，段落就是公�
 
 /** 扫描件/图片里的文字：整段转录，不是一句话描述 */
 export async function readImageText(filePath, mime) {
+  return readImageBuffer(await fsp.readFile(filePath), mime);
+}
+
+export async function readImageBuffer(buf, mime) {
   const cfg = aiConfig();
   if (!cfg.vision) return { skipped: true, reason: '未配置视觉模型，扫描件无法识别' };
-  const buf = await fsp.readFile(filePath);
-  if (buf.length > 8 * 1024 * 1024) return { skipped: true, reason: '图片过大，跳过识别' };
-  const dataUrl = `data:${mime || 'image/jpeg'};base64,${buf.toString('base64')}`;
+  const bytes = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+  if (bytes.length > 8 * 1024 * 1024) return { skipped: true, reason: '图片过大，跳过识别' };
+  const dataUrl = `data:${mime || 'image/jpeg'};base64,${bytes.toString('base64')}`;
   const result = await chat(
     [
       {

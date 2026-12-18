@@ -202,12 +202,15 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
     setPickFiles(false);
   }
 
-  async function removeSource(assetId: number) {
+  async function deletePolicyFile(assetId: number, name: string) {
+    if (!window.confirm(`删除「${name}」？它会从政策依据列表和这场活动的素材里去掉。`)) return false;
     try {
-      await activityApi(`/activities/${activityId}/plan/sources/${assetId}`, { method: 'DELETE' });
+      await activityApi(`/assets/${assetId}`, { method: 'DELETE' });
       await load();
+      return true;
     } catch (e) {
       setMsg((e as Error).message);
+      return false;
     }
   }
 
@@ -375,8 +378,13 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
                         </span>
                       )}
                       {canEdit && (
-                        <button className="text-slate-400 hover:text-red-500" disabled={pending} onClick={() => removeSource(s.asset_id)} aria-label="移除">
-                          ✕
+                        <button
+                          type="button"
+                          className="text-slate-400 hover:text-red-600"
+                          disabled={pending}
+                          onClick={() => void deletePolicyFile(s.asset_id, s.name)}
+                        >
+                          删除
                         </button>
                       )}
                     </span>
@@ -567,6 +575,7 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
           existing={plan?.sources || []}
           onClose={() => setPickFiles(false)}
           onAdd={addSources}
+          onDelete={deletePolicyFile}
         />
       )}
 
@@ -612,12 +621,14 @@ function PickSourcesModal({
   existing,
   onClose,
   onAdd,
+  onDelete,
 }: {
   activityId: number;
   candidates: PlanCandidate[];
   existing: { asset_id: number }[];
   onClose: () => void;
   onAdd: (ids: number[]) => Promise<void>;
+  onDelete: (assetId: number, name: string) => Promise<boolean>;
 }) {
   const [picked, setPicked] = useState<number[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -647,7 +658,7 @@ function PickSourcesModal({
   return (
     <Modal title="选择依据文件" onClose={onClose} wide>
       <div className="flex items-center gap-2 rounded-lg bg-slate-50 px-3 py-2">
-        <span className="text-xs text-slate-500">支持 PDF / Word / TXT；扫描件用图片上传（需配视觉模型）</span>
+        <span className="text-xs text-slate-500">支持 PDF / Word / TXT。扫描版 PDF 不用改文件，会按页交给视觉模型识别。</span>
         <input ref={inputRef} type="file" multiple accept=".pdf,.docx,.txt,.md,image/*" className="hidden" onChange={(e) => upload(e.target.files)} />
         <button className="btn-primary ml-auto text-xs" disabled={uploading} onClick={() => inputRef.current?.click()}>
           {uploading ? '上传中…' : '上传新文件'}
@@ -675,6 +686,15 @@ function PickSourcesModal({
                   <span className={`shrink-0 text-xs ${already ? 'text-emerald-600' : c.usable ? 'text-slate-400' : 'text-amber-600'}`}>
                     {already ? '已加入' : c.usable ? `${c.chars} 字` : c.chars ? '文字较少' : '未解析'}
                   </span>
+                  <button
+                    type="button"
+                    className="shrink-0 text-xs text-slate-400 hover:text-red-600"
+                    onClick={async () => {
+                      if (await onDelete(c.asset_id, c.name)) setPicked((ids) => ids.filter((id) => id !== c.asset_id));
+                    }}
+                  >
+                    删除
+                  </button>
                 </li>
               );
             })}

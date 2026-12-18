@@ -21,11 +21,12 @@ import {
   generateMediaSummary,
   generateTimelineSummary,
   generatePromos,
+  readImageBuffer,
   readImageText,
   reviseArtifact,
   revisePromos,
 } from './ai.js';
-import { extractDocText, isUsableText, policyKind } from './policydoc.js';
+import { PDF_TEXT_MIN, TEXT_MAX, extractDocText, isUsableText, policyKind, renderPdfPageImages, tidyChineseText } from './policydoc.js';
 import {
   ARTICLE_MAX,
   LEGACY_ARTICLE_MAX,
@@ -519,6 +520,46 @@ export function createActivityWorker(pool, { filesDir = process.env.FILES_DIR ||
 
   // ---------- 策划（M1.6） ----------
 
+  /**
+   * 文字层够用就直接用。扫描版或只剩几个字的 PDF，按页渲成图片交给视觉模型。
+   * 已经识别过的长正文不再重复调用。
+   */
+  async function readPolicyDocument(asset, filePath) {
+    const extracted = await extractDocText({ filePath, name: asset.original_name, mime: asset.mime });
+    if (policyKind(asset.original_name, asset.mime) !== 'pdf' || extracted.chars >= PDF_TEXT_MIN) return extracted;
+    const prev = safeJson(asset.ai_json, {}) || {};
+    const prevText = String(asset.ai_text || '').trim();
+    if (prev.policy_engine === 'vision' && prevText.length >= PDF_TEXT_MIN) {
+      return { text: prevText, chars: prevText.length, engine: 'vision', pages: prev.policy_pages || null, model: prev.policy_model || null };
+    }
+    if (!aiConfig().vision) return extracted;
+    let rendered;
+    try {
+      rendered = await renderPdfPageImages(filePath);
+    } catch (e) {
+      return { ...extracted, note: extracted.note || `扫描页无法打开：${String(e?.message || e).slice(0, 80)}` };
+    }
+    if (!rendered.pages.length) return extracted;
+    const parts = [];
+    let model = null;
+    let skipped = null;
+    for (const jpeg of rendered.pages) {
+      const page = await readImageBuffer(jpeg, 'image/jpeg');
+      if (page.skipped) {
+        skipped = page.reason || '视觉模型没有识别出文字';
+        break;
+      }
+      if (page.text) parts.push(page.text);
+      model = page.model || model;
+    }
+    const text = tidyChineseText(parts.join('\n\n')).slice(0, TEXT_MAX);
+    if (text.length <= extracted.chars) {
+      return { ...extracted, note: text ? extracted.note : skipped || extracted.note };
+    }
+    const note = rendered.truncated ? `扫描件较长，已识别前 ${rendered.pages.length} 页` : null;
+    return { text, chars: text.length, engine: 'vision', pages: rendered.total, model, note };
+  }
+
   /** 把政策文件的正文抽出来并落到素材上（doc 进 ai_text，图片进 ai_json.policy_text） */
   async function extractAssetPolicyText(asset) {
     const file = path.join(assetDir(filesDir, asset.activity_id), asset.stored_name);
@@ -536,12 +577,12 @@ export function createActivityWorker(pool, { filesDir = process.env.FILES_DIR ||
       return { asset_id: asset.id, chars: text.length, engine: r.model || 'vision', ok: text.length > 0 };
     }
 
-    const r = await withLocalInput(asset.stored_name,file,SIZE_LIMITS.doc, local => extractDocText({filePath:local,name:asset.original_name,mime:asset.mime}));
+    const r = await withLocalInput(asset.stored_name, file, SIZE_LIMITS.doc, (local) => readPolicyDocument(asset, local));
     if (!r.chars) return { asset_id: asset.id, chars: 0, note: r.note || '没抽到文字' };
     const prev = safeJson(asset.ai_json, {}) || {};
     await pool.query('UPDATE activity_assets SET ai_text = ?, ai_json = ?, status = ? WHERE id = ?', [
       r.text.slice(0, 60000),
-      JSON.stringify({ ...prev, policy_chars: r.chars, policy_engine: r.engine, policy_pages: r.pages || null }),
+      JSON.stringify({ ...prev, policy_chars: r.chars, policy_engine: r.engine, policy_pages: r.pages || null, policy_model: r.model || null, policy_note: r.note || null }),
       'ready',
       asset.id,
     ]);

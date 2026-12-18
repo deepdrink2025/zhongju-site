@@ -820,6 +820,14 @@ export function createActivityRouter(pool, opts = {}) {
         if (!current) throw err(404, '素材不存在');
         const [segments] = await db.query('SELECT thumb_name FROM asset_segments WHERE asset_id=? FOR UPDATE', [asset.id]);
         await queueRemove(db,[current.stored_name,current.thumb_name,current.playback_name,...segments.map(s => s.thumb_name)]);
+        const [plans] = await db.query('SELECT id, sources FROM activity_plans WHERE activity_id = ?', [current.activity_id]);
+        for (const plan of plans) {
+          const sources = u.safeJson(plan.sources, []) || [];
+          const next = sources.filter((item) => Number(item?.asset_id) !== Number(current.id));
+          if (next.length !== sources.length) {
+            await db.query('UPDATE activity_plans SET sources = ? WHERE id = ?', [JSON.stringify(next), plan.id]);
+          }
+        }
         await db.query('DELETE FROM activity_assets WHERE id = ?', [asset.id]);
       });
       await addLog(asset.activity_id, req.user.id, 'asset_delete', { name: asset.original_name });
