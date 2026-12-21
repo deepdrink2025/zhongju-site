@@ -162,13 +162,20 @@ export function htmlToText(html) {
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    // 保留招聘列表、段落和表格行的边界，单元格内的排版不拆散整行。
+    .replace(/(<\/(?:td|th)>)\s+(?=<(?:td|th)\b)/gi, '$1 ')
+    .replace(/<(?:td|th)\b[^>]*>([\s\S]*?)<\/(?:td|th)\s*>/gi,
+      (_, cell) => ' ' + cell.replace(/<[^>]+>|[\r\n]/g, ' ') + ' ')
+    .replace(/<\/?(?:p|br|li|div|tr|article|section|h[1-6]|hr)\b[^>]*>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
-    .replace(/\s+/g, ' ')
+    .replace(/[^\S\r\n]+/g, ' ')
+    .replace(/ *[\r\n][ \r\n]*/g, '\n')
     .trim()
     .slice(0, 18000);
 }
@@ -267,6 +274,38 @@ export function normalizeExtracted(item, pageUrl) {
 /** 检索线索自动进入公海的置信度。不在方案里单独配置。 */
 export const DEFAULT_CONFIDENCE_THRESHOLD = 0.7;
 
+// 只提取完整号码，不能把日期、人数、相邻单位号码等数字拼起来核对。
+function containsPhone(block, key) {
+  if (key.length < 7 || key.length > 15) return false;
+  const numbers = block.match(/(?<!\d)(?:\+?86[ -]?)?(?:1\d{2}[ -]?\d{4}[ -]?\d{4}|[（(]?0\d{2,3}[）)]?[ -]?\d{7,8}|\d{7,15})(?!\d)/g);
+  return numbers?.some(raw => {
+    const digits = normalizePhone(raw);
+    return digits === key || digits === '86' + key;
+  }) ?? false;
+}
+
+export function checkLeadEvidence(lead, text, companies = []) {
+  const compact = s => s.replace(/\s+/g, '');
+  const company = compact(lead.company);
+  const excerpt = compact(lead.excerpt);
+  if (!company || !excerpt || lead.needs_review) return { ...lead, needs_review: true };
+  const others = companies.map(compact).filter(name => name && !company.includes(name));
+  const matches = block => {
+    const line = compact(block);
+    if (!line.includes(company) || !line.includes(excerpt)) return false;
+    if (lead.contact_name && !line.includes(compact(lead.contact_name))) return false;
+    if (lead.phone && !containsPhone(block, lead.phone_key)) return false;
+    if (lead.wechat && !block.match(/[a-zA-Z0-9_-]+/g)?.includes(lead.wechat)) return false;
+    // 没有行界的名单也可能混在同一段中，包括模型只返回了其中一家时。
+    const rest = line.replaceAll(company, '');
+    return !others.some(name => line.includes(name)) &&
+      !/公司|集团|企业|工厂|厂招聘|厂招工|学校|医院|合作社|事务所|研究院/.test(rest);
+  };
+  const supported = String(text || '').split(/[\r\n]+/).some(block =>
+    matches(block) || (/[。；;]/.test(block) && block.split(/(?<=[。；;])/).some(matches)));
+  return { ...lead, needs_review: !supported };
+}
+
 export function shouldAutoPublish(lead, threshold = DEFAULT_CONFIDENCE_THRESHOLD) {
   return Boolean(!lead.needs_review && lead.company && lead.summary && lead.source_url && lead.confidence >= Number(threshold));
 }
@@ -342,7 +381,9 @@ export async function extractLeads({ pageUrl, text, profile }) {
   if (result.skipped) return { skipped: true, reason: result.reason, leads: [] };
   const parsed = parseJson(result.content);
   const rows = Array.isArray(parsed?.leads) ? parsed.leads : [];
-  return { skipped: false, leads: rows.map((row) => normalizeExtracted(row, pageUrl)) };
+  const leads = rows.map(row => normalizeExtracted(row, pageUrl));
+  const companies = leads.map(lead => lead.company);
+  return { skipped: false, leads: leads.map(lead => checkLeadEvidence(lead, text, companies)) };
 }
 
 export function sleep(ms) {

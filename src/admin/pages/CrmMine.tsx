@@ -6,19 +6,16 @@ import FollowForm from '../crm/FollowForm';
 import Modal from '../components/Modal';
 import { CRM_STATUS, MANUAL_SOURCES, fmtTime, type CrmLead } from '../crmTypes';
 
+const emptyForm = {
+  company: '', summary: '', region: '', phone: '', contact_name: '', source_name: '转介绍', source_note: '',
+};
+
 export default function CrmMine() {
   const [leads, setLeads] = useState<CrmLead[]>([]);
   const [error, setError] = useState('');
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({
-    company: '',
-    summary: '',
-    region: '',
-    phone: '',
-    contact_name: '',
-    source_name: '转介绍',
-    source_note: '',
-  });
+  const [form, setForm] = useState(emptyForm);
+  const [notice, setNotice] = useState('');
 
   const load = useCallback(async () => {
     try {
@@ -40,9 +37,10 @@ export default function CrmMine() {
         <h1 className="text-xl font-bold text-slate-900">我的线索</h1>
         <CrmNav />
       </div>
-      <button className="btn bg-blue-600 text-white hover:bg-blue-700" onClick={() => setOpen(true)}>
+      <button className="btn bg-blue-600 text-white hover:bg-blue-700" onClick={() => { setNotice(''); setOpen(true); }}>
         补录线下线索
       </button>
+      {notice && <p role="status" className="text-sm text-emerald-700">{notice}</p>}
       {error && <p className="text-sm text-red-600">{error}</p>}
       <div className="overflow-x-auto rounded-xl bg-white shadow-sm">
         <table className="w-full min-w-[720px] text-sm">
@@ -134,6 +132,8 @@ export default function CrmMine() {
             <FollowForm
               onSubmit={async (follow) => {
                 await crmApi('/leads/manual', { method: 'POST', body: JSON.stringify({ ...form, ...follow }) });
+                setNotice(`${form.company} 已保存，联系结果为「${follow.result}」。`);
+                setForm(emptyForm);
                 setOpen(false);
                 await load();
               }}

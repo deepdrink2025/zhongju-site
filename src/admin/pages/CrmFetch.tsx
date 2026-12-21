@@ -201,7 +201,7 @@ export default function CrmFetch() {
   }
 
   async function remove(profile: CrmProfile) {
-    if (!window.confirm(`删除定时任务「${profile.name}」？删除后不再每日检索，这条任务的检索记录也会去掉。已经入库的线索仍保留。`)) return;
+    if (!window.confirm(`删除定时任务「${profile.name}」？每日检索将停止，相关记录从列表移除。已入库的线索和已用额度会保留。`)) return;
     setDeletingId(profile.id);
     try {
       await crmApi(`/profiles/${profile.id}`, { method: 'DELETE' });
@@ -221,10 +221,11 @@ export default function CrmFetch() {
   async function removeRun(run: FetchRun) {
     if (!canRemoveRun(run)) return;
     const label = run.status === 'failed' ? '这条失败记录' : '这条检索记录';
-    if (!window.confirm(`删除${label}？已经入库的线索仍保留。`)) return;
+    if (!window.confirm(`删除${label}？记录将从列表移除，已入库的线索、今日调度状态和已用额度会保留。`)) return;
     setDeletingRunId(run.id);
     try {
       await crmApi(`/fetch/runs/${run.id}`, { method: 'DELETE' });
+      loading.current++;
       if (selectedRun?.id === run.id) setSelectedRun(null);
       setRuns((list) => list.filter((item) => item.id !== run.id));
     } catch (e) {
@@ -297,7 +298,7 @@ export default function CrmFetch() {
                       <p className="mt-1 text-sm text-slate-500">每天 {profile.run_time}</p>
                       <p className="mt-1 line-clamp-2 text-xs text-slate-500">{profile.request_text || '未填写想要的信息'}</p>
                       <p className="mt-2 text-xs text-slate-400">
-                        {latestClock ? `最近一次 ${latestClock.date} ${latestClock.time} ${latestStatus}` : '还没有检索记录'}
+                        {latestClock ? `最近显示记录 ${latestClock.date} ${latestClock.time} ${latestStatus}` : '暂无可见检索记录'}
                       </p>
                     </button>
                     <button

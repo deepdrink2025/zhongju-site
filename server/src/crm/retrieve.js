@@ -3,7 +3,7 @@
  * 只有本次打开过的公开页才能作为来源入库。
  */
 import { chat, chatWithTools, parseJson, searchPublicWeb } from '../activities/ai.js';
-import { DEFAULT_CONFIDENCE_THRESHOLD, fetchPublicPage, normalizeExtracted, urlKey } from './fetch.js';
+import { DEFAULT_CONFIDENCE_THRESHOLD, checkLeadEvidence, fetchPublicPage, normalizeExtracted, urlKey } from './fetch.js';
 import { normalizeCompany } from './rules.js';
 
 export const WORKBUDDY_PROMPT_STEPS = [
@@ -258,6 +258,7 @@ export async function runRetrieval(profile, plan, deps) {
         `自动入库置信度门槛：${DEFAULT_CONFIDENCE_THRESHOLD}`,
         `必须先打开的公开网址：${(plan.urls || []).map((item) => item.url).join(' ') || '无'}`,
         '请严格按上面的检索提示词搜索和核对。先找外部企业的公开需求，再核对页面，最后才查库。',
+        '每家单位单独核对，excerpt 摘录该单位的原文。联系人、电话、微信只能取自同一条公告段落或表格行，无法确认归属时留空。',
       ].join('\n'),
     },
   ];
@@ -297,12 +298,9 @@ export async function runRetrieval(profile, plan, deps) {
       const accepted = acceptRetrievedLeads(parsed.leads, state.opened.keys());
       notes.push(...accepted.rejected);
       if (!accepted.leads.length && accepted.rejected.length) return failure('没有可验证的线索');
-      for (const lead of accepted.leads) {
-        const text = state.opened.get(lead.source_url_key);
-        if (!text.includes(lead.company) || !lead.excerpt || !text.includes(lead.excerpt)
-          || (lead.phone_key && !text.replace(/\D/g, '').includes(lead.phone_key))
-          || (lead.wechat && !text.includes(lead.wechat))) lead.needs_review = true;
-      }
+      const companies = accepted.leads.map(lead => lead.company);
+      accepted.leads = accepted.leads.map(lead =>
+        checkLeadEvidence(lead, state.opened.get(lead.source_url_key), companies));
       const briefing = [String(parsed.briefing || '').trim(), ...notes].filter(Boolean).join('\n').slice(0, 4000);
       return { skipped: false, briefing, ...accepted, fetched: state.fetched, attempted: state.attempted };
     }

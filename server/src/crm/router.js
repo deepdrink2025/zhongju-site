@@ -123,6 +123,22 @@ function dayRange(day) {
   return [start, end];
 }
 
+// 每条线索只计第一次签约，归属签约时的经办人。查重覆盖区间之前的历史。
+async function signedByUser(pool, start, end) {
+  const [rows] = await pool.query(
+    `SELECT f.user_id, COUNT(*) AS n FROM crm_followups f
+     WHERE f.result='已签订合同' AND f.created_at>=? AND f.created_at<?
+       AND NOT EXISTS (
+         SELECT 1 FROM crm_followups prior
+         WHERE prior.lead_id=f.lead_id AND prior.result=f.result
+           AND (prior.created_at < f.created_at OR (prior.created_at=f.created_at AND prior.id < f.id))
+       )
+     GROUP BY f.user_id`, [start, end]);
+  return new Map(rows.map(row => [row.user_id, Number(row.n)]));
+}
+
+const demandKey = text => text.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+
 export function createCrmRouter(pool) {
   const router = express.Router();
   const auth = a.authRequired(pool);
@@ -338,6 +354,7 @@ export function createCrmRouter(pool) {
     const phone = str(req.body?.phone).slice(0, 40);
     const companyKey = normalizeCompany(company);
     const status = statusFromResult(str(req.body.result));
+    const demandType = str(req.body?.demand_type).slice(0, 80);
     const nextFollow = req.body.next_follow_at ? new Date(req.body.next_follow_at) : null;
     const closed = CLOSED_STATUSES.includes(status);
     const leadId = await withTransaction(pool, async (conn) => {
@@ -350,6 +367,12 @@ export function createCrmRouter(pool) {
       const mine = hits.find((row) => sameUser(row.owner_user_id, req.user.id) && ACTIVE_STATUSES.includes(row.status));
       if (mine) throw err(409, '你已经在跟这家单位');
       if (hits.some((row) => row.status === 'review')) throw err(409, '这家单位的线索还在待审');
+      // 在单位锁内判断，防止双击、网络重试或多人同时补录同一签约。
+      if (status === 'signed' && hits.some(row =>
+        row.status === 'signed' && demandKey(row.summary) === demandKey(summary) &&
+        (!row.demand_type || !demandType || demandKey(row.demand_type) === demandKey(demandType)))) {
+        throw err(409, '这家单位的同一需求已记录签约。若为新项目，请在需求摘要中注明项目或批次。');
+      }
       const [ins] = await conn.query(
         `INSERT INTO crm_leads
           (company, company_key, summary, region, demand_type, contact_name, phone, phone_key, wechat, source_type, source_name, excerpt, status, owner_user_id, claimed_at, first_contacted_at, next_follow_at, last_follow_at, last_result, created_by)
@@ -359,7 +382,7 @@ export function createCrmRouter(pool) {
           companyKey,
           summary,
           str(req.body?.region).slice(0, 120),
-          str(req.body?.demand_type).slice(0, 80),
+          demandType,
           str(req.body?.contact_name).slice(0, 80),
           phone,
           normalizePhone(phone),
@@ -595,6 +618,7 @@ export function createCrmRouter(pool) {
       for (const row of counts) days.get(row.day_key)[key] = Number(row.n);
     }
     const trend = [...days.values()];
+    const signed = await signedByUser(pool, start, end);
     const poolN = statusCount.pool || 0;
     res.json({
       role: 'admin',
@@ -607,7 +631,7 @@ export function createCrmRouter(pool) {
         review: statusCount.review || 0,
         claims: claimN,
         pending_first: statusCount.claimed || 0,
-        signed: statusCount.signed || 0,
+        signed: [...signed.values()].reduce((sum, n) => sum + n, 0),
         overdue: Number(overdue.n),
         on_time_rate: claimN ? Math.round((Number(claims.on_time) / claimN) * 100) : null,
         claim_rate: poolN + claimN ? Math.round((claimN / (poolN + claimN)) * 100) : null,
@@ -618,7 +642,7 @@ export function createCrmRouter(pool) {
         { key: 'following', label: '跟进中', value: following },
         { key: 'intention', label: '有意向', value: statusCount.intention || 0 },
         { key: 'appointed', label: '已约访', value: statusCount.appointed || 0 },
-        { key: 'signed', label: '已签订合同', value: statusCount.signed || 0 },
+        { key: 'signed', label: '累计已签约线索', value: statusCount.signed || 0 },
         { key: 'overdue', label: '逾期', value: Number(overdue.n) },
         { key: 'closed', label: range.from === range.to ? '当日结束' : '区间结束', value: Number(closed.n) },
       ],
@@ -633,11 +657,7 @@ export function createCrmRouter(pool) {
     if (range.error) throw err(400, range.error);
     const [start] = dayRange(range.from);
     const end = dayRange(range.to)[1];
-    const [users] = await pool.query("SELECT id, name, role FROM users WHERE status = 'active' ORDER BY id");
-    const people = users.filter((row) => {
-      const roles = parseRoles(row.role);
-      return roles.includes('admin') || roles.includes('sales');
-    });
+    const [users] = await pool.query('SELECT id, name, role, status FROM users ORDER BY id');
     const [claims] = await pool.query(
       "SELECT user_id, COUNT(*) AS n FROM crm_claim_logs WHERE action = 'claim' AND created_at >= ? AND created_at < ? GROUP BY user_id",
       [start, end]
@@ -671,15 +691,22 @@ export function createCrmRouter(pool) {
     const onTimeMap = countMap(onTime);
     const followMap = new Map();
     const intentionMap = new Map();
-    const signedMap = new Map();
+    const signedMap = await signedByUser(pool, start, end);
     const invalidMap = new Map();
     for (const row of follows) {
       followMap.set(row.user_id, (followMap.get(row.user_id) || 0) + Number(row.n));
       if (row.result === '有意向') intentionMap.set(row.user_id, Number(row.n));
-      if (row.result === '已签订合同') signedMap.set(row.user_id, Number(row.n));
       if (row.result === '无效信息') invalidMap.set(row.user_id, Number(row.n));
     }
     const overdueMap = countMap(overdue);
+    // 账号停用或角色变更不应抹去历史业绩。当前在岗人员仍展示零值行。
+    const historicalIds = new Set([claims, timeouts, manuals, follows].flatMap(rows => rows.map(r => r.user_id)));
+    const people = users.filter(user => {
+      if (historicalIds.delete(user.id)) return true;
+      const roles = parseRoles(user.role);
+      return user.status === 'active' && (roles.includes('admin') || roles.includes('sales'));
+    });
+    for (const id of historicalIds) people.push({ id, name: `历史账号 #${id}` });
     res.json({
       date: range.from,
       from: range.from,
@@ -810,7 +837,9 @@ export function createCrmRouter(pool) {
     const id = int(req.params.id);
     await withTransaction(pool, async db => {
       await lockIdleProfile(db, id);
-      await db.query('DELETE FROM crm_fetch_runs WHERE profile_id = ?', [id]);
+      await db.query(
+        'UPDATE crm_fetch_runs SET hidden_at=NOW(), briefing=NULL, error=NULL WHERE profile_id=? AND hidden_at IS NULL',
+        [id]);
       await db.query('DELETE FROM crm_profiles WHERE id = ?', [id]);
     });
     res.json({ ok: true });
@@ -840,14 +869,15 @@ export function createCrmRouter(pool) {
       `SELECT r.*, p.name AS profile_name
        FROM crm_fetch_runs r
        LEFT JOIN crm_profiles p ON p.id = r.profile_id
-       WHERE r.profile_id > 0 AND (? = 1 OR r.started_at >= ?)
+       WHERE r.profile_id > 0 AND r.hidden_at IS NULL AND (? = 1 OR r.started_at >= ?)
        ORDER BY r.started_at DESC, r.id DESC
        LIMIT ${limit}`,
       [all ? 1 : 0, since]
     );
     let hasMore = false;
     if (!all) {
-      const [older] = await pool.query('SELECT id FROM crm_fetch_runs WHERE profile_id > 0 AND started_at < ? LIMIT 1', [since]);
+      const [older] = await pool.query(
+        'SELECT id FROM crm_fetch_runs WHERE profile_id > 0 AND hidden_at IS NULL AND started_at < ? LIMIT 1', [since]);
       hasMore = older.length > 0;
     }
     res.json({ runs: rows, has_more: hasMore });
@@ -856,7 +886,7 @@ export function createCrmRouter(pool) {
   router.get('/fetch/runs/:id', adminOnly, wrap(async (req, res) => {
     const [[run]] = await pool.query(
       `SELECT id, status, briefing, error, attempted, fetched, tokens, cost FROM crm_fetch_runs
-       WHERE id=? AND (profile_id>0 OR requested_by=?)`, [int(req.params.id), req.user.id]);
+       WHERE id=? AND hidden_at IS NULL AND (profile_id>0 OR requested_by=?)`, [int(req.params.id), req.user.id]);
     if (!run) throw err(404, '任务不存在');
     res.json({ run });
   }));
@@ -865,11 +895,12 @@ export function createCrmRouter(pool) {
     const id = int(req.params.id);
     if (!id) throw err(404, '任务不存在');
     const [result] = await pool.query(
-      `DELETE FROM crm_fetch_runs WHERE id=? AND profile_id > 0 AND status IN ('done','failed')`,
+      `UPDATE crm_fetch_runs SET hidden_at=NOW(), briefing=NULL, error=NULL
+       WHERE id=? AND profile_id > 0 AND hidden_at IS NULL AND status IN ('done','failed')`,
       [id]
     );
     if (result.affectedRows) return res.json({ ok: true });
-    const [[row]] = await pool.query('SELECT status FROM crm_fetch_runs WHERE id=? AND profile_id > 0', [id]);
+    const [[row]] = await pool.query('SELECT status FROM crm_fetch_runs WHERE id=? AND profile_id > 0 AND hidden_at IS NULL', [id]);
     if (!row) throw err(404, '任务不存在');
     throw err(409, '排队或正在检索的记录不能删除');
   }));

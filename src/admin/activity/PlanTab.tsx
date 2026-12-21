@@ -3,21 +3,18 @@ import { activityApi, downloadActivityFile, uploadActivityFile } from '../api';
 import Modal from '../components/Modal';
 import { fmtDateCN, fmtSize } from '../activityTypes';
 import type { PlanBundle, PlanCandidate, PlanJobRow, PlanSection } from '../activityTypes';
+import type { PlanDraft, usePlanDraft } from './planDraft';
+import { samePlanDraft } from './planDraft';
 
 interface Props {
   activityId: number;
   canEdit: boolean;
+  local: ReturnType<typeof usePlanDraft>;
   reload: () => void;
   goTab: (tab: string) => void;
 }
 
-interface Draft {
-  base_revision?: string;
-  title: string;
-  body: string;
-}
-
-const EMPTY_DRAFT: Draft = {
+const EMPTY_DRAFT: PlanDraft = {
   title: '',
   body: '',
 };
@@ -28,7 +25,7 @@ function planText(sections: PlanSection[] = []) {
   return sections.map((section) => section.content.trim()).filter(Boolean).join('\n\n');
 }
 
-function draftFrom(bundle: PlanBundle): Draft {
+function draftFrom(bundle: PlanBundle): PlanDraft {
   const plan = bundle.plan;
   return {
     base_revision: bundle.meta.draft_revision,
@@ -44,10 +41,13 @@ const JOB_LABEL: Record<string, string> = {
   promo_generate: '生成对外文案',
 };
 
-export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
+export default function PlanTab({ activityId, canEdit, local, reload, goTab }: Props) {
   const [bundle, setBundle] = useState<PlanBundle | null>(null);
-  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
-  const [dirty, setDirty] = useState(false);
+  const saved = useMemo(() => bundle ? draftFrom(bundle) : EMPTY_DRAFT, [bundle]);
+  const dirty = canEdit && Boolean(local.draft);
+  const draft = (canEdit && local.draft) || saved;
+  const conflict = dirty && draft.base_revision !== saved.base_revision;
+
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
   const [submittedId, setSubmittedId] = useState<number | null>(null);
@@ -61,6 +61,12 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
   const [staffDraft, setStaffDraft] = useState('');
   const [staffSaving, setStaffSaving] = useState(false);
   const staffDirtyRef = useRef(false);
+
+  function edit(change: Partial<PlanDraft>) {
+    const next = { ...draft, ...change };
+    local.update(samePlanDraft(next, saved) ? null : next);
+    setMsg('');
+  }
 
   const load = useCallback(async () => {
     try {
@@ -76,18 +82,15 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
   }, [activityId]);
 
   useEffect(() => {
-    load().then((b) => {
-      if (b && !dirty) setDraft(draftFrom(b));
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activityId]);
+    void load();
+  }, [load]);
 
   const runningJob = useMemo<PlanJobRow | null>(() => {
     if (!bundle) return null;
     return bundle.jobs.find((j) => j.status === 'queued' || j.status === 'running') || null;
   }, [bundle]);
 
-  // 有任务在跑就轮询；跑完刷新整包并重置草稿
+  // 后台任务只刷新服务器版本，不能清除本地未提交的修改。
   useEffect(() => {
     const jobId = submittedId ?? runningJob?.id;
     if (!jobId) return;
@@ -100,8 +103,6 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
           const fresh = await load();
           if (cancelled) return;
           if (fresh && ['plan_generate', 'plan_revise'].includes(r.kind)) {
-            setDraft(draftFrom(fresh));
-            setDirty(false);
             reload();
           }
           setSubmittedId(null);
@@ -111,11 +112,7 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
           setSubmittedId(null);
           setMsg(`${JOB_LABEL[r.kind] || '任务'}失败：${r.error || '未知原因'}`);
           setBusy('');
-          const fresh = await load();
-          if (fresh && !cancelled && r.kind === 'plan_revise') {
-            setDraft(current => current.body.trim() === planText(fresh.plan?.sections)
-              ? { ...current, base_revision: fresh.meta.draft_revision } : current);
-          }
+          await load();
         }
       } catch {
         /* 轮询失败下一轮再来 */
@@ -136,11 +133,8 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
   }
 
   async function refreshAfterJob() {
-    const fresh = await load();
-    if (fresh) {
-      setDraft(draftFrom(fresh));
-      setDirty(false);
-    }
+    local.update(null);
+    await load();
     reload();
   }
 
@@ -148,18 +142,20 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
     setBusy(label);
     setMsg('');
     try {
-      if (label === 'gen' && dirty && draft.body.trim()) {
+      if (label === 'gen' && dirty) {
+        if (!draft.body.trim()) throw new Error('草稿正文为空。请先填写正文，或放弃草稿后再生成方案。');
         await activityApi(`/activities/${activityId}/plan/version`, { method: 'POST', body: JSON.stringify(draft) });
-        const fresh = await load();
-        if (fresh) setDraft(draftFrom(fresh));
-        setDirty(false);
+        local.update(null);
+        await load();
       }
       const { job_id } = await fn();
+      // 修改任务入队前，服务端已将提交的原稿保存为快照。
+      if (label === 'revise') local.update(null);
       setSubmittedId(job_id);
       const fresh = await load();
       // 首次添加依据会创建空稿。沿用编辑框中的未保存正文，只更新该空稿的修订标识。
-      if (fresh && !bundle?.plan && !fresh.plan?.sections.length && label === 'source') {
-        setDraft(current => ({ ...current, base_revision: fresh.meta.draft_revision }));
+      if (dirty && !conflict && fresh && !bundle?.plan && !fresh.plan?.sections.length && label === 'source') {
+        local.update({ ...draft, base_revision: fresh.meta.draft_revision });
       }
     } catch (e) {
       setMsg((e as Error).message);
@@ -175,7 +171,6 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
         method: 'POST',
         body: JSON.stringify(draft),
       });
-      setDirty(false);
       await refreshAfterJob();
       setMsg(bump ? '已存为新版本' : '已保存');
     } catch (e) {
@@ -292,7 +287,7 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
               </div>
               <button
                 className="btn-primary"
-                disabled={!canEdit || pending || tooLong || staffSaving}
+                disabled={!canEdit || pending || conflict || tooLong || staffSaving}
                 onClick={() => startJob('gen', () => activityApi(`/activities/${activityId}/plan/generate`, { method: 'POST', body: JSON.stringify({ brief: '' }) }))}
               >
                 {busy === 'gen'
@@ -303,7 +298,7 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
                       ? `依据政策文件生成（${usableSources.length} 份）`
                       : '直接生成（无依据）'}
               </button>
-              <button className="btn-plain" disabled={!canEdit || pending} onClick={() => setDictateOpen(true)}>
+              <button className="btn-plain" disabled={!canEdit || pending || conflict} onClick={() => setDictateOpen(true)}>
                 口述思路
               </button>
               <button className="btn-plain" onClick={() => goTab('promos')}>
@@ -421,11 +416,27 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
                 <div className="text-sm font-medium text-slate-700">活动方案</div>
                 <div className="text-xs text-slate-400">
                   {filled ? `全文 ${filled} 字` : '生成后整篇显示'}
-                  {plan ? ` · v${plan.version}${dirty ? '（有未保存修改）' : ''}` : ' · 还没开始'}
+                  {plan ? ` · v${plan.version}` : ' · 尚未保存版本'}
                 </div>
               </div>
             </div>
 
+            {dirty && (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                <span role="status">
+                  {conflict ? '服务器上的方案已有更新。请将草稿存为新版本，或放弃草稿查看最新方案。'
+                    : local.persisted ? '草稿暂存在当前标签页，关闭前请保存到服务器。'
+                    : '浏览器无法暂存草稿，刷新或离开前请先保存。'}
+                </span>
+                <button className="btn-plain" disabled={pending} onClick={() => {
+                  if (window.confirm('放弃本地草稿并重新加载服务器上的方案？')) {
+                    local.update(null);
+                    setMsg('');
+                    void load();
+                  }
+                }}>放弃草稿</button>
+              </div>
+            )}
             <div className="mt-3">
               <label className="label">方案标题</label>
               <input
@@ -433,10 +444,7 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
                 value={draft.title}
                 disabled={!canEdit || pending}
                 placeholder="不填就默认用活动名称"
-                onChange={(e) => {
-                  setDraft({ ...draft, title: e.target.value });
-                  setDirty(true);
-                }}
+                onChange={(e) => edit({ title: e.target.value })}
               />
             </div>
 
@@ -445,10 +453,7 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
               value={draft.body}
               disabled={!canEdit || pending}
               placeholder="生成后，方案会整篇出现在这里。也可以直接写。"
-              onChange={(e) => {
-                setDraft({ ...draft, body: e.target.value });
-                setDirty(true);
-              }}
+              onChange={(e) => edit({ body: e.target.value })}
             />
 
             {tooLong && <p role="alert" className="text-sm text-red-600">正文超过 {limit} 字，请缩短后再保存或修改。</p>}
@@ -463,7 +468,7 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
                   onChange={(e) => setRevision(e.target.value)}
                 />
                 <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <button className="btn-primary" disabled={pending || staffSaving || tooLong || !ai.text || !revision.trim()} onClick={() => void revisePlan()}>
+                  <button className="btn-primary" disabled={pending || conflict || staffSaving || tooLong || !ai.text || !revision.trim()} onClick={() => void revisePlan()}>
                     {busy === 'revise' || runningJob?.kind === 'plan_revise' ? '正在修改整篇…' : '按意见修改整篇'}
                   </button>
                   {!ai.text && <span className="text-xs text-amber-600">AI 未配置，暂时不能修改整篇</span>}
@@ -473,7 +478,7 @@ export default function PlanTab({ activityId, canEdit, reload, goTab }: Props) {
 
             {canEdit && (
               <div className="mt-3 flex flex-wrap items-center gap-2">
-                <button className="btn-primary" disabled={pending || tooLong} onClick={() => save(false)}>
+                <button className="btn-primary" disabled={pending || conflict || tooLong} onClick={() => save(false)}>
                   {busy === 'save' ? '保存中…' : '保存'}
                 </button>
                 <button className="btn-plain" disabled={pending || tooLong} onClick={() => save(true)}>

@@ -4,12 +4,13 @@ import { activityApi } from '../api';
 import Modal from '../components/Modal';
 import { STATUS_CLASS, STATUS_LABELS, fmtMonthDay, weekdayCN } from '../activityTypes';
 import type { ActivityListItem, ModuleConfig } from '../activityTypes';
-import { draftPayload, emptyDraft } from '../signupTypes';
+import { confirmSignupDeadline, defaultCloseAt, draftPayload, emptyDraft } from '../signupTypes';
+import { beijingDay } from '../types';
 
 function CreateModal({ onClose, onCreated }: { onClose: () => void; onCreated: (id: number) => void }) {
   const [form, setForm] = useState({
     title: '',
-    activity_date: new Date().toISOString().slice(0, 10),
+    activity_date: beijingDay(),
     end_date: '',
     tags: '',
     location: '',
@@ -18,7 +19,9 @@ function CreateModal({ onClose, onCreated }: { onClose: () => void; onCreated: (
     is_backfill: false,
   });
   const [needSignup, setNeedSignup] = useState(false);
-  const [signup, setSignup] = useState(() => emptyDraft(new Date().toISOString().slice(0, 10)));
+  // null 跟随活动日期，手动清空的空字符串表示不限时。
+  const [signup, setSignup] = useState(() => ({ ...emptyDraft(), close_at: null as string | null }));
+  const closeAt = signup.close_at ?? defaultCloseAt(form.activity_date);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
 
@@ -26,6 +29,7 @@ function CreateModal({ onClose, onCreated }: { onClose: () => void; onCreated: (
     setForm((f) => ({ ...f, [k]: e.target.value }));
 
   async function submit() {
+    if (needSignup && !confirmSignupDeadline(closeAt)) return;
     setBusy(true);
     setMsg('');
     try {
@@ -41,7 +45,7 @@ function CreateModal({ onClose, onCreated }: { onClose: () => void; onCreated: (
         try {
           await activityApi(`/activities/${d.id}/signup`, {
             method: 'POST',
-            body: JSON.stringify(draftPayload(signup)),
+            body: JSON.stringify(draftPayload({ ...signup, close_at: closeAt })),
           });
         } catch (e) {
           // 活动已经建好了，别让用户重填一遍；提示去详情页补设置
@@ -102,12 +106,7 @@ function CreateModal({ onClose, onCreated }: { onClose: () => void; onCreated: (
             <input
               type="checkbox"
               checked={needSignup}
-              onChange={(e) => {
-                setNeedSignup(e.target.checked);
-                if (e.target.checked && !signup.close_at) {
-                  setSignup((s) => ({ ...s, close_at: emptyDraft(form.activity_date).close_at }));
-                }
-              }}
+              onChange={(e) => setNeedSignup(e.target.checked)}
             />
             需要报名
             <span className="font-normal text-slate-400">开启后自动生成报名页、链接、二维码和空白报名表</span>
@@ -128,11 +127,11 @@ function CreateModal({ onClose, onCreated }: { onClose: () => void; onCreated: (
                   />
                 </div>
                 <div>
-                  <label className="label">报名截止</label>
+                  <label className="label">报名截止（北京时间，留空不限）</label>
                   <input
                     className="input"
                     type="datetime-local"
-                    value={signup.close_at}
+                    value={closeAt}
                     onChange={(e) => setSignup((s) => ({ ...s, close_at: e.target.value }))}
                   />
                 </div>

@@ -47,6 +47,7 @@ export async function ensureCrmSchema(pool) {
       error VARCHAR(500) NULL,
       started_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       finished_at DATETIME NULL,
+      hidden_at DATETIME NULL,
       INDEX idx_profile_started (profile_id, started_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
@@ -133,6 +134,7 @@ export async function ensureCrmSchema(pool) {
   await addColumn(pool, 'crm_fetch_runs', 'cost', 'cost DECIMAL(14,6) NULL');
   await addColumn(pool, 'crm_fetch_runs', 'prompt_input', 'prompt_input JSON NULL');
   await addColumn(pool, 'crm_fetch_runs', 'requested_by', 'requested_by INT NULL');
+  await addColumn(pool, 'crm_fetch_runs', 'hidden_at', 'hidden_at DATETIME NULL');
   await pool.query(`CREATE TABLE IF NOT EXISTS crm_companies (
     company_key VARCHAR(200) PRIMARY KEY
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);

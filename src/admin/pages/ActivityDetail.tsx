@@ -6,6 +6,8 @@ import type { ActivityDetailData, Asset } from '../activityTypes';
 import { ACTIVITY_TABS, normalizeTab } from '../activity/tabs';
 import OverviewTab from '../activity/OverviewTab';
 import PlanTab from '../activity/PlanTab';
+import { usePlanDraft } from '../activity/planDraft';
+import { useAuth } from '../auth';
 import PromosTab from '../activity/PromosTab';
 import type { PromosDraft } from '../activity/PromosTab';
 import ScheduleTab from '../activity/ScheduleTab';
@@ -22,6 +24,8 @@ export default function ActivityDetailPage() {
   const navigate = useNavigate();
   const activityId = Number(id);
   const active = normalizeTab(tab);
+  const { user } = useAuth();
+  const planDraft = usePlanDraft(user!.id, activityId);
 
   const [data, setData] = useState<ActivityDetailData | null>(null);
   const [error, setError] = useState('');
@@ -95,7 +99,10 @@ export default function ActivityDetailPage() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
-        <Link to="/admin/activities" className="text-sm text-slate-500 hover:text-slate-700">
+        <Link to="/admin/activities" className="text-sm text-slate-500 hover:text-slate-700"
+          onClick={event => {
+            if (canEdit && planDraft.draft && !window.confirm('策划方案尚未保存到服务器。确认离开活动详情？')) event.preventDefault();
+          }}>
           ← 活动列表
         </Link>
         <span className={`badge ${STATUS_CLASS[activity.status]}`}>{STATUS_LABELS[activity.status]}</span>
@@ -141,6 +148,7 @@ export default function ActivityDetailPage() {
                 ].join(' ')}
               >
                 {t.label}
+                {t.key === 'plan' && canEdit && planDraft.draft && <span className="ml-1 text-xs text-amber-700">未保存</span>}
                 {badge ? <span className="ml-1 text-[11px] tabular-nums text-slate-400">{badge}</span> : null}
                 {isActive && <span className="absolute inset-x-2 -bottom-px h-0.5 rounded bg-blue-600" />}
               </button>
@@ -150,7 +158,7 @@ export default function ActivityDetailPage() {
       </div>
 
       {active === 'overview' && <OverviewTab data={data} goTab={goTab} />}
-      {active === 'plan' && <PlanTab key={activityId} activityId={activityId} canEdit={canEdit} reload={load} goTab={goTab} />}
+      {active === 'plan' && <PlanTab key={activityId} activityId={activityId} canEdit={canEdit} local={planDraft} reload={load} goTab={goTab} />}
       {active === 'promos' && (
         <PromosTab activityId={activityId} canEdit={canEdit} reload={load} draft={promosDraft} setDraft={setPromosDraft} goTab={goTab} />
       )}

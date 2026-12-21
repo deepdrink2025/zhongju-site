@@ -1,16 +1,17 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { contractApi as api, getToken } from '../api';
 import Modal from '../components/Modal';
 import ContractForm from '../components/ContractForm';
-import { CONTRACT_TYPES, STATUS_COLORS, fmtDate, fmtMoney, canSeeMoney, rolesOf } from '../types';
+import ContractStatus from '../components/ContractStatus';
+import { CONTRACT_TYPES, beijingDay, fmtDate, fmtMoney, canSeeMoney, rolesOf } from '../types';
 import type { CategoryStat, Contract, StatsResponse } from '../types';
 import { useAuth } from '../auth';
 
 function statusOptions(isAdmin: boolean): [string, string][] {
   const opts: [string, string][] = [
     ['', '全部状态'],
-    ['active', '生效中'],
+    ['active', '在履行'],
     ['expiring', '即将到期（30 天内）'],
     ['expired', '已到期'],
     ['renewed', '已续签'],
@@ -87,55 +88,50 @@ export default function ContractsPage() {
   const canAdd = rolesOf(user).includes('admin') || rolesOf(user).includes('contract_admin');
   const showMoney = canSeeMoney(user!.role);
 
-  const [data, setData] = useState<{ total: number; contracts: Contract[]; max_file_size?: number }>({
-    total: 0,
-    contracts: [],
-  });
+  const [data, setData] = useState<{ total: number; contracts: Contract[]; max_file_size?: number } | null>(null);
   const [q, setQ] = useState('');
   const [type, setType] = useState('');
   const [status, setStatus] = useState('');
   const [page, setPage] = useState(1);
-  const [pages, setPages] = useState(1);
+  const pages = Math.max(1, Math.ceil((data?.total ?? 0) / 20));
+  const [revision, setRevision] = useState(0);
   const [showCreate, setShowCreate] = useState(false);
   const [owners, setOwners] = useState<{ id: number; name: string }[]>([]);
   const [ownerId, setOwnerId] = useState('');
   const [error, setError] = useState('');
   const [exporting, setExporting] = useState(false);
 
-  const fetchList = useCallback(async () => {
-    setError('');
-    try {
-      const params = new URLSearchParams({ page: String(page), page_size: '20' });
-      if (q) params.set('q', q);
-      if (type) params.set('type', type);
-      if (status) params.set('status', status);
-      if (ownerId) params.set('owner_id', ownerId);
-      const d = await api<typeof data>(`/contracts?${params}`);
-      setData(d);
-      setPages(Math.max(1, Math.ceil(d.total / 20)));
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }, [q, type, status, ownerId, page]);
+  const filters = new URLSearchParams();
+  if (q) filters.set('q', q);
+  if (type) filters.set('type', type);
+  if (status) filters.set('status', status);
+  if (ownerId) filters.set('owner_id', ownerId);
+  const query = filters.toString();
 
-  // 负责人列表加载失败时自动重试（每次渲染后检查，拿到数据即停止）
   useEffect(() => {
-    if (owners.length) return;
+    // 回收站与正常台账不能混用上一轮查询结果。
+    const controller = new AbortController();
+    const { signal } = controller;
+    setData(null);
+    setError('');
+    api<NonNullable<typeof data>>(`/contracts?page=${page}&page_size=20&${query}`, { signal })
+      .then((result) => { if (!signal.aborted) setData(result); })
+      .catch((e) => { if (!signal.aborted) setError(e.message); });
+    return () => controller.abort();
+  }, [query, page, revision]);
+
+  // 新建合同可能同时新增负责人。
+  useEffect(() => {
     api<{ owners: { id: number; name: string }[] }>('/owners')
       .then((d) => setOwners(d.owners))
       .catch(() => {});
-  });
+  }, [revision]);
 
   async function exportContracts() {
     setExporting(true);
     try {
-      const params = new URLSearchParams();
-      if (q) params.set('q', q);
-      if (type) params.set('type', type);
-      if (status) params.set('status', status);
-      if (ownerId) params.set('owner_id', ownerId);
       const token = getToken();
-      const res = await fetch(`/api/contract/contracts/export?${params}`, {
+      const res = await fetch(`/api/contract/contracts/export?${query}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : undefined,
       });
       if (!res.ok) throw new Error('导出失败');
@@ -143,7 +139,7 @@ export default function ContractsPage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `合同台账_${new Date().toISOString().slice(0, 10)}.xlsx`;
+      a.download = `合同台账_${beijingDay()}.xlsx`;
       a.click();
       URL.revokeObjectURL(url);
     } catch (e) {
@@ -153,16 +149,12 @@ export default function ContractsPage() {
     }
   }
 
-  useEffect(() => {
-    fetchList();
-  }, [fetchList]);
-
   return (
     <div className="space-y-4">
       <div className="flex min-h-10 items-center">
         <h1 className="text-xl font-bold leading-none text-slate-900">合同管理</h1>
       </div>
-      <Dashboard />
+      <Dashboard key={revision} />
 
       <div className="flex flex-wrap items-center gap-2">
         <input
@@ -246,7 +238,7 @@ export default function ContractsPage() {
             </tr>
           </thead>
           <tbody>
-            {data.contracts.map((c) => (
+            {data?.contracts.map((c) => (
               <tr key={c.id} className="border-b border-slate-100 hover:bg-slate-50">
                 <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-500">
                   <Link className="hover:text-ad-600" to={`/admin/contracts/${c.id}`}>
@@ -271,7 +263,7 @@ export default function ContractsPage() {
                   </td>
                 )}
                 <td className="px-4 py-3">
-                  <span className={`badge ${STATUS_COLORS[c.display_status] ?? ''}`}>{c.display_status}</span>
+                  <ContractStatus contract={c} />
                 </td>
                 <td className="px-4 py-3 text-right">
                   <Link className="btn-plain" to={`/admin/contracts/${c.id}`}>
@@ -280,10 +272,10 @@ export default function ContractsPage() {
                 </td>
               </tr>
             ))}
-            {!data.contracts.length && (
+            {!data?.contracts.length && (
               <tr>
                 <td colSpan={showMoney ? 9 : 8} className="px-4 py-10 text-center text-slate-400">
-                  {error ? '加载失败' : '暂无合同，点击右上角「新增合同」开始录入'}
+                  {error ? '加载失败' : !data ? '加载中…' : status === 'deleted' ? '回收站中没有符合条件的合同' : '暂无符合条件的合同'}
                 </td>
               </tr>
             )}
@@ -292,7 +284,7 @@ export default function ContractsPage() {
       </div>
 
       <div className="flex items-center justify-between text-sm text-slate-500">
-        <span>共 {data.total} 份合同</span>
+        <span>{data ? `共 ${data.total} 份合同` : '—'}</span>
         <div className="flex items-center gap-2">
           <button className="btn-plain" disabled={page <= 1} onClick={() => setPage(page - 1)}>
             上一页
@@ -310,10 +302,10 @@ export default function ContractsPage() {
         <Modal title="新增合同" onClose={() => setShowCreate(false)} wide>
           <ContractForm
             initial={null}
-            maxFileSize={data.max_file_size}
+            maxFileSize={data?.max_file_size}
             onDone={() => {
               setShowCreate(false);
-              fetchList();
+              setRevision((value) => value + 1);
             }}
             onCancel={() => setShowCreate(false)}
           />

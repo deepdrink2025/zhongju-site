@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type PointerEvent } from 'react';
 
 interface TrendPoint {
   day: string;
@@ -65,20 +65,30 @@ function smoothPath(xs: number[], ys: number[]) {
   return path;
 }
 
-function trendLabels(count: number) {
+function trendLabels(count: number, width: number) {
   if (count <= 0) return [];
-  const slots = count <= 8 ? count : 7;
-  return Array.from({ length: slots }, (_, i) => {
-    const ratio = slots === 1 ? 0 : i / (slots - 1);
-    return { index: Math.round(ratio * (count - 1)), ratio };
-  });
+  if (count === 1) return [0];
+  // 标签只放在实际数据点上，窄屏按可用宽度减少刻度，保留首尾日期。
+  const step = Math.max(1, Math.ceil(42 * (count - 1) / Math.max(width, 42)));
+  const slots = Math.min(count <= 8 ? count : 7, Math.floor((count - 1) / step) + 1);
+  return Array.from({ length: slots }, (_, i) => Math.round(i * (count - 1) / (slots - 1)));
 }
 
 export function TrendChart({ points }: { points: TrendPoint[] }) {
   const [hover, setHover] = useState<number | null>(null);
-  const width = 640;
-  const height = 340;
-  const pad = { top: 18, right: 18, bottom: 34, left: 32 };
+  const chart = useRef<SVGSVGElement>(null);
+  const [{ width, height }, setSize] = useState({ width: 640, height: 340 });
+  const hasPoints = points.length > 0;
+  useEffect(() => {
+    if (!chart.current || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      if (width > 0 && height > 0) setSize({ width, height });
+    });
+    observer.observe(chart.current);
+    return () => observer.disconnect();
+  }, [hasPoints]);
+  const pad = { top: 18, right: 20, bottom: 34, left: 38 };
   const max = Math.max(1, ...points.flatMap((point) => [point.inflow, point.claims, point.followups]));
   const innerW = width - pad.left - pad.right;
   const innerH = height - pad.top - pad.bottom;
@@ -87,7 +97,7 @@ export function TrendChart({ points }: { points: TrendPoint[] }) {
   const xs = points.map((_, index) => x(index));
   const active = hover != null ? points[hover] : null;
 
-  function move(event: MouseEvent<SVGSVGElement>) {
+  function move(event: PointerEvent<SVGSVGElement>) {
     if (!points.length) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const px = ((event.clientX - rect.left) / rect.width) * width;
@@ -105,13 +115,16 @@ export function TrendChart({ points }: { points: TrendPoint[] }) {
     <div className="flex h-full min-h-[20rem] flex-col">
       <div className="relative min-h-0 flex-1">
         <svg
+          ref={chart}
           viewBox={`0 0 ${width} ${height}`}
           preserveAspectRatio="none"
           className="absolute inset-0 h-full w-full"
           role="img"
           aria-label="区间内每日新入库、认领和跟进"
-          onMouseMove={move}
-          onMouseLeave={() => setHover(null)}
+          onPointerDown={move}
+          onPointerMove={move}
+          onPointerLeave={event => { if (event.pointerType !== 'touch') setHover(null); }}
+          onPointerCancel={() => setHover(null)}
         >
           {[0, 0.5, 1].map((ratio) => {
             const yy = pad.top + innerH * (1 - ratio);
@@ -142,11 +155,10 @@ export function TrendChart({ points }: { points: TrendPoint[] }) {
               ))
             )}
           {hover != null && <line x1={x(hover)} x2={x(hover)} y1={pad.top} y2={y(0)} stroke="#94a3b8" strokeDasharray="2 3" />}
-          {trendLabels(points.length).map((label) => {
-            const point = points[label.index];
-            const tx = points.length <= 1 ? x(0) : pad.left + label.ratio * innerW;
+          {trendLabels(points.length, innerW).map((index) => {
+            const point = points[index];
             return (
-              <text key={point.day} x={tx} y={height - 10} textAnchor="middle" className="fill-slate-500" fontSize="11">
+              <text key={point.day} x={x(index)} y={height - 10} textAnchor="middle" className="fill-slate-500" fontSize="11">
                 {point.day.slice(5)}
               </text>
             );
@@ -155,7 +167,7 @@ export function TrendChart({ points }: { points: TrendPoint[] }) {
         {active && hover != null && (
           <div
             className="pointer-events-none absolute top-2 z-10 rounded-lg bg-white/95 px-2.5 py-1.5 text-xs shadow-md ring-1 ring-slate-200"
-            style={{ left: `${(x(hover) / width) * 100}%`, transform: x(hover) > width * 0.72 ? 'translateX(-110%)' : 'translateX(8px)' }}
+            style={{ left: `${(x(hover) / width) * 100}%`, transform: x(hover) > width / 2 ? 'translateX(-105%)' : 'translateX(8px)' }}
           >
             <p className="mb-1 font-medium text-slate-700">{active.day.slice(5)}</p>
             {SERIES.map((series) => (
@@ -216,7 +228,7 @@ const PEOPLE_METRICS = [
   { key: 'claims' as const, label: '认领', bar: 'bg-emerald-600' },
   { key: 'followups' as const, label: '跟进', bar: 'bg-blue-600' },
   { key: 'timeouts' as const, label: '超时退回', bar: 'bg-red-600' },
-  { key: 'signed' as const, label: '已签订合同', bar: 'bg-teal-700' },
+  { key: 'signed' as const, label: '签约线索', bar: 'bg-teal-700' },
 ];
 
 type PeopleMetric = (typeof PEOPLE_METRICS)[number]['key'];
@@ -265,7 +277,7 @@ export function PeopleBars({ people }: { people: PersonBar[] }) {
             </div>
             <ul className="space-y-2.5">
               {ranked.map((person, index) => (
-                <li key={person.user_id ?? person.name} className="grid grid-cols-[1.25rem_4.5rem_1fr_1.75rem] items-center gap-2">
+                <li key={person.user_id ?? person.name} className="grid grid-cols-[1.25rem_4.5rem_1fr_minmax(2.5rem,auto)] items-center gap-2">
                   <span className="text-xs text-slate-400">{index + 1}</span>
                   <span className="truncate text-sm font-medium text-slate-800" title={person.name}>
                     {person.name}

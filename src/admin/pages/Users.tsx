@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api as apiRoot, contractApi as api } from '../api';
 import Modal from '../components/Modal';
-import { roleText, rolesOf } from '../types';
+import { fmtBeijingTime, roleText, rolesOf } from '../types';
 import type { LoginLogRow, UserRow } from '../types';
 import { useAuth } from '../auth';
 
 function LoginLogsModal({ onClose }: { onClose: () => void }) {
-  const [logs, setLogs] = useState<LoginLogRow[]>([]);
+  const [logs, setLogs] = useState<LoginLogRow[] | null>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -18,13 +18,14 @@ function LoginLogsModal({ onClose }: { onClose: () => void }) {
   return (
     <Modal title="登录日志（最近 100 条）" onClose={onClose} wide>
       {error && <p className="text-sm text-red-600">{error}</p>}
-      {!error && !logs.length && <p className="text-sm text-slate-400">暂无记录</p>}
-      {logs.length > 0 && (
+      {!error && !logs && <p className="text-sm text-slate-400">加载中…</p>}
+      {logs?.length === 0 && <p className="text-sm text-slate-400">暂无记录</p>}
+      {logs && logs.length > 0 && (
         <div className="max-h-[60vh] overflow-y-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
-                <th className="px-3 py-2">时间</th>
+                <th className="px-3 py-2">时间（北京时间）</th>
                 <th className="px-3 py-2">登录名</th>
                 <th className="px-3 py-2">姓名</th>
                 <th className="px-3 py-2">IP</th>
@@ -34,7 +35,7 @@ function LoginLogsModal({ onClose }: { onClose: () => void }) {
             <tbody>
               {logs.map((l) => (
                 <tr key={l.id} className="border-b border-slate-100">
-                  <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-500">{l.created_at?.slice(0, 19).replace('T', ' ')}</td>
+                  <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-500">{fmtBeijingTime(l.created_at)}</td>
                   <td className="px-3 py-2 font-mono text-xs">{l.username}</td>
                   <td className="px-3 py-2">{l.user_name ?? '—'}</td>
                   <td className="px-3 py-2 font-mono text-xs text-slate-500">{l.ip}</td>
@@ -53,6 +54,52 @@ function LoginLogsModal({ onClose }: { onClose: () => void }) {
   );
 }
 
+function ResetPasswordModal({ account, onClose, onSaved }: {
+  account: UserRow;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  async function submit() {
+    if (saving || password.length < 8) return;
+    setSaving(true);
+    setError('');
+    try {
+      const result = await api<{ ok: boolean }>(`/users/${account.id}`, {
+        method: 'PATCH', body: JSON.stringify({ password }),
+      });
+      if (!result.ok) throw new Error('未收到重置成功的确认，请核实后重试。');
+      onSaved();
+    } catch (e) {
+      setError((e as Error).message);
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal title="重置密码" onClose={() => { if (!saving) onClose(); }}>
+      <form className="space-y-4" onSubmit={event => { event.preventDefault(); void submit(); }}>
+        <p className="text-sm text-slate-600">为 {account.name}（{account.username}）设置新密码</p>
+        <label className="block">
+          <span className="label">新密码（至少 8 位）</span>
+          <input className="input" type="password" autoComplete="new-password" minLength={8} required autoFocus
+            value={password} disabled={saving} onChange={event => { setPassword(event.target.value); setError(''); }} />
+        </label>
+        {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-plain" disabled={saving} onClick={onClose}>取消</button>
+          <button type="submit" className="btn-primary" disabled={saving || password.length < 8}>
+            {saving ? '重置中…' : '确认重置'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 export default function UsersPage() {
   const { user } = useAuth();
   const isMainAdmin = rolesOf(user).includes('admin');
@@ -60,6 +107,7 @@ export default function UsersPage() {
   const [error, setError] = useState('');
   const [creating, setCreating] = useState(false);
   const [showLoginLogs, setShowLoginLogs] = useState(false);
+  const [resetAccount, setResetAccount] = useState<UserRow | null>(null);
   const [form, setForm] = useState({ name: '', username: '', admin: false, contract: false, activity: false, sales: false, password: '' });
   const [busy, setBusy] = useState(false);
   const [q, setQ] = useState('');
@@ -144,13 +192,6 @@ export default function UsersPage() {
     } finally {
       setBusy(false);
     }
-  }
-
-  async function resetPw(u: UserRow) {
-    const pw = window.prompt(`为「${u.name}」设置新密码（至少 8 位）：`);
-    if (!pw) return;
-    await patch(u.id, { password: pw });
-    alert('密码已重置');
   }
 
   const keyword = q.trim().toLowerCase();
@@ -257,7 +298,7 @@ export default function UsersPage() {
                       {u.status === 'active' ? '启用' : '停用'}
                     </span>
                   </td>
-                  <td className="px-4 py-3 text-xs text-slate-400">{u.created_at?.slice(0, 10)}</td>
+                  <td className="px-4 py-3 text-xs text-slate-400">{fmtBeijingTime(u.created_at).slice(0, 10)}</td>
                   <td className="px-4 py-3 text-right">
                     {isMainAdmin && u.id !== user!.id && (
                       <button className="btn-plain" onClick={() => openRoleEdit(u)}>
@@ -265,7 +306,7 @@ export default function UsersPage() {
                       </button>
                     )}
                     {isMainAdmin && (
-                      <button className="btn-plain ml-2" onClick={() => resetPw(u)}>
+                      <button className="btn-plain ml-2" onClick={() => setResetAccount(u)}>
                         重置密码
                       </button>
                     )}
@@ -298,6 +339,12 @@ export default function UsersPage() {
       </div>
 
       {showLoginLogs && <LoginLogsModal onClose={() => setShowLoginLogs(false)} />}
+      {isMainAdmin && resetAccount && (
+        <ResetPasswordModal account={resetAccount} onClose={() => setResetAccount(null)} onSaved={() => {
+          setResetAccount(null);
+          window.alert(`「${resetAccount.name}」的密码已重置`);
+        }} />
+      )}
 
       {editing && (
         <Modal title={`修改「${editing.name}」的权限`} onClose={() => setEditing(null)}>

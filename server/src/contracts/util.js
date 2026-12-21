@@ -94,15 +94,15 @@ function daysToExpiry(endDate, now) {
   return Math.round((endDay - Date.parse(contractDay(now))) / 86400000);
 }
 
+export const EXPIRY_WARNING_DAYS = 30;
+
 export function computeDisplayStatus(row, now = new Date()) {
   if (row.deleted_at) return '已删除';
   if (row.status === 'terminated') return '已终止';
-  if (row.status === 'renewed') return '已续签';
   const days = daysToExpiry(row.end_date, now);
-  if (days === null) return '生效中';
-  if (days < 0) return '已到期';
-  if (days <= 30) return '即将到期';
-  return '生效中';
+  if (days != null && days < 0) return '已到期';
+  if (days != null && days <= EXPIRY_WARNING_DAYS) return '即将到期';
+  return row.status === 'renewed' ? '已续签' : '生效中';
 }
 
 export function sanitizeContract(row, role, now = new Date()) {

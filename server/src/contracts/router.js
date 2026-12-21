@@ -259,11 +259,20 @@ export function createContractRouter(pool, opts = {}) {
     LEFT JOIN contract_owners o ON o.id = c.owner_user_id
   `;
 
+  // 在履行包含今天到期和即将到期的合同。续签只更新期限，不退出提醒。
+  const ongoing = "c.status IN ('active','renewed')";
+  const termConditions = {
+    active: `${ongoing} AND c.end_date >= ?`,
+    expiring: `${ongoing} AND c.end_date BETWEEN ? AND DATE_ADD(?, INTERVAL ${u.EXPIRY_WARNING_DAYS} DAY)`,
+    expired: `${ongoing} AND c.end_date < ?`,
+  };
+
   router.get('/contracts', auth, contractUser, async (req, res, next) => {
     try {
       const page = Math.max(1, Number(req.query.page) || 1);
       const pageSize = Math.min(100, Math.max(1, Number(req.query.page_size) || 20));
-      const { whereSql, params } = buildContractWhere(req.query, req.user);
+      const now = new Date();
+      const { whereSql, params } = buildContractWhere(req.query, req.user, u.contractDay(now));
       const [cnt] = await pool.query(
         `SELECT COUNT(*) AS total FROM contracts c JOIN contract_customers cu ON cu.id = c.customer_id WHERE ${whereSql}`,
         params
@@ -277,19 +286,20 @@ export function createContractRouter(pool, opts = {}) {
         page,
         page_size: pageSize,
         max_file_size: u.MAX_FILE_SIZE,
-        contracts: rows.map((r) => u.sanitizeContract(r, req.user.role)),
+        contracts: rows.map((r) => u.sanitizeContract(r, req.user.role, now)),
       });
     } catch (e) {
       next(e);
     }
   });
 
-  function buildContractWhere(query, user) {
+  function buildContractWhere(query, user, today) {
     const where = [];
     const params = [];
+    const status = String(query.status || '').trim();
     // 管理员可通过 status=deleted 查看回收站；其他角色该筛选恒为空
-    if (String(query.status || '').trim() === 'deleted') {
-      if (role === 'admin') where.push('c.deleted_at IS NOT NULL');
+    if (status === 'deleted') {
+      if (u.hasRole(user, 'admin')) where.push('c.deleted_at IS NOT NULL');
       else where.push('1 = 0');
     } else {
       where.push('c.deleted_at IS NULL');
@@ -314,17 +324,11 @@ export function createContractRouter(pool, opts = {}) {
       where.push('c.owner_user_id = ?');
       params.push(ownerId);
     }
-    const status = String(query.status || '').trim();
-    if (status === 'deleted') {
-      // 已在上面作为回收站筛选处理，不再当作合同状态
-    } else if (status === 'expiring') {
-      const today = u.contractDay();
-      where.push("c.status = 'active' AND c.end_date BETWEEN ? AND DATE_ADD(?, INTERVAL 30 DAY)");
-      params.push(today, today);
-    } else if (status === 'expired') {
-      where.push("c.status = 'active' AND c.end_date < ?");
-      params.push(u.contractDay());
-    } else if (status) {
+    if (Object.hasOwn(termConditions, status)) {
+      where.push(termConditions[status]);
+      params.push(today);
+      if (status === 'expiring') params.push(today);
+    } else if (status && status !== 'deleted') {
       where.push('c.status = ?');
       params.push(status);
     }
@@ -355,7 +359,8 @@ export function createContractRouter(pool, opts = {}) {
   // ---------- 合同列表导出（主管理员/合同管理员） ----------
   router.get('/contracts/export', auth, a.requireRole('admin', 'contract_admin'), async (req, res, next) => {
     try {
-      const { whereSql, params } = buildContractWhere(req.query, req.user);
+      const now = new Date();
+      const { whereSql, params } = buildContractWhere(req.query, req.user, u.contractDay(now));
       const [rows] = await pool.query(`${CONTRACT_SELECT} WHERE ${whereSql} ORDER BY c.id DESC`, params);
       const wb = new ExcelJS.Workbook();
       const ws = wb.addWorksheet('合同台账');
@@ -377,10 +382,11 @@ export function createContractRouter(pool, opts = {}) {
         { header: '状态', key: 'display_status', width: 10 },
         { header: '纸质存放位置', key: 'storage_location', width: 20 },
         { header: '终止原因', key: 'terminate_reason', width: 20 },
+        { header: '续签标记', key: 'renewed', width: 12 },
       ];
       const fmtDate = (d) => (d ? new Date(d).toISOString().slice(0, 10) : '');
       rows.forEach((r) => {
-        const s = u.sanitizeContract(r, req.user.role);
+        const s = u.sanitizeContract(r, req.user.role, now);
         ws.addRow({
           code: s.code,
           name: s.name,
@@ -399,12 +405,13 @@ export function createContractRouter(pool, opts = {}) {
           display_status: s.display_status,
           storage_location: s.storage_location ?? '',
           terminate_reason: s.terminate_reason ?? '',
+          renewed: s.status === 'renewed' ? '已续签' : '',
         });
       });
       ws.getRow(1).font = { bold: true };
       ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2EFE9' } };
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-      const fname = encodeURIComponent(`合同台账_${u.contractDay()}.xlsx`);
+      const fname = encodeURIComponent(`合同台账_${u.contractDay(now)}.xlsx`);
       res.setHeader('Content-Disposition', `attachment; filename="contracts.xlsx"; filename*=UTF-8''${fname}`);
       await sendWorkbook(res, wb, decodeURIComponent(fname));
     } catch (e) {
@@ -418,8 +425,8 @@ export function createContractRouter(pool, opts = {}) {
       const [rows] = await pool.query(
         `
         SELECT type, COUNT(*) AS total,
-               SUM(CASE WHEN status IN ('active','renewed') AND end_date >= ? THEN 1 ELSE 0 END) AS active
-        FROM contracts WHERE deleted_at IS NULL GROUP BY type
+               SUM(CASE WHEN ${termConditions.active} THEN 1 ELSE 0 END) AS active
+        FROM contracts c WHERE deleted_at IS NULL GROUP BY type
       `, [today]
       );
       const byType = new Map(rows.map((r) => [r.type, { total: r.total, active: Number(r.active) || 0 }]));
@@ -442,12 +449,11 @@ export function createContractRouter(pool, opts = {}) {
       const [ov] = await pool.query(
         `
         SELECT COUNT(*) AS total,
-               SUM(CASE WHEN status IN ('active','renewed') AND end_date >= ? THEN 1 ELSE 0 END) AS active,
+               SUM(CASE WHEN ${termConditions.active} THEN 1 ELSE 0 END) AS active,
                SUM(CASE WHEN sign_date >= DATE_FORMAT(?, '%Y-%m-01') AND sign_date < DATE_ADD(DATE_FORMAT(?, '%Y-%m-01'), INTERVAL 1 MONTH) THEN 1 ELSE 0 END) AS signed_this_month,
-               SUM(CASE WHEN status = 'active' AND end_date >= ?
-                         AND end_date <= DATE_ADD(?, INTERVAL 30 DAY) THEN 1 ELSE 0 END) AS expiring,
-               SUM(CASE WHEN status = 'active' AND end_date < ? THEN 1 ELSE 0 END) AS expired
-        FROM contracts WHERE deleted_at IS NULL
+               SUM(CASE WHEN ${termConditions.expiring} THEN 1 ELSE 0 END) AS expiring,
+               SUM(CASE WHEN ${termConditions.expired} THEN 1 ELSE 0 END) AS expired
+        FROM contracts c WHERE deleted_at IS NULL
       `, [today, today, today, today, today, today]
       );
       const ovRow = ov[0] || {};
@@ -471,7 +477,7 @@ export function createContractRouter(pool, opts = {}) {
       const [rows] = await pool.query(`${CONTRACT_SELECT} WHERE c.id = ?`, [id]);
       if (!rows.length) return res.status(404).json({ error: '合同不存在' });
       // 已删除（回收站）的合同仅管理员可见
-      if (rows[0].deleted_at && req.user.role !== 'admin') return res.status(404).json({ error: '合同不存在' });
+      if (rows[0].deleted_at && !u.hasRole(req.user, 'admin')) return res.status(404).json({ error: '合同不存在' });
       res.json({ contract: u.sanitizeContract(rows[0], req.user.role) });
     } catch (e) {
       next(e);

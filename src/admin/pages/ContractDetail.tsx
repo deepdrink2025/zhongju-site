@@ -1,14 +1,15 @@
 import { directUpload } from '../directUpload';
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { contractApi as api, downloadFile } from '../api';
 import Modal from '../components/Modal';
 import AttachmentPreview from '../components/AttachmentPreview';
 import ContractForm from '../components/ContractForm';
+import ContractStatus from '../components/ContractStatus';
 import {
   ACTION_LABELS,
-  STATUS_COLORS,
   attachmentLimitText,
+  beijingDay,
   canSeeMoney,
   fmtDate,
   fmtMoney,
@@ -94,7 +95,7 @@ function RenewModal({
   onConfirm: (dates: { sign_date: string; start_date: string; end_date: string }) => void;
   onClose: () => void;
 }) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = beijingDay();
   const old = new Date(oldEnd);
   const defaultEnd = Number.isNaN(old.getTime())
     ? today
@@ -108,7 +109,7 @@ function RenewModal({
     <Modal title="标记续签" onClose={onClose}>
       <div className="space-y-3">
         <p className="text-sm text-slate-500">
-          续签后合同状态变为「已续签」，并按下方新日期更新合同期限。如需同时录入新合同档案，请在台账中另行新增。
+          续签后会保留「已续签」标记，并按新的到期日期提醒。如需同时录入新合同档案，请在台账中另行新增。
         </p>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div>
@@ -142,6 +143,7 @@ function RenewModal({
 
 export default function ContractDetail() {
   const { id } = useParams();
+  const navigate = useNavigate();
   const { user } = useAuth();
   const contractId = Number(id);
 
@@ -157,19 +159,21 @@ export default function ContractDetail() {
   const [preview, setPreview] = useState<FileRow | null>(null);
 
   // 管理级角色：主管理员 / 合同管理员，可执行全部合同操作
-  const isAdmin = rolesOf(user).includes('admin') || rolesOf(user).includes('contract_admin');
+  const canViewTrash = rolesOf(user).includes('admin');
+  const isAdmin = canViewTrash || rolesOf(user).includes('contract_admin');
   const canEdit = isAdmin;
   // 生效中 / 已续签的合同都可编辑、终止；已终止的合同只保留删除/查看
   const isActiveLike = contract?.status === 'active' || contract?.status === 'renewed';
 
   const fetchAll = useCallback(async () => {
     try {
-      const [c, f, l] = await Promise.all([
-        api<{ contract: Contract }>(`/contracts/${contractId}`),
-        api<typeof attachments>(`/contracts/${contractId}/files`),
+      const { contract } = await api<{ contract: Contract }>(`/contracts/${contractId}`);
+      // 已删除合同的附件在恢复后才能读取，回收站仍展示基本信息和操作日志。
+      const [f, l] = await Promise.all([
+        contract.deleted_at ? { files: [] } : api<typeof attachments>(`/contracts/${contractId}/files`),
         api<{ logs: LogRow[] }>(`/contracts/${contractId}/logs`),
       ]);
-      setContract(c.contract);
+      setContract(contract);
       setAttachments(f);
       setLogs(l.logs);
       setError('');
@@ -212,6 +216,10 @@ export default function ContractDetail() {
     try {
       await api(`/contracts/${contractId}`, { method: 'DELETE' });
       alert('已删除');
+      if (!canViewTrash) {
+        navigate('/admin/contracts', { replace: true });
+        return;
+      }
       fetchAll();
     } catch (e) {
       alert((e as Error).message);
@@ -256,7 +264,7 @@ export default function ContractDetail() {
         <h2 className="text-lg font-bold">
           {contract.code} · {contract.name}
         </h2>
-        <span className={`badge ${STATUS_COLORS[contract.display_status] ?? ''}`}>{contract.display_status}</span>
+        <ContractStatus contract={contract} />
         <div className="ml-auto flex gap-2">
           {canEdit && !contract.deleted_at && isActiveLike && (
             <button className="btn-primary" onClick={() => setEditing(true)}>
@@ -283,7 +291,7 @@ export default function ContractDetail() {
               删除
             </button>
           )}
-          {isAdmin && contract.deleted_at && (
+          {canViewTrash && contract.deleted_at && (
             <button className="btn-plain" onClick={() => patchStatus('restore')}>
               恢复合同
             </button>
@@ -293,7 +301,7 @@ export default function ContractDetail() {
 
       {contract.deleted_at && (
         <p className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-600">
-          此合同已被删除（{fmtDate(contract.deleted_at)}），仅管理员可见，可点击「恢复合同」找回。
+          此合同已被删除（{fmtDate(contract.deleted_at)}），仅主管理员可见，可点击「恢复合同」找回。
         </p>
       )}
       {contract.status === 'terminated' && (
@@ -315,7 +323,7 @@ export default function ContractDetail() {
           <Field
             label="到期日期"
             value={
-              contract.days_to_expiry != null && contract.status === 'active'
+              contract.days_to_expiry != null && isActiveLike && !contract.deleted_at
                 ? `${fmtDate(contract.end_date)}（${contract.days_to_expiry >= 0 ? `剩 ${contract.days_to_expiry} 天` : `已过期 ${-contract.days_to_expiry} 天`}）`
                 : fmtDate(contract.end_date)
             }
@@ -363,7 +371,9 @@ export default function ContractDetail() {
             </div>
           )}
         </div>
-        {files.length ? (
+        {contract.deleted_at ? (
+          <p className="text-sm text-slate-500">恢复合同后可查看原附件。</p>
+        ) : files.length ? (
           <table className="w-full text-sm">
             <tbody>
               {files.map((f) => (

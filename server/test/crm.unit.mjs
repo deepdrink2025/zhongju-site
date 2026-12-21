@@ -307,6 +307,36 @@ test('检索对话会先打开页面，再接收核对后的线索', async () =>
   assert.match(result.briefing, /核对完成/);
 });
 
+test('单位、摘录与联系方式必须属于同一条信息，拒绝跨段、跨行和拼接数字', async () => {
+  const url = 'https://example.com/jobs';
+  const a = { company: '甲公司', summary: '招聘焊工', excerpt: '招聘焊工', phone: '13812345678',
+    source_url: url, confidence: 0.96 };
+  const rows = htmlToText('<table><tr>\n<td><p>甲公司</p></td>\n  <td>招聘焊工</td>\n<td>138-1234-5678</td></tr>' +
+    '<tr><td>乙公司</td><td>招聘电工</td><td>13912345678 李先生 wxB</td></tr></table>');
+  assert.equal(rows.split('\n').length, 2);
+  const verify = async (text, lead) => {
+    const result = await runRetrieval({}, { urls: [{ url }] }, {
+      open: async () => ({ url, text }),
+      chat: async () => ({ content: JSON.stringify({ leads: [lead] }) }),
+    });
+    return shouldAutoPublish(result.leads[0]);
+  };
+  assert.equal(await verify(rows, a), true);
+  assert.equal(await verify(rows, { ...a, phone: '13912345678' }), false);
+  assert.equal(await verify(rows, { ...a, wechat: 'wxB' }), false);
+  assert.equal(await verify(rows, { ...a, contact_name: '李先生' }), false);
+  assert.equal(await verify(rows, { ...a, excerpt: '招聘电工' }), false);
+  assert.equal(await verify(htmlToText('<p>甲公司招聘焊工</p><p>乙公司 13812345678</p>'), a), false);
+  assert.equal(await verify('甲公司招聘焊工。乙公司招聘电工 13812345678', a), false);
+  assert.equal(await verify('甲公司招聘焊工 13812345678；乙公司招聘电工 13912345678', a), true);
+  assert.equal(await verify('甲公司招聘焊工 13812345678 微信 wxA9', { ...a, wechat: 'wxA' }), false);
+  assert.equal(await verify('甲公司招聘焊工 13812345678 微信 wxA9', { ...a, wechat: 'wxA9' }), true);
+  assert.equal(await verify('甲公司招聘焊工 138 人，编号 12345678', a), false);
+  assert.equal(await verify('甲公司招聘焊工 913812345678', a), false);
+  assert.equal(await verify('甲公司招聘焊工 138 1234 5678', a), true);
+  assert.equal(await verify('甲公司招聘焊工 （0534）1234567', { ...a, phone: '0534-1234567' }), true);
+});
+
 test('联网搜索不可用时，本次检索记为失败，不把空结果当成完成', async () => {
   let turns = 0;
   const result = await runRetrieval(

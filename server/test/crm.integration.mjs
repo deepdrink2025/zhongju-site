@@ -7,6 +7,7 @@ import { createApp } from '../src/app.js';
 import { ensureCrmSchema } from '../src/crm/schema.js';
 import { sweepExpired } from '../src/crm/leads.js';
 import { runProfile, processNextRun, releaseInterruptedRuns } from '../src/crm/scheduler.js';
+import { shanghaiParts } from '../src/crm/rules.js';
 import { DEFAULT_RETRIEVE_PROMPT, retrievalDeps } from '../src/crm/retrieve.js';
 import { PLAN_SECTIONS } from '../src/activities/plan.js';
 import { createActivityWorker } from '../src/activities/worker.js';
@@ -181,6 +182,61 @@ test('超过 50 条仍按全量汇总，分页不重叠，上海业务日跨日�
   }
 });
 
+test('签约按上海日期归属首次登记人，团队和明细一致，重复补录互斥', async () => {
+  const a = await actor(), b = await actor();
+  const today = shanghaiParts().day;
+  const start = new Date(today + 'T00:00:00+08:00');
+  const yesterday = shanghaiParts(new Date(+start - 1000)).day;
+  const report = async (from, to = from) => {
+    const query = '?from=' + from + '&to=' + to;
+    const team = await api(admin, 'crm/dashboard' + query);
+    const detail = await api(admin, 'crm/dynamics' + query);
+    assert.equal(team.http, 200, team.error);
+    assert.equal(detail.http, 200, detail.error);
+    assert.equal(team.summary.signed, detail.people.reduce((n, row) => n + row.signed, 0));
+    const total = team.composition.find(item => item.key === 'signed');
+    assert.equal(total.label, '累计已签约线索');
+    return { signed: team.summary.signed, total: total.value,
+      count: user => detail.people.find(row => row.user_id === user.id)?.signed ?? 0 };
+  };
+  const old = await report(yesterday), current = await report(today);
+  const body = { company: tag + '签约企业', summary: '一厂派遣 20 人', source_name: '转介绍',
+    result: '已签订合同', phone: '13812345678' };
+  const results = await Promise.all([api(a, 'crm/leads/manual', body),
+    api(b, 'crm/leads/manual', { ...body, company: '（' + body.company + '）', summary: '一厂派遣20人' })]);
+  assert.deepEqual(results.map(row => row.http).sort(), [200, 409]);
+  const winner = results[0].http === 200 ? a : b;
+  const other = winner === a ? b : a;
+  const manualId = results.find(row => row.http === 200).lead.id;
+  assert.equal((await api(winner, 'crm/leads/manual', body)).http, 409);
+  const unchanged = await report(yesterday);
+  assert.equal(unchanged.signed, old.signed);
+  assert.equal(unchanged.total, old.total + 1);
+  const added = await report(today);
+  assert.equal(added.signed, current.signed + 1);
+  assert.equal(added.count(winner), 1);
+  // 同一单位同一电话，确属另一个项目可以补录。普通跟进签约同样计入。
+  assert.equal((await api(other, 'crm/leads/manual', { ...body, summary: '二厂派遣 20 人' })).http, 200);
+  const claimed = await lead('认领后签约');
+  assert.equal((await claim(other, claimed)).http, 200);
+  assert.equal((await api(other, 'crm/leads/' + claimed + '/followups', { result: body.result })).http, 200);
+  assert.equal((await report(today)).count(other), 2);
+  // 构造零点前一秒首次签约和零点重复登记，旧数据不能跨日重复记业绩。
+  await pool.query('UPDATE crm_followups SET created_at=? WHERE lead_id=?', [new Date(+start - 1000), manualId]);
+  await pool.query('INSERT INTO crm_followups (lead_id,user_id,result,created_at) VALUES (?,?,?,?)',
+    [manualId, other.id, body.result, start]);
+  await pool.query('UPDATE crm_followups SET created_at=? WHERE lead_id=?', [start, claimed]);
+  await pool.query("UPDATE users SET status='disabled' WHERE id=?", [winner.id]);
+  await pool.query("UPDATE users SET role='activity_admin' WHERE id=?", [other.id]);
+  const previous = await report(yesterday), now = await report(today), both = await report(yesterday, today);
+  assert.equal(previous.signed, old.signed + 1);
+  assert.equal(previous.count(winner), 1);
+  assert.equal(now.signed, current.signed + 2);
+  assert.equal(now.count(other), 2);
+  assert.equal(both.signed, previous.signed + now.signed);
+  assert.equal(both.total, current.total + 3);
+});
+
 const source = 'https://example.com/list';
 async function profile(name, enabled = false) {
   const data = await api(admin, 'crm/profiles', {
@@ -240,6 +296,83 @@ test('手动提交立即返回，定时与手动互斥，慢任务不会被另�
   const queued = await runProfile(pool, id);
   assert.equal((await api(admin, 'crm/fetch/runs/' + queued.id, null, 'DELETE')).http, 409);
   assert.equal((await api(admin, 'crm/fetch/runs/' + queued.id)).run.status, 'queued');
+  // 处理本用例留下的排队任务，避免后续用例优先领取它。
+  assert.equal((await processNextRun(pool, fixture([]))).id, queued.id);
+});
+
+test('同页电话错配进入待审，核对通过的另一家正常发布', async () => {
+  const id = await profile('核对电话');
+  const a = tag + '机械公司', b = tag + '电子公司';
+  const leads = [a, b].map(company => ({
+    company, summary: '招聘', excerpt: company + '招聘', source_url: source, phone: '13912345678', confidence: 0.96,
+  }));
+  await runProfile(pool, id);
+  const run = await processNextRun(pool, {
+    ...fixture([]),
+    async open(url) { return { url, text: a + '招聘 13812345678\n' + b + '招聘 139-1234-5678' }; },
+    async chat() { return { content: JSON.stringify({ leads }) }; },
+  });
+  assert.deepEqual([run.status, run.inserted, run.review_count], ['done', 1, 1]);
+  const [rows] = await pool.query('SELECT company,status FROM crm_leads WHERE source_name=? ORDER BY id', [tag + '核对电话']);
+  assert.deepEqual(rows, [{ company: a, status: 'review' }, { company: b, status: 'pool' }]);
+});
+
+test('删除检索记录不重置当日调度、失败冷却、消耗和全局配额，次日仍可运行', async () => {
+  const id = await profile('删除历史', true);
+  const path = run => 'crm/fetch/runs/' + run.id;
+  const remove = async run => {
+    assert.equal((await api(admin, path(run), null, 'DELETE')).http, 200);
+    assert.equal((await api(admin, path(run))).http, 404);
+    assert.equal((await api(admin, path(run), null, 'DELETE')).http, 404);
+    for (const scope of ['', '?scope=all']) {
+      assert.ok(!(await api(admin, 'crm/fetch/runs' + scope)).runs.some(r => r.id === run.id));
+    }
+  };
+  const today = new Date(shanghaiParts().day + 'T00:00:00+08:00');
+  const [[usage]] = await pool.query('SELECT COUNT(*) AS n FROM crm_fetch_runs WHERE started_at>=?', [today]);
+  const first = await runProfile(pool, id, 'schedule');
+  assert.equal((await processNextRun(pool, fixture([]))).status, 'done');
+  await remove(first);
+  // 排除 30 分钟冷却掩盖每日成功标记失效的情况。
+  await pool.query('UPDATE crm_fetch_runs SET finished_at=DATE_SUB(NOW(), INTERVAL 31 MINUTE) WHERE id=?', [first.id]);
+  assert.equal(await runProfile(pool, id, 'schedule'), null);
+  const [[record]] = await pool.query('SELECT status, tokens, cost, hidden_at FROM crm_fetch_runs WHERE id=?', [first.id]);
+  assert.ok(record.hidden_at);
+  assert.deepEqual([record.status, Number(record.tokens), Number(record.cost)], ['done', 120, 0.1]);
+  const submit = () => api(admin, 'crm/fetch/run', { profile_id: id });
+  try {
+    process.env.CRM_DAILY_RUN_LIMIT = String(Number(usage.n) + 1);
+    assert.equal((await submit()).http, 429);
+    process.env.CRM_DAILY_RUN_LIMIT = '0';
+    const manual = await submit();
+    assert.equal(manual.http, 202);
+    assert.equal((await processNextRun(pool, fixture([]))).id, manual.run.id);
+    await pool.query('UPDATE crm_fetch_runs SET started_at=DATE_SUB(?, INTERVAL 1 SECOND) WHERE profile_id=?', [today, id]);
+    const next = await runProfile(pool, id, 'schedule');
+    assert.ok(next);
+    const failed = await processNextRun(pool, { ...fixture([]), async chat() { throw new Error('模拟失败'); } });
+    assert.equal(failed.status, 'failed');
+    await remove(next);
+    assert.equal(await runProfile(pool, id, 'schedule'), null);
+    assert.equal((await api(admin, 'crm/profiles/' + id, null, 'DELETE')).http, 200);
+    process.env.CRM_DAILY_RUN_LIMIT = String(Number(usage.n) + 1);
+    assert.equal((await api(admin, 'crm/fetch/run', { profile_id: await profile('验证配额') })).http, 429);
+  } finally {
+    process.env.CRM_DAILY_RUN_LIMIT = '0';
+  }
+});
+
+test('隐藏失败记录仍累计当日三次调度上限', async () => {
+  const id = await profile('失败上限', true);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const run = await runProfile(pool, id, 'schedule');
+    assert.ok(run);
+    const result = await processNextRun(pool, { ...fixture([]), async chat() { throw new Error('模拟失败'); } });
+    assert.equal(result.status, 'failed');
+    assert.equal((await api(admin, 'crm/fetch/runs/' + run.id, null, 'DELETE')).http, 200);
+    await pool.query('UPDATE crm_fetch_runs SET finished_at=DATE_SUB(NOW(), INTERVAL 31 MINUTE) WHERE id=?', [run.id]);
+  }
+  assert.equal(await runProfile(pool, id, 'schedule'), null);
 });
 
 test('同页多家单位分别落库，非法日期转待审，同批重复只计一次，失败批次整体回滚', async () => {

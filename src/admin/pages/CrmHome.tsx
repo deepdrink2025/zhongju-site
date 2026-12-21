@@ -76,7 +76,7 @@ function LeadRows({ rows, empty }: { rows: CrmLead[]; empty: string }) {
     <ul className="divide-y divide-slate-100">
       {rows.map((lead) => (
         <li key={lead.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-          <div>
+          <div className="min-w-0 break-words">
             <Link to={`/admin/crm/leads/${lead.id}`} className="font-medium text-slate-900 hover:underline">
               {lead.company}
             </Link>
@@ -103,7 +103,7 @@ export default function CrmHome() {
   const [date, setDate] = useState(today);
   const [from, setFrom] = useState(today);
   const [to, setTo] = useState(today);
-  const [data, setData] = useState<SalesDash | AdminDash | null>(null);
+  const [response, setResponse] = useState<SalesDash | AdminDash | null>(null);
   const [people, setPeople] = useState<Person[]>([]);
   const [picked, setPicked] = useState<Person | null>(null);
   const [events, setEvents] = useState<EventRow[]>([]);
@@ -113,6 +113,9 @@ export default function CrmHome() {
   const rangeTo = mode === 'day' ? date : to;
   const rangeQuery = `from=${rangeFrom}&to=${rangeTo}`;
   const ranged = rangeFrom !== rangeTo;
+  // 切换范围的首帧也不能用新标题展示旧数字。
+  const data = response?.role === 'admin' && (response.from !== rangeFrom || response.to !== rangeTo)
+    ? null : response;
   const previewPeople = people.slice(0, HOME_PEOPLE_LIMIT);
 
   function applyMode(next: RangeMode) {
@@ -141,16 +144,17 @@ export default function CrmHome() {
     const controller = new AbortController();
     const { signal } = controller;
     setError('');
-    const report = (e: Error) => { if (!signal.aborted) setError(e.message); };
-    crmApi<SalesDash | AdminDash>(`/dashboard${query}`, { signal })
-      .then(value => { if (!signal.aborted) setData(value); }).catch(report);
-    if (admin) crmApi<{ people: Person[] }>(`/dynamics?${rangeQuery}`, { signal })
-      .then((d) => {
-        if (signal.aborted) return;
-        setPeople(d.people);
-        setPicked(null);
-        setEvents([]);
-      }).catch(report);
+    setResponse(null);
+    setPicked(null);
+    setEvents([]);
+    Promise.all([
+      crmApi<SalesDash | AdminDash>(`/dashboard${query}`, { signal }),
+      admin ? crmApi<{ people: Person[] }>(`/dynamics?${rangeQuery}`, { signal }) : null,
+    ]).then(([dashboard, detail]) => {
+      if (signal.aborted) return;
+      setResponse(dashboard);
+      setPeople(detail?.people ?? []);
+    }).catch((e) => { if (!signal.aborted) setError(e.message); });
     return () => controller.abort();
   }, [admin, rangeQuery]);
 
@@ -172,7 +176,7 @@ export default function CrmHome() {
           ['review', '待审', String(data.summary.review), data.summary.review > 0],
           ['claims', ranged ? '区间认领' : '当日认领', String(data.summary.claims), false],
           ['pending', '待首联', String(data.summary.pending_first), data.summary.pending_first > 0],
-          ['signed', '已签订合同', String(data.summary.signed), false],
+          ['signed', ranged ? '区间签约' : '当日签约', String(data.summary.signed), false],
           ['overdue', '已逾期', String(data.summary.overdue), data.summary.overdue > 0],
         ]
       : [];
@@ -184,7 +188,7 @@ export default function CrmHome() {
         <CrmNav />
       </div>
       {admin && (
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 max-sm:[&>button]:px-1.5 sm:gap-2">
           {(
             [
               ['day', '按日'],
@@ -240,18 +244,18 @@ export default function CrmHome() {
       )}
       {data?.role === 'admin' && (
         <>
-          <div className="grid grid-cols-7 gap-3">
+          <section aria-label="客户总览指标" className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-7">
             {cards.map(([icon, label, value, warn]) => (
-              <div key={String(label)} className={`rounded-xl bg-white p-3 shadow-sm ${warn ? 'ring-1 ring-red-200' : ''}`}>
+              <div key={String(label)} className={`min-w-0 rounded-xl bg-white p-3 shadow-sm max-sm:last:col-span-2 max-sm:last:flex max-sm:last:items-center max-sm:last:justify-between ${warn ? 'ring-1 ring-red-200' : ''}`}>
                 <div className={`flex items-center gap-1.5 ${warn ? 'text-red-600' : 'text-ad-600'}`}>
                   <StatIcon name={String(icon)} />
-                  <p className="truncate text-xs text-slate-500">{label}</p>
+                  <p className="text-sm text-slate-600">{label}</p>
                 </div>
-                <p className="mt-2 text-2xl font-bold text-slate-900">{value}</p>
+                <p className={`break-words text-2xl font-bold tabular-nums text-slate-900 ${icon === 'overdue' ? 'sm:mt-2' : 'mt-2'}`}>{value}</p>
               </div>
             ))}
-          </div>
-          <div className="grid gap-4 lg:grid-cols-[1.4fr_0.8fr]">
+          </section>
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.4fr_0.8fr]">
             <section className="flex flex-col rounded-xl bg-white p-4 shadow-sm">
               <h2 className="mb-2 font-semibold text-slate-900">{ranged ? '区间走势' : '当日走势'}</h2>
               <div className="min-h-0 flex-1">
@@ -265,7 +269,7 @@ export default function CrmHome() {
           </div>
           <section className="rounded-xl bg-white p-4 shadow-sm">
             <h2 className="mb-1 font-semibold text-slate-900">人员对比</h2>
-            <p className="mb-3 text-xs text-slate-400">认领、跟进、超时退回、已签订合同各排一列。每一列都可以改成从高到低或从低到高。</p>
+            <p className="mb-3 text-xs text-slate-500">签约按线索计数，记在首次登记「已签订合同」的日期和经办人名下。每列可独立排序。</p>
             <PeopleBars people={people} />
           </section>
           <div className="grid gap-4 lg:grid-cols-2">
@@ -283,7 +287,7 @@ export default function CrmHome() {
               人员明细
               {people.length > HOME_PEOPLE_LIMIT && (
                 <Link className="ml-2 text-sm font-medium text-ad-600" to={`/admin/crm/dynamics?${rangeQuery}`}>
-                  查看全部
+                  查看全部 {people.length} 人
                 </Link>
               )}
             </h2>
@@ -297,7 +301,7 @@ export default function CrmHome() {
                   <th className="px-3 py-3">跟进</th>
                   <th className="px-3 py-3">线下新增</th>
                   <th className="px-3 py-3">有意向</th>
-                  <th className="px-3 py-3">已签订合同</th>
+                  <th className="px-3 py-3">签约线索</th>
                   <th className="px-3 py-3">无效</th>
                   <th className="px-3 py-3">当前逾期</th>
                 </tr>

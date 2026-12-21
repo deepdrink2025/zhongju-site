@@ -195,6 +195,21 @@ export function fmtMoney(n: number | null | undefined) {
   return `¥${Number(n).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
+export function beijingDay(now = new Date()) {
+  return new Date(now.getTime() + 8 * 3600_000).toISOString().slice(0, 10);
+}
+
+const beijingTime = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+});
+
+export function fmtBeijingTime(value: string | null) {
+  if (!value) return '—';
+  const instant = new Date(value);
+  return Number.isFinite(instant.getTime()) ? beijingTime.format(instant) : '—';
+}
+
 export function fmtDate(s: string | null) {
   if (!s) return '—';
   return String(s).slice(0, 10);

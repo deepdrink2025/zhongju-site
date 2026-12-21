@@ -1,9 +1,9 @@
-import { cloudFixture } from './cloud-fixture.mjs';
+import { cloudFixture, uploadClient } from './cloud-fixture.mjs';
 import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
 import { pool, ensureSchema, migrateCardOwnership } from '../src/db.js';
 import { createApp } from '../src/app.js';
-import { hashPassword } from '../src/contracts/util.js';
+import { contractDay, hashPassword } from '../src/contracts/util.js';
 
 if (
   process.env.RUN_MYSQL_INTEGRATION !== '1' ||
@@ -159,10 +159,7 @@ try {
   assert.equal(escaped.data.total, 1);
 
   // 7. 合同业务负责人：新姓名自动建档、按 id 选择、非法 id 拒绝
-  const future = (n) => {
-    const d = new Date(Date.now() + n * 86400000);
-    return d.toISOString().slice(0, 10);
-  };
+  const future = (n) => contractDay(new Date(Date.now() + n * 86400000));
   const baseBody = {
     name: '集成测试合同',
     type: '劳务派遣',
@@ -192,13 +189,17 @@ try {
   assert.equal(detail.status, 200);
   assert.equal(detail.data.contract.owner_name, owner.name);
 
-  const exported = await fetch(`${base}/api/contract/contracts/export?${ownerFilter}`, {
-    headers: { Authorization: `Bearer ${contract}` },
-  });
-  assert.equal(exported.status, 200);
-  const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.load(Buffer.from(await exported.arrayBuffer()));
-  const sheet = workbook.getWorksheet('合同台账');
+  const contracts = '/api/contract/contracts';
+  const exportSheet = async (query, token = admin) => {
+    const exported = await fetch(`${base}${contracts}/export?${query}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(exported.status, 200);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(Buffer.from(await exported.arrayBuffer()));
+    return workbook.getWorksheet('合同台账');
+  };
+  const sheet = await exportSheet(ownerFilter, contract);
   assert.equal(sheet.getCell('F1').value, '业务负责人');
   assert.equal(sheet.getCell('F2').value, owner.name);
 
@@ -222,6 +223,94 @@ try {
     ).status,
     400
   );
+
+  // 回收站：主管理员可查看和导出，恢复后原附件仍能下载。
+  const item = `${contracts}/${created.data.id}`;
+  const pdf = Buffer.from('%PDF-1.4\ncontract fixture');
+  const upload = await uploadClient(base, admin).small(
+    { purpose: 'contract', target: created.data.id, mime: 'application/pdf', name: '合同.pdf' }, pdf
+  );
+  assert.equal(upload.status, 200);
+  const fileId = upload.body.file.id;
+  const download = () => fetch(`${base}/api/contract/files/${fileId}/download`, {
+    headers: { Authorization: `Bearer ${admin}` },
+  });
+  assert.equal((await req(item, { method: 'DELETE', token: contract })).status, 200);
+  const trash = `status=deleted&${ownerFilter}`;
+  const deleted = await req(`${contracts}?${trash}`, { token: admin });
+  assert.equal(deleted.status, 200);
+  assert.deepEqual(deleted.data.contracts.map((c) => c.id), [created.data.id]);
+  assert.equal((await req(`${contracts}?${trash}`, { token: contract })).data.total, 0);
+  assert.equal((await req(item, { token: contract })).status, 404);
+  assert.equal((await req(item, { token: admin })).data.contract.display_status, '已删除');
+  assert.equal((await req(item + '/logs', { token: admin })).status, 200);
+  assert.equal((await req(item + '/files', { token: admin })).status, 404);
+  assert.equal((await download()).status, 404);
+  const bin = await exportSheet(trash);
+  assert.equal(bin.rowCount, 2);
+  assert.equal(bin.getCell('A2').value, created.data.code);
+  assert.equal(bin.getCell('O2').value, '已删除');
+  assert.equal((await exportSheet(trash, contract)).rowCount, 1);
+  const restored = await req(item + '/status', { method: 'PATCH', token: admin, body: { action: 'restore' } });
+  assert.equal(restored.status, 200);
+  assert.equal((await req(`${contracts}?${trash}`, { token: admin })).data.total, 0);
+  assert.equal((await req(item + '/files', { token: admin })).data.files[0].id, fileId);
+  assert.deepEqual(Buffer.from(await (await download()).arrayBuffer()), pdf);
+  console.log('PASS contract recycle bin, export and attachment restoration');
+
+  // 同一组期限分别走普通、续签流程，再对比筛选、统计、详情和导出。
+  const overview = async () => (await req(contracts + '/stats', { token: admin })).data.overview;
+  const before = await overview();
+  const cases = [];
+  for (const renewed of [false, true]) {
+    for (const days of [31, 30, 0, -1]) {
+      const code = `TERM-${renewed ? 'R' : 'A'}-${days}`;
+      const dates = { sign_date: future(-60), start_date: future(-59), end_date: future(days) };
+      const result = await req(contracts, {
+        method: 'POST', token: admin,
+        body: {
+          ...baseBody, code, owner_user_id: owner.id,
+          sign_date: future(-90), start_date: future(-89), end_date: renewed ? future(-61) : dates.end_date,
+        },
+      });
+      assert.equal(result.status, 200);
+      const path = `${contracts}/${result.data.id}`;
+      if (renewed) {
+        const renewal = await req(path + '/status', {
+          method: 'PATCH', token: admin, body: { action: 'renew', ...dates },
+        });
+        assert.equal(renewal.status, 200);
+      }
+      const label = days < 0 ? '已到期' : days <= 30 ? '即将到期' : renewed ? '已续签' : '生效中';
+      const row = (await req(path, { token: admin })).data.contract;
+      assert.deepEqual([row.days_to_expiry, row.display_status], [days, label]);
+      cases.push({ code, days, renewed, label });
+    }
+  }
+  const after = await overview();
+  for (const [status, include] of [
+    ['active', (c) => c.days >= 0],
+    ['expiring', (c) => c.days >= 0 && c.days <= 30],
+    ['expired', (c) => c.days < 0],
+    ['renewed', (c) => c.renewed],
+  ]) {
+    const query = `q=TERM-&status=${status}`;
+    const expected = cases.filter(include).reverse();
+    if (status !== 'renewed') assert.equal(after[status] - before[status], expected.length);
+    const found = await req(`${contracts}?${query}`, { token: admin });
+    assert.equal(found.status, 200);
+    assert.deepEqual(found.data.contracts.map((c) => [c.code, c.display_status]),
+      expected.map((c) => [c.code, c.label]));
+    const exported = await exportSheet(query);
+    assert.equal(exported.rowCount, expected.length + 1);
+    expected.forEach((c, index) => {
+      const row = exported.getRow(index + 2);
+      assert.equal(row.getCell('A').value, c.code);
+      assert.equal(row.getCell('O').value, c.label);
+      assert.equal(row.getCell('R').value, c.renewed ? '已续签' : '');
+    });
+  }
+  console.log('PASS original and renewed contract deadlines, filters, stats, detail and export');
 
   // 8. 归属改派（名片）：仅主管理员可改派
   assert.equal(

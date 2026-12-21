@@ -93,12 +93,12 @@ export default function Layout({ children }: { children: ReactNode }) {
   return (
     <div className="admin-ui min-h-screen bg-slate-100">
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-3 px-4 py-3">
+        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-2 px-4 py-3 sm:gap-3">
           <Link to={adminHome(user)} className="flex items-center gap-2 text-base font-bold text-slate-900">
             <BrandMark className="h-8 w-auto" />
             中聚人力 · 内部管理后台
           </Link>
-          <nav className="flex items-center gap-1">
+          <nav className={`flex-wrap items-center gap-1 whitespace-nowrap max-sm:w-full max-sm:text-center ${showWorkbench ? 'grid grid-cols-3 sm:flex' : 'flex'}`}>
             {showWorkbench && link('/admin', '工作台', true)}
             {canCards && link('/admin/cards', '名片管理')}
             {canContracts && link('/admin/contracts', '合同管理')}
@@ -106,8 +106,8 @@ export default function Layout({ children }: { children: ReactNode }) {
             {canCrm && link(roles.includes('admin') ? '/admin/crm' : '/admin/crm/pool', '客户管理', false, roles.includes('admin') ? undefined : '/admin/crm')}
             {canUsers && link('/admin/users', '用户管理')}
           </nav>
-          <div className="ml-auto flex items-center gap-3 text-sm">
-            <span className="text-slate-500">
+          <div className="ml-auto flex flex-wrap items-center gap-2 text-sm max-sm:[&>button]:px-2 sm:gap-3">
+            <span className="break-all text-slate-500">
               {user.name}（{roleText(user)}）
             </span>
             <button className="btn-plain" onClick={() => setShowPw(true)}>
@@ -119,7 +119,7 @@ export default function Layout({ children }: { children: ReactNode }) {
           </div>
         </div>
       </header>
-      <main className={`mx-auto max-w-[1600px] px-4 py-6 ${crmPage ? 'crm-ui' : ''}`}>{children}</main>
+      <main className={`mx-auto max-w-[1600px] px-4 py-4 sm:py-6 ${crmPage ? 'crm-ui' : ''}`}>{children}</main>
       {showPw && <ChangePasswordModal onClose={() => setShowPw(false)} />}
     </div>
   );

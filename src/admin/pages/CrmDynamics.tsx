@@ -41,20 +41,23 @@ export default function CrmDynamics() {
   const to = readDay(params.get('to') || params.get('date'), from);
   const rangeQuery = `from=${from}&to=${to}`;
   const ranged = from !== to;
-  const [people, setPeople] = useState<Person[]>([]);
+  const [report, setReport] = useState<{ from: string; to: string; people: Person[] } | null>(null);
+  const current = report?.from === from && report.to === to;
+  const people = current ? report.people : [];
   const [picked, setPicked] = useState<Person | null>(null);
   const [events, setEvents] = useState<EventRow[]>([]);
   const [error, setError] = useState('');
 
   useEffect(() => {
     const controller = new AbortController();
-    crmApi<{ people: Person[] }>(`/dynamics?${rangeQuery}`, { signal: controller.signal })
+    setReport(null);
+    setError('');
+    setPicked(null);
+    setEvents([]);
+    crmApi<NonNullable<typeof report>>(`/dynamics?${rangeQuery}`, { signal: controller.signal })
       .then((d) => {
         if (controller.signal.aborted) return;
-        setPeople(d.people);
-        setPicked(null);
-        setEvents([]);
-        setError('');
+        setReport(d);
       })
       .catch((e) => {
         if (!controller.signal.aborted) setError((e as Error).message);
@@ -91,6 +94,11 @@ export default function CrmDynamics() {
         </Link>
       </div>
       {error && <p className="text-sm text-red-600">{error}</p>}
+      {people.length > 0 && (
+        <p className="text-sm text-slate-600">
+          {ranged ? '区间签约' : '当日签约'} {people.reduce((n, person) => n + person.signed, 0)} 条，按线索首次登记签约的时间和经办人统计。
+        </p>
+      )}
       <div className="overflow-x-auto rounded-xl bg-white shadow-sm">
         <table className="w-full min-w-[960px] text-sm">
           <thead>
@@ -102,7 +110,7 @@ export default function CrmDynamics() {
               <th className="px-3 py-3">跟进</th>
               <th className="px-3 py-3">线下新增</th>
               <th className="px-3 py-3">有意向</th>
-              <th className="px-3 py-3">已签订合同</th>
+              <th className="px-3 py-3">签约线索</th>
               <th className="px-3 py-3">无效</th>
               <th className="px-3 py-3">当前逾期</th>
             </tr>
@@ -125,14 +133,14 @@ export default function CrmDynamics() {
             {!people.length && (
               <tr>
                 <td className="px-3 py-8 text-center text-slate-400" colSpan={10}>
-                  还没有业务员账号。请在用户管理里授予业务员。
+                  {error ? '加载失败' : current ? '本期没有可显示的人员' : '正在加载…'}
                 </td>
               </tr>
             )}
           </tbody>
         </table>
       </div>
-      {picked && (
+      {current && picked && (
         <section className="rounded-xl bg-white p-4 shadow-sm">
           <h2 className="font-semibold">
             {picked.name} · {ranged ? `${from} 至 ${to}` : from}

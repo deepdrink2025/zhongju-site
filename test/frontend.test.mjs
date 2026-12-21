@@ -322,3 +322,90 @@ test('报名的 UTC 时间按北京时间回填与展示，跨日一致', async 
   assert.equal(draftFromForm({ close_at: instant }).close_at, '2026-12-10T01:15');
   assert.equal(fmtDateTimeCN(instant), '12月10日 01:15');
 });
+
+test('报名截止按活动日期推算，当天活动按北京时间当天截止', async () => {
+  const { beijingDay } = await vite.ssrLoadModule('/src/admin/types.ts');
+  const { defaultCloseAt } = await vite.ssrLoadModule('/src/admin/signupTypes.ts');
+  const now = new Date('2026-12-20T16:05:00Z');
+  assert.equal(beijingDay(now), '2026-12-21');
+  assert.equal(defaultCloseAt('2026-12-21', now), '2026-12-21T23:59');
+  assert.equal(defaultCloseAt('2026-12-28', now), '2026-12-27T23:59');
+  assert.equal(defaultCloseAt('2027-01-01T00:00:00Z', now), '2026-12-31T23:59');
+  assert.equal(defaultCloseAt('2028-03-01', now), '2028-02-29T23:59');
+  assert.equal(defaultCloseAt('', now), '');
+});
+
+test('报名截止留空或尚未到期时不提示，历史补录可确认或取消', async () => {
+  const { confirmSignupDeadline } = await vite.ssrLoadModule('/src/admin/signupTypes.ts');
+  const now = new Date('2026-12-21T08:00:00Z');
+  assert.equal(confirmSignupDeadline('', now), true);
+  assert.equal(confirmSignupDeadline('2026-12-21T16:01', now), true);
+  window.confirm = () => false;
+  assert.equal(confirmSignupDeadline('2026-12-21T16:00', now), false);
+  assert.equal(confirmSignupDeadline('2026-12-20T23:59', now), false);
+  window.confirm = () => true;
+  assert.equal(confirmSignupDeadline('2026-12-20T23:59', now), true);
+});
+
+test('合同列表与详情同时展示到期提醒和续签标记，避免重复显示', async () => {
+  const { default: ContractStatus } = await vite.ssrLoadModule('/src/admin/components/ContractStatus.tsx');
+  const render = (display_status, deleted_at = null) => renderToString(
+    React.createElement(ContractStatus, { contract: { status: 'renewed', display_status, deleted_at } })
+  );
+  assert.match(render('即将到期'), /即将到期.*已续签/);
+  assert.match(render('已到期'), /已到期.*已续签/);
+  assert.equal(render('已续签').match(/已续签/g).length, 1);
+  assert.doesNotMatch(render('已删除', '2026-12-21'), /已续签/);
+});
+
+test('策划草稿按账号和活动隔离，恢复时保留原修订号，保存后仅移除当前草稿', async () => {
+  const { planDraftKey, readPlanDraft, storePlanDraft, samePlanDraft } =
+    await vite.ssrLoadModule('/src/admin/activity/planDraft.ts');
+  const key = planDraftKey(7, 18);
+  const other = planDraftKey(7, 19);
+  const draft = { title: '会前培训', body: '当天流程\n第二行', base_revision: 'old' };
+  globalThis.sessionStorage = new Storage();
+  try {
+    assert.equal(storePlanDraft(key, draft), true);
+    assert.deepEqual(readPlanDraft(key), draft);
+    assert.equal(readPlanDraft(planDraftKey(8, 18)), null);
+    assert.equal(readPlanDraft(other), null);
+    assert.equal(samePlanDraft(readPlanDraft(key), { ...draft, base_revision: 'new' }), false);
+    storePlanDraft(other, { ...draft, body: '' });
+    storePlanDraft(key, null);
+    assert.equal(readPlanDraft(key), null);
+    assert.equal(readPlanDraft(other).body, '');
+    sessionStorage.setItem(key, '{');
+    assert.equal(readPlanDraft(key), null);
+    sessionStorage.setItem(key, JSON.stringify({ title: '缺修订号', body: '内容' }));
+    assert.equal(readPlanDraft(key), null);
+  } finally {
+    delete globalThis.sessionStorage;
+  }
+});
+
+test('浏览器暂存空间不足时仍能回到编辑中的策划草稿', async () => {
+  const { planDraftKey, readPlanDraft, storePlanDraft } =
+    await vite.ssrLoadModule('/src/admin/activity/planDraft.ts');
+  const key = planDraftKey(2, 9);
+  const draft = { title: '方案', body: '未保存的内容', base_revision: 'empty' };
+  globalThis.sessionStorage = new Storage();
+  try {
+    sessionStorage.setItem = () => { throw new Error('QuotaExceededError'); };
+    assert.equal(storePlanDraft(key, draft), false);
+    assert.deepEqual(readPlanDraft(key), draft);
+    storePlanDraft(key, null);
+    assert.equal(readPlanDraft(key), null);
+  } finally {
+    delete globalThis.sessionStorage;
+  }
+});
+
+test('账号日志按北京时间显示，正确处理午夜跨年和无效值', async () => {
+  const { fmtBeijingTime } = await vite.ssrLoadModule('/src/admin/types.ts');
+  assert.equal(fmtBeijingTime('2026-12-31T15:59:59.000Z'), '2026-12-31 23:59:59');
+  assert.equal(fmtBeijingTime('2026-12-31T16:00:00.000Z'), '2027-01-01 00:00:00');
+  assert.equal(fmtBeijingTime('2027-01-01T01:02:03+08:00'), '2027-01-01 01:02:03');
+  assert.equal(fmtBeijingTime(null), '—');
+  assert.equal(fmtBeijingTime('无效日期'), '—');
+});

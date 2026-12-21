@@ -33,6 +33,7 @@ async function enqueue(pool, { profileId, trigger, requestedBy, input }) {
     await queueLock(db);
     const now = shanghaiParts();
     const today = new Date(now.day + 'T00:00:00+08:00');
+    // 隐藏的记录仍参与当日成功判定、失败退避和总配额统计。
     if (profileId) {
       const [[profile]] = await db.query('SELECT * FROM crm_profiles WHERE id=? FOR UPDATE', [profileId]);
       if (!profile) throw error(404, '检索方案不存在');

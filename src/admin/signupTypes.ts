@@ -1,4 +1,5 @@
 /** 活动报名模块的类型与展示辅助 */
+import { beijingDay } from './types';
 
 export type SignupFieldType =
   | 'text'
@@ -234,12 +235,20 @@ export interface SignupDraft {
   fields: SignupField[];
 }
 
-/** 默认截止：活动前一天 23:59（方案 §12 第 3 条） */
-export function defaultCloseAt(activityDate: string) {
-  const t = Date.parse(`${String(activityDate).slice(0, 10)}T00:00:00Z`);
+/** 默认在活动前一天 23:59 截止，当天活动允许报名至当天 23:59。 */
+export function defaultCloseAt(activityDate: string, now = new Date()) {
+  const day = activityDate.slice(0, 10);
+  if (day === beijingDay(now)) return `${day}T23:59`;
+  const t = Date.parse(`${day}T00:00:00Z`);
   if (!Number.isFinite(t)) return '';
   const d = new Date(t - 86400000);
   return `${d.toISOString().slice(0, 10)}T23:59`;
+}
+
+/** datetime-local 输入的是北京时间。历史补录可保留过去的截止时间。 */
+export function confirmSignupDeadline(closeAt: string, now = new Date()) {
+  if (!closeAt || Date.parse(closeAt + '+08:00') > now.getTime()) return true;
+  return window.confirm('报名截止时间已过，保存后报名页将显示「报名已截止」。仍要保存吗？');
 }
 
 export function emptyDraft(activityDate?: string): SignupDraft {

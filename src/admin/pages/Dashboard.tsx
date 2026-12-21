@@ -66,7 +66,7 @@ export default function Dashboard() {
         {myCards !== null && card('我的名片', String(myCards), '本人创建并管理')}
         {allCards && card('全部名片', String(allCards.total), `正常 ${allCards.active} · 停用 ${allCards.disabled}`)}
         {stats &&
-          card('合同总数', String(stats.overview.total), `生效中 ${stats.overview.active} · 30 天内到期 ${stats.overview.expiring}`)}
+          card('合同总数', String(stats.overview.total), `在履行 ${stats.overview.active} · 30 天内到期 ${stats.overview.expiring}`)}
       </div>
 
       <div className="grid gap-4 lg:grid-cols-3">

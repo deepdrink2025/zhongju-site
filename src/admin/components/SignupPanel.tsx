@@ -9,6 +9,7 @@ import SignupEditor from './SignupEditor';
 import {
   SIGNUP_STATE_CLASS,
   SIGNUP_STATE_LABELS,
+  confirmSignupDeadline,
   draftFromForm,
   draftPayload,
   emptyDraft,
@@ -80,6 +81,7 @@ export default function SignupPanel({ activityId, activityTitle, activityDate, c
   }
 
   async function save() {
+    if (!confirmSignupDeadline(draft.close_at)) return;
     setBusy(true);
     setMsg('');
     try {
@@ -105,6 +107,11 @@ export default function SignupPanel({ activityId, activityTitle, activityDate, c
   }
 
   async function changeStatus(status: 'open' | 'closed') {
+    if (status === 'open' && cfg?.form?.close_at && Date.parse(cfg.form.close_at) <= Date.now()) {
+      openEditor(cfg.form);
+      setMsg('报名截止时间已过，请修改或清空截止时间后再开放报名。');
+      return;
+    }
     setBusy(true);
     setMsg('');
     try {

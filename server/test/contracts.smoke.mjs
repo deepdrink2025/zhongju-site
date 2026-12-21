@@ -45,6 +45,24 @@ test('展示状态计算', () => {
   assert.equal(computeDisplayStatus(mk('2027-01-01', 'active', '2026-11-01'), now), '已删除');
 });
 
+test('续签保留标记，按新期限提醒，删除和终止优先于到期提醒', () => {
+  const now = new Date('2026-12-31T16:00:00Z'); // 北京时间 1 月 1 日
+  for (const status of ['active', 'renewed']) {
+    for (const [end_date, days, display] of [
+      ['2027-02-01', 31, status === 'renewed' ? '已续签' : '生效中'],
+      ['2027-01-31', 30, '即将到期'],
+      ['2027-01-01', 0, '即将到期'],
+      ['2026-12-31', -1, '已到期'],
+    ]) {
+      const row = sanitizeContract({ status, end_date }, 'admin', now);
+      assert.deepEqual([row.status, row.days_to_expiry, row.display_status], [status, days, display]);
+    }
+  }
+  const expired = { status: 'renewed', end_date: '2026-12-31' };
+  assert.equal(computeDisplayStatus({ ...expired, deleted_at: now }, now), '已删除');
+  assert.equal(computeDisplayStatus({ ...expired, status: 'terminated' }, now), '已终止');
+});
+
 test('北京时间跨日时到期筛选和剩余天数同时切换，不依赖进程时区', () => {
   const row = { end_date: new Date('2026-12-31T00:00:00Z'), status: 'active' };
   const before = sanitizeContract(row, 'admin', new Date('2026-12-31T15:59:59Z'));
