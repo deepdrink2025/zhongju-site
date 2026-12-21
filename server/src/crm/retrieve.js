@@ -260,6 +260,7 @@ function toolMessage(id, payload) {
 }
 
 const SOLICITATION = /承办|承接|征集|遴选|比选|服务商|供应商|邀请|招募|招标|采购|合作伙伴/;
+const EXCLUSIONS = ['超过时效', '发布日期不明', '区域不符', '渠道不符', '已确定承办方', '同行广告', '普通直招', '缺少对外征集证据'];
 
 // 只压缩对话副本。保留标题、需求和联系方式附近的原句，证据核验仍查 opened。
 function pageExcerpt(text) {
@@ -284,8 +285,8 @@ export async function runRetrieval(profile, plan, deps) {
     get searchHits() { return this.searchRefs.size; },
   };
   const briefingFor = summary => [
-    state.searches ? `搜索得到 ${state.searchPages.size} 个去重链接，初筛选出 ${state.searchHits} 个供核对，其中 ${state.priorityHits} 个含征集信号。` : '',
-    state.fromSearch ? `已核对 ${state.fetched} 个页面，其中 ${state.fromSearch} 个使用搜索接口返回的正文。` : '',
+    state.searches ? `实际搜索 ${state.searches} 次，得到 ${state.searchPages.size} 个去重链接，初筛选出 ${state.searchHits} 个供核对，其中 ${state.priorityHits} 个含征集信号。` : '',
+    state.searches ? `已核对 ${state.fetched} 个页面，其中 ${state.fromSearch} 个使用搜索接口返回的正文。` : '',
     summary, ...notes,
   ].filter(Boolean).join('\n').slice(0, 4000);
   const failure = reason => ({
@@ -312,6 +313,7 @@ export async function runRetrieval(profile, plan, deps) {
         `最多搜索 ${MAX_SEARCHES} 次、打开 ${MAX_PAGES} 页。每轮批量提交 3 至 5 个不同搜索词，覆盖方案的重点区域。及时成批核对相关详情，优先核对 6 至 12 个不同来源。候选不足时更换搜索词和渠道补搜，不为凑数打开无关页。`,
         '用搜索结果的 ref 作 open_page 的 url 参数。旧搜索结果只保留编号和标题，旧长页面只显示摘录。source_url 必须填打开后返回的完整网址。排除项只汇总原因，不逐条列举。只统计实际打开过的页面。',
         '每家单位单独核对，excerpt 摘录该单位的原文。联系人、电话、微信只能取自同一条公告段落或表格行，无法确认归属时留空。',
+        `运行统计、查库和入库状态由系统记录，无须复述。无合格商机时 briefing 仅从以下原因中选择实际遇到的项，用顿号分隔。可选项为${EXCLUSIONS.join('、')}。`,
       ].join('\n'),
     },
   ];
@@ -434,7 +436,14 @@ export async function runRetrieval(profile, plan, deps) {
       const companies = accepted.leads.map(lead => lead.company);
       accepted.leads = accepted.leads.map(lead =>
         checkLeadEvidence(lead, state.opened.get(lead.source_url_key).text, companies));
-      const briefing = briefingFor(accepted.rejected.length ? screenedBriefing(accepted) : String(parsed.briefing || '').trim());
+      let summary = String(parsed.briefing || '').trim();
+      if (accepted.rejected.length) summary = screenedBriefing(accepted);
+      else if (state.searches && !accepted.leads.length) {
+        // 空结果只引用排除原因，防止模型虚报检索次数或商机库故障。
+        const reasons = state.fetched ? EXCLUSIONS.filter(reason => summary.includes(reason)) : [];
+        summary = '今日无新增符合条件的线索。' + (reasons.length ? '主要原因为' + reasons.join('、') + '。' : '');
+      }
+      const briefing = briefingFor(summary);
       return { skipped: false, briefing, ...accepted, fetched: state.fetched, attempted: state.attempted, searches: state.searches };
     }
     messages.push({
@@ -495,16 +504,15 @@ async function executeTool(call, state) {
       if (!page.ref && !state.opened.has(url)) pool.set(url, { ...row, url, title: page.title, pageText: page.text });
     }
     const results = [];
-    for (const { row, host, signal, snippet } of rankSearchResults([...pool.values()], state.policy)) {
+    for (const { row, host, signal, snippet, date } of rankSearchResults([...pool.values()], state.policy)) {
       const ref = 'S' + (state.searchRefs.size + 1);
       const page = state.searchPages.get(row.url);
       page.ref = ref;
       state.searchRefs.set(ref, page);
       results.push({
-        ref, signal, snippet,
+        ref, signal, snippet, date,
         title: String(row.title || snippet.slice(0, 45) || row.media || host).slice(0, 90),
         site: String(row.media || host).slice(0, 40),
-        date: String(row.publish_date || row.published_at || '').slice(0, 20) || undefined,
       });
     }
     const priority = results.filter(r => r.signal === '征集').length;

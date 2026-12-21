@@ -721,6 +721,45 @@ test('按方案排除采购及招标渠道，允许采购的方案仍能发现�
   }
 });
 
+test('按上海日期和明确的发布窗口剔除旧公告，正文优先，缺日期及延期公告留待核对', () => {
+  const policy = channelPolicy('近5天（含运行当日往前推5个自然日）内发布，排除政府采购、招投标。', '2026-12-21');
+  const urls = [
+    { publish_date: '2026-12-15T16:00:00+00:00' },
+    { published_at: '2026-12-15T15:59:59Z' },
+    { publish_date: '2026-01-02', pageText: '发布时间：2026年12月20日' },
+    { pageText: '报名截止时间为2026年12月1日' },
+    { pageText: '报名截止日期：2026-12-20，现延期至12月28日' },
+    { pageText: '报名截止时间：2026.12.21' },
+    { pageText: '2026年度项目\n相关推荐：发布日期：2026-02-03' },
+    { media: '招标与采购服务平台' },
+    { media: '某某招投标采购信息平台' },
+    { url: 'https://www.wuyezhaobiao.cn/notice/123' },
+    { pageText: '发布日期：2026-12-02', publish_date: '2026-12-19' },
+  ].map((item, i) => ({ url: detail + '?i=' + i, title: announcement, ...item }));
+  const selected = rankSearchResults(urls, policy);
+  assert.deepEqual(selected.map(r => urls.indexOf(r.row)).sort(), [0, 2, 4, 5, 6]);
+  assert.equal(selected.find(r => r.row === urls[0]).date, '2026-12-16');
+  assert.equal(selected.find(r => r.row === urls[2]).date, '2026-12-20');
+  assert.equal(rankSearchResults([urls[1], urls[7], urls[9]], channelPolicy('采购公告', '2026-12-21')).length, 3);
+});
+
+test('空结果简报采用真实搜索和核对次数，忽略编造的库状态', async () => {
+  let turn = 0;
+  const result = await runRetrieval({}, {}, {
+    search: async () => ({ results: [{ url: detail, title: announcement }] }),
+    open: async url => ({ url, text: '某人力公司往年服务广告' }),
+    async chat() {
+      if (++turn === 1) return { toolCalls: [{ id: '1', name: 'search_web', arguments: { query: '企业外包合作' } }] };
+      if (turn === 2) return { toolCalls: [{ id: '2', name: 'open_page', arguments: { url: 'S1' } }] };
+      return { content: '{"briefing":"本轮共搜索10次、成功打开18页。超过时效、同行广告。商机库不可用。","leads":[]}' };
+    },
+  });
+  assert.match(result.briefing, /实际搜索 1 次/);
+  assert.match(result.briefing, /已核对 1 个页面/);
+  assert.match(result.briefing, /超过时效、同行广告/);
+  assert.doesNotMatch(result.briefing, /10次|18页|商机库不可用/);
+});
+
 test('优先近期征集，保留招聘网站上的对外合作，避免把职位、推荐链接和结果公告当成需求', () => {
   const rows = [
     { url: 'https://job.example.cn/1', title: '人力资源供应商管理专员', pageText: '岗位职责：人才招募。负责供应商管理。' },
