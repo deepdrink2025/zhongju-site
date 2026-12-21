@@ -375,6 +375,17 @@ test('检索按原文分 A/B 两组，中介转发仅入待审，已委托与同
   assert.doesNotMatch(first.briefing, /假冒简报|乙劳务公司|纺织厂/);
   const again = await runOnce();
   assert.deepEqual([again.inserted, again.review_count, again.skipped], [0, 0, 5]);
+  const detailsPath = 'crm/fetch/runs/' + again.id;
+  const { candidate_details: details } = (await api(admin, detailsPath)).run;
+  assert.deepEqual([details.A, details.B, details.submitted, details.qualified], [1, 2, 5, 3]);
+  assert.deepEqual(details.items.map(i => i.stage), ['rule', 'rule', 'duplicate', 'duplicate', 'duplicate']);
+  assert.match(details.items[0].excerpt, /委托/);
+  assert.equal((await api(await actor(), detailsPath)).http, 403);
+  const listed = (await api(admin, 'crm/fetch/runs')).runs.find(row => row.id === again.id);
+  assert.ok(listed && !('candidate_details' in listed));
+  assert.equal((await api(admin, detailsPath, null, 'DELETE')).http, 200);
+  const [[hidden]] = await pool.query('SELECT candidate_details FROM crm_fetch_runs WHERE id=?',[again.id]);
+  assert.equal(hidden.candidate_details, null);
   const [rows] = await pool.query('SELECT opportunity_group g, intermediary flag, status, seen_count n FROM crm_leads WHERE source_name=? ORDER BY id', [name]);
   assert.deepEqual(rows.map(r => [r.g, r.flag, r.status, r.n]), [['A',0,'pool',2],['B',0,'pool',2],['B',1,'review',2]]);
   for (const group of ['A','B']) {

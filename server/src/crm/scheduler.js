@@ -4,6 +4,7 @@ import { aiConfig, chat } from '../activities/ai.js';
 import { readStoredSources, shouldAutoPublish } from './fetch.js';
 import { duplicateDemand, lockCompany, sweepExpired } from './leads.js';
 import { optimizeRetrievePrompt, retrievalDeps, runRetrieval } from './retrieve.js';
+import { candidateItem } from './candidates.js';
 import { shanghaiParts } from './rules.js';
 
 const error = (status, message) => Object.assign(new Error(message), { status });
@@ -126,6 +127,7 @@ export async function processNextRun(pool, deps) {
     return result;
   };
   let briefing = '';
+  let candidates = null;
   // 运行中用 briefing 显示阶段，结束时由最终简报或错误说明覆盖。
   let lastProgress = '';
   async function onProgress({ stage, attempted, fetched, searches }) {
@@ -158,6 +160,7 @@ export async function processNextRun(pool, deps) {
       stats.fetched = result.fetched;
       stats.attempted = result.attempted;
       briefing = result.briefing;
+      candidates = result.candidates;
       if (result.failed || result.skipped) throw new Error(result.reason || '检索失败');
       leads = result.leads;
       filtered = result.filtered;
@@ -168,17 +171,21 @@ export async function processNextRun(pool, deps) {
       if (current?.status !== 'running') return;
       const counts = { inserted: 0, review_count: 0, skipped: filtered };
       const seen = new Set();
-      for (const lead of leads) counts[await saveLead(db, lead, profile, seen)]++;
+      for (const lead of leads) {
+        const outcome = await saveLead(db, lead, profile, seen);
+        counts[outcome]++;
+        if (outcome === 'skipped') candidates.items.push(candidateItem('duplicate', '与商机库或本批需求重复', {}, lead));
+      }
       await db.query(
-        `UPDATE crm_fetch_runs SET status='done', ?, ?, briefing=?, prompt_input=NULL, finished_at=NOW() WHERE id=?`,
-        [stats, counts, briefing, run.id]);
+        `UPDATE crm_fetch_runs SET status='done', ?, ?, briefing=?, candidate_details=?, prompt_input=NULL, finished_at=NOW() WHERE id=?`,
+        [stats, counts, briefing, candidates ? JSON.stringify(candidates) : null, run.id]);
     }, { readCommitted: true });
   } catch (e) {
     if (e.sql) console.error('[crm-fetch]', e.code);
     const message = e.sql ? '线索写入失败，本批次已回滚' : String(e.message || '检索失败').slice(0, 500);
     await pool.query(
-      `UPDATE crm_fetch_runs SET status='failed', ?, briefing=?, error=?, prompt_input=NULL, finished_at=NOW()
-       WHERE id=? AND status='running'`, [stats, briefing, message, run.id]);
+      `UPDATE crm_fetch_runs SET status='failed', ?, briefing=?, error=?, candidate_details=?, prompt_input=NULL, finished_at=NOW()
+       WHERE id=? AND status='running'`, [stats, briefing, message, candidates ? JSON.stringify(candidates) : null, run.id]);
   } finally {
     clearInterval(heartbeat);
   }

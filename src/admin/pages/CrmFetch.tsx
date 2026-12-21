@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { crmApi } from '../api';
 import CrmNav from '../crm/CrmNav';
+import CandidateDetails from '../crm/CandidateDetails';
 import Modal from '../components/Modal';
 import type { CrmProfile } from '../crmTypes';
 
@@ -449,6 +450,7 @@ export default function CrmFetch() {
               <h3 className="font-medium text-slate-900">{progressText(selectedRun) ? '检索进度' : '当日说明'}</h3>
               <p className="mt-2 whitespace-pre-wrap break-words text-slate-600">{progressText(selectedRun) || selectedRun.briefing || '没有当日说明'}</p>
             </div>
+            {['done', 'failed'].includes(selectedRun.status || '') && <CandidateDetails key={selectedRun.id} id={selectedRun.id} />}
             {canRemoveRun(selectedRun) && (
               <div className="flex justify-end">
                 <button

@@ -6,6 +6,8 @@ import { aiConfig, chat, chatWithTools, parseJson, searchPublicWeb } from '../ac
 import { DEFAULT_CONFIDENCE_THRESHOLD, assertPublicHost, checkLeadEvidence, fetchPublicPage, normalizeExtracted, urlKey } from './fetch.js';
 import { OPPORTUNITY_RULES, classifyOpportunity } from './opportunity.js';
 import { CHANNEL_GUIDE, SEARCH_DEPTH, channelPolicy, channelQuery, inspectSource, rankSearchResults, searchOptions } from './channels.js';
+import { BATCH_LIMITS, collectBatches } from './batches.js';
+import { candidateItem, candidateReport } from './candidates.js';
 import { normalizeCompany } from './rules.js';
 
 export const WORKBUDDY_PROMPT_STEPS = [
@@ -186,7 +188,7 @@ function splitLocation(lead, text) {
 }
 
 /** @param {Map<string, {text: string, title?: string}>} opened 本次核对过的页面，按最终 URL 索引。 */
-export function acceptRetrievedLeads(rows, opened, policy) {
+export function acceptRetrievedLeads(rows, opened, policy, onReject) {
   const leads = [];
   const rejected = [];
   let filtered = 0;
@@ -194,16 +196,25 @@ export function acceptRetrievedLeads(rows, opened, policy) {
     const rawLead = normalizeExtracted(row, '');
     const page = opened.get(rawLead.source_url_key);
     const lead = page?.text ? splitLocation(rawLead, page.text) : rawLead;
+    const reject = reason => {
+      rejected.push(reason);
+      onReject?.(lead, page, reason);
+    };
+    if (leads.length >= MAX_LEADS) {
+      reject('本次可入库的需求数量达到上限');
+      filtered++;
+      continue;
+    }
     if (!lead.company_key || !lead.summary || String(row.company).trim().length > 200) {
-      rejected.push('有一条结果的单位或需求摘要不合要求');
+      reject('有一条结果的单位或需求摘要不合要求');
       continue;
     }
     if (isClientCompany(lead.company)) {
-      rejected.push(`${lead.company} 是客户公司，不是检索对象`);
+      reject(`${lead.company} 是客户公司，不是检索对象`);
       continue;
     }
     if (lead.source_url_key.length > 500 || !lead.source_url_key || !page?.text) {
-      rejected.push(`${lead.company} 的来源网址不是本次打开过的页面`);
+      reject(`${lead.company} 的来源网址不是本次打开过的页面`);
       continue;
     }
     const decision = classifyOpportunity(lead, page);
@@ -215,20 +226,19 @@ export function acceptRetrievedLeads(rows, opened, policy) {
       url: lead.source_url_key, title: page.title, pageText: page.text, media: page.media,
       publish_date: page.date || (confirmed ? lead.published_at : ''),
     }, policy);
-    const reason = decision.reason || source?.reason;
+    const reason = source?.reason || decision.reason;
     if (reason) {
-      rejected.push(reason);
+      reject(reason);
       filtered++;
       continue;
     }
     if (source?.date) lead.published_at = source.date;
     if (policy?.recentOnly && !source.date && policy.requireDate) {
-      rejected.push('详情未确认发布日期');
+      reject('详情未确认发布日期');
       filtered++;
       continue;
     }
     leads.push({ ...lead, ...decision });
-    if (leads.length >= MAX_LEADS) break;
   }
   return { leads, rejected, filtered };
 }
@@ -300,7 +310,7 @@ const EXCLUSIONS = ['超过时效', '发布日期不明', '区域不符', '渠�
 function pageExcerpt(text) {
   const spans = [[0, 260]];
   for (const term of [SOLICITATION, /扩产|投产|产线|业务扩展|扩大生产|招工|直招/,
-    /(?:招聘|招工|需求)人数|\d{2,}\s*[人名]/, /有限公司|股份公司|公司名称|公司地址|用人单位|企业名称/, /委托|受托|派遣单位|招聘单位|中标|成交/, /预算|截止|报名时间/,
+    /(?:招聘|招工|需求)人数|\d{2,}\s*[人名]/, /有限公司|股份公司/, /公司名称|公司地址|用人单位|企业名称/, /委托|受托|派遣单位|招聘单位|中标|成交/, /预算|截止|报名时间/,
     /联系电话|联系方式|1[3-9]\d{9}/, /发布日期|发布时间|20\d\d[-年.]/, /公司|外包|派遣|招聘/]) {
     for (const { index: at } of text.matchAll(new RegExp(term, 'g'))) {
       if (spans.some(([a, b]) => at >= a && at + 50 <= b)) continue;
@@ -320,7 +330,11 @@ function pageExcerpt(text) {
 export async function runRetrieval(profile, plan, deps) {
   const prompt = promptForRetrieval(profile.retrieve_prompt);
   const notes = [];
+  // 双组深度搜索走独立批次。其他搜索接口和单一目标的自定义方案沿用工具对话。
+  const batched = deps.searchFormat === 'deepseek' && /直招|批量|扩产|新增产线/.test(prompt) && /外包|派遣|服务商/.test(prompt);
   const state = {
+    limits: batched ? BATCH_LIMITS : { searches: MAX_SEARCHES, pages: MAX_PAGES },
+    submitted: 0, rejections: [], rejectedUrls: new Set(),
     deps, notes, opened: new Map(), failedPages: new Set(), searchPages: new Map(), searchRefs: new Map(),
     policy: channelPolicy(prompt, deps.today), searches: 0, priorityHits: 0, hiringHits: 0, attempted: 0, fetched: 0, fromSearch: 0,
     get searchHits() { return this.searchRefs.size; },
@@ -331,7 +345,7 @@ export async function runRetrieval(profile, plan, deps) {
     summary, ...notes,
   ].filter(Boolean).join('\n').slice(0, 14000);
   const failure = reason => ({
-    failed: true, reason, briefing: briefingFor(''), leads: [], rejected: [],
+    failed: true, reason, briefing: briefingFor(''), leads: [], rejected: [], candidates: candidateReport(state),
     fetched: state.fetched, attempted: state.attempted,
   });
   const messages = [
@@ -390,6 +404,41 @@ export async function runRetrieval(profile, plan, deps) {
     const { body } = await executeTool({ name: 'open_page', arguments: item }, state);
     if (body.error) return failure('必访页面无法核对，' + body.error);
     addPageMessage(body);
+  }
+
+  function finish(parsed) {
+    state.submitted = parsed.leads.length;
+    const accepted = acceptRetrievedLeads(parsed.leads, state.opened, state.policy, (lead, page, reason) => {
+      if (page) state.rejectedUrls.add(lead.source_url_key);
+      state.rejections.push(candidateItem('rule', reason, page, { ...lead, source_url: page?.url }));
+    });
+    if (!accepted.leads.length && accepted.rejected.length > accepted.filtered) {
+      notes.push(...accepted.rejected);
+      return failure('没有可验证的线索');
+    }
+    const companies = accepted.leads.map(lead => lead.company);
+    accepted.leads = accepted.leads.map(lead =>
+      checkLeadEvidence(lead, state.opened.get(lead.source_url_key).text, companies));
+    let summary = String(parsed.briefing || '').trim();
+    if (accepted.rejected.length || accepted.leads.length) summary = screenedBriefing(accepted);
+    else if (state.searches && !accepted.leads.length) {
+      // 空结果只引用排除原因，防止模型虚报检索次数或商机库故障。
+      const reasons = state.fetched ? EXCLUSIONS.filter(reason => summary.includes(reason)) : [];
+      summary = screenedBriefing(accepted) + (reasons.length ? '主要原因为' + reasons.join('、') + '。' : '');
+    }
+    const briefing = briefingFor(summary);
+    return { skipped: false, briefing, ...accepted, candidates: candidateReport(state, accepted.leads), fetched: state.fetched, attempted: state.attempted, searches: state.searches };
+  }
+
+  if (batched) {
+    try {
+      const parsed = await collectBatches(state, {
+        prompt, tools: TOOLS, progress, execute: call => executeTool(call, state), excerpt: pageExcerpt, target: TOKEN_TARGET,
+      });
+      return finish(parsed);
+    } catch (e) {
+      return failure(e.message);
+    }
   }
 
   let stalledTurns = 0;
@@ -469,23 +518,7 @@ export async function runRetrieval(profile, plan, deps) {
       if (!state.fetched && (!state.searches || state.searchHits || state.attempted || parsed.leads.length)) {
         return failure('未能成功核对公开来源');
       }
-      const accepted = acceptRetrievedLeads(parsed.leads, state.opened, state.policy);
-      if (!accepted.leads.length && accepted.rejected.length > accepted.filtered) {
-        notes.push(...accepted.rejected);
-        return failure('没有可验证的线索');
-      }
-      const companies = accepted.leads.map(lead => lead.company);
-      accepted.leads = accepted.leads.map(lead =>
-        checkLeadEvidence(lead, state.opened.get(lead.source_url_key).text, companies));
-      let summary = String(parsed.briefing || '').trim();
-      if (accepted.rejected.length || accepted.leads.length) summary = screenedBriefing(accepted);
-      else if (state.searches && !accepted.leads.length) {
-        // 空结果只引用排除原因，防止模型虚报检索次数或商机库故障。
-        const reasons = state.fetched ? EXCLUSIONS.filter(reason => summary.includes(reason)) : [];
-        summary = screenedBriefing(accepted) + (reasons.length ? '主要原因为' + reasons.join('、') + '。' : '');
-      }
-      const briefing = briefingFor(summary);
-      return { skipped: false, briefing, ...accepted, fetched: state.fetched, attempted: state.attempted, searches: state.searches };
+      return finish(parsed);
     }
     messages.push({
       role: 'assistant',
@@ -524,7 +557,7 @@ export async function runRetrieval(profile, plan, deps) {
 
 async function executeTool(call, state) {
   if (call.name === 'search_web') {
-    if (state.searches >= MAX_SEARCHES) return { counted: false, body: { error: '本次搜索次数已用完' } };
+    if (state.searches >= state.limits.searches) return { counted: false, body: { error: '本次搜索次数已用完' } };
     const query = String(call.arguments?.query || '').trim().slice(0, 300);
     if (!query) return { counted: false, body: { error: '搜索词不能为空' } };
     const found = await state.deps.search(channelQuery(query, state.searches), SEARCH_DEPTH, searchOptions(query, state.policy));
@@ -538,19 +571,22 @@ async function executeTool(call, state) {
       const url = urlKey(row.link || row.url || '');
       if (!url) continue;
       // 搜索缓存和模型可见编号分开，后续搜索仍可补回正文和标题。
-      const page = state.searchPages.get(url) || { url };
+      const page = state.searchPages.get(url) || { url, query, group: call.group };
       page.text ||= row.pageText;
       page.title ||= row.title;
       page.media ||= row.media;
       page.date ||= row.publish_date || row.published_at;
       state.searchPages.set(url, page);
-      if (!page.ref && !state.opened.has(url)) pool.set(url, { ...row, url, title: page.title, pageText: page.text });
+      if (!page.ref && !state.opened.has(url)) pool.set(url, { ...row, url, title: page.title, pageText: page.text, media: page.media, publish_date: page.date });
     }
     const results = [];
-    for (const { row, host, signal, snippet, date } of rankSearchResults([...pool.values()], state.policy)) {
+    const ranked = rankSearchResults([...pool.values()], state.policy, state.limits.perQuery,
+      (row, reason) => { state.searchPages.get(row.url).screenReason = reason; });
+    for (const { row, host, signal, snippet, date, score } of ranked) {
       const ref = 'S' + (state.searchRefs.size + 1);
       const page = state.searchPages.get(row.url);
-      page.ref = ref;
+      const group = ['征集', '服务需求'].includes(signal) ? 'A' : signal === '待核对' ? call.group : 'B';
+      Object.assign(page, { ref, group, score, signal, query, date: date || page.date });
       state.searchRefs.set(ref, page);
       results.push({
         ref, signal, snippet, date,
@@ -562,7 +598,7 @@ async function executeTool(call, state) {
     state.priorityHits += priority;
     const hiring = results.filter(r => r.signal === '批量直招' || r.signal === '扩产投产').length;
     state.hiringHits += hiring;
-    const remaining = MAX_SEARCHES - state.searches - 1;
+    const remaining = state.limits.searches - state.searches - 1;
     const hint = !priority && !hiring && remaining ? '无新增合作或用工信号，试换渠道或业务场景。' : undefined;
     return { counted: true, body: { remaining, results, hint } };
   }
@@ -575,7 +611,7 @@ async function executeTool(call, state) {
       return { body: { url, error: '该页面已访问失败，请改用其他来源或汇总已有结果' } };
     }
     if (state.opened.has(url)) return { body: { url, message: '已读取该页，请使用前面的正文' } };
-    if (state.attempted >= MAX_PAGES) return { counted: false, body: { error: '本次打开页面的次数已用完' } };
+    if (state.attempted >= state.limits.pages) return { counted: false, body: { error: '本次打开页面的次数已用完' } };
     try {
       state.attempted++;
       const cached = state.searchPages.get(url);
@@ -590,7 +626,9 @@ async function executeTool(call, state) {
       const key = urlKey(page.url || url);
       const text = String(page.text || '').trim();
       if (!key || !text) throw new Error('页面没有可核对的正文');
-      state.opened.set(key, { text, title: String(page.title || cached?.title || '').slice(0, 300),
+      if (cached) cached.finalUrl = key;
+      if (state.opened.has(key)) return { body: { url: key, message: '跳转到已经读取的页面' } };
+      state.opened.set(key, { url: key, group: cached?.group, signal: cached?.signal, query: cached?.query, text, title: String(page.title || cached?.title || '').slice(0, 300),
         media: cached?.media, date: cached?.date });
       state.fetched++;
       const visible = text.length > 3600 ? text.slice(0, 2000) + '\n…\n' + pageExcerpt(text.slice(2000)) : text;
@@ -598,6 +636,9 @@ async function executeTool(call, state) {
     } catch (e) {
       state.failedPages.add(pageId);
       const reason = e.message || '页面打开失败';
+      const failed = state.searchPages.get(url);
+      if (failed) failed.openError = reason;
+      else state.rejections.push(candidateItem('open', reason, { url }));
       state.notes.push(url + ' ' + reason);
       return { body: { error: reason, url, hint: '跳过该页面，换其他公开来源，不要重试或切换协议' } };
     }
@@ -624,6 +665,7 @@ async function executeTool(call, state) {
 export function retrievalDeps(pool, today) {
   return {
     today,
+    searchFormat: aiConfig().searchFormat,
     chat: chatWithTools,
     search: searchPublicWeb,
     open: fetchPublicPage,

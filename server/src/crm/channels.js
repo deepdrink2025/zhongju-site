@@ -35,6 +35,7 @@ export function channelPolicy(prompt, today) {
   return {
     omitBids: /招投标|招标平台|招标公告平台/.test(excluded),
     omitPublic: /政府采购|公共资源交易/.test(excluded),
+    omitInvestment: /园区招商/.test(excluded),
     today: Date.parse(today),
     days: Number(period?.[1] || prompt.match(/近\s*(\d{1,3})\s*天/)?.[1]),
     recentOnly: Boolean(period),
@@ -96,6 +97,7 @@ export function inspectSource(row, policy) {
   const article = articleText(row.pageText);
   const header = [host, title, row.media, article.slice(0, 120)].join(' ');
   if ((policy.omitPublic && PUBLIC_SITE.test(header)) || (policy.omitBids && BID_SITE.test(header))) return { reason: '方案排除的采购或招投标渠道' };
+  if (policy.omitInvestment && /(?:园区|开发区|产业园).{0,16}招商(?:公告|推介|引资)/.test(header)) return { reason: '方案排除的园区招商公告' };
 
   const date = publishedDay(row, article);
   const age = (policy.today - Date.parse(date)) / 86400000;
@@ -107,10 +109,12 @@ export function inspectSource(row, policy) {
   return { host, title, date, dated, recent };
 }
 
-function scoreResult(row, policy) {
+function scoreResult(row, policy, reject) {
   const { reason, host, title, date, dated, recent } = inspectSource(row, policy);
-  if (reason || CLOSED.test(title) || peerHiringTitle(title)
-      || directorySource(row.url, articleText(row.pageText), title)) return null;
+  if (reason) return reject(reason);
+  if (CLOSED.test(title)) return reject('标题显示项目已结束或已指定承办方');
+  if (peerHiringTitle(title)) return reject('同行招聘广告');
+  if (directorySource(row.url, articleText(row.pageText), title)) return reject('列表页或搜索页');
 
   const sources = [...new Set([row.content, row.snippet, row.pageText].filter(Boolean))]
     .map(s => articleText(s).replace(/\s+/g, ' ').trim());
@@ -123,12 +127,15 @@ function scoreResult(row, policy) {
   const evidence = articleText(row.pageText);
   const bodySignal = employmentSignal(evidence);
   const named = /[\u4e00-\u9fa5]{2,}(?:有限公司|股份公司|集团|电子厂|食品厂|包装厂|制造厂|机械厂)/.test(evidence);
-  if (!buyer && !employment && (JOB_SITE.test(host) || JOB_AD.test(text))) return null;
+  if (!buyer && !employment && (JOB_SITE.test(host) || JOB_AD.test(text))) return reject('招聘页缺少批量用工、扩展或合作信号');
 
   const signal = buyer ? '征集' : employment || (service && (partner || intent) ? '服务需求' : '待核对');
   const quality = Math.min(3, Math.max(0, Number(row.rerank_score) || 0))
     + Math.min(4, Math.max(0, Number(row.authority) || 0)) / 2;
   const score = quality + (named ? 4 : 0) + (bodySignal || INVITATION.test(evidence) ? 5 : 0)
+    + (named && bodySignal === '批量直招' ? 9 : 0)
+    + (named && /(?:服务商|供应商|合作单位|寻源|外包)/.test(title) && buyer ? 8 : 0)
+    - (/验收公示|环境影响|环评|银行|支行|授信|信贷|贷款|融资|投资备案|项目备案|专利|年报|怎么选|解决方案/.test(title) ? 20 : 0)
     + (buyer ? 12 : employment ? 18 : 0) + (service ? 4 : 0) + (partner ? 2 : 0) + (intent ? 2 : 0)
     + (recent ? 6 : dated ? -10 : 0) + (row.pageText ? 1 : 0)
     + (SOLICITATION.test(title) ? 3 : 0) - (CLOSED.test(text) ? 8 : 0)
@@ -141,15 +148,18 @@ function scoreResult(row, policy) {
 }
 
 // 先取不同站点，再用同站的其他需求补位。优质线索不因同域名（例如公众号）被直接丢弃。
-export function rankSearchResults(rows, policy) {
-  const ranked = rows.map(row => scoreResult(row, policy)).filter(Boolean).sort((a, b) => b.score - a.score);
+export function rankSearchResults(rows, policy, limit = RESULTS_PER_QUERY, onReject) {
+  const ranked = rows.map(row => scoreResult(row, policy, reason => {
+    onReject?.(row, reason);
+    return null;
+  })).filter(Boolean).sort((a, b) => b.score - a.score);
   const selected = [];
   const hosts = new Set();
   for (const candidate of ranked) {
     if (hosts.has(candidate.host) && !['征集', '批量直招', '扩产投产'].includes(candidate.signal)) continue;
     selected.push(candidate);
     hosts.add(candidate.host);
-    if (selected.length >= RESULTS_PER_QUERY) return selected;
+    if (selected.length >= limit) return selected;
   }
-  return selected.concat(ranked.filter(c => !selected.includes(c))).slice(0, RESULTS_PER_QUERY);
+  return selected.concat(ranked.filter(c => !selected.includes(c))).slice(0, limit);
 }

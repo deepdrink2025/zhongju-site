@@ -845,7 +845,7 @@ export function createCrmRouter(pool) {
     await withTransaction(pool, async db => {
       await lockIdleProfile(db, id);
       await db.query(
-        'UPDATE crm_fetch_runs SET hidden_at=NOW(), briefing=NULL, error=NULL WHERE profile_id=? AND hidden_at IS NULL',
+        'UPDATE crm_fetch_runs SET hidden_at=NOW(), briefing=NULL, error=NULL, candidate_details=NULL WHERE profile_id=? AND hidden_at IS NULL',
         [id]);
       await db.query('DELETE FROM crm_profiles WHERE id = ?', [id]);
     });
@@ -873,7 +873,8 @@ export function createCrmRouter(pool) {
     const since = recentFetchSince();
     const limit = all ? 200 : 50;
     const [rows] = await pool.query(
-      `SELECT r.*, p.name AS profile_name
+      `SELECT r.id, r.profile_id, r.trigger_type, r.status, r.attempted, r.fetched, r.inserted, r.review_count,
+              r.skipped, r.error, r.started_at, r.finished_at, r.tokens, r.cost, r.briefing, p.name AS profile_name
        FROM crm_fetch_runs r
        LEFT JOIN crm_profiles p ON p.id = r.profile_id
        WHERE r.profile_id > 0 AND r.hidden_at IS NULL AND (? = 1 OR r.started_at >= ?)
@@ -892,7 +893,7 @@ export function createCrmRouter(pool) {
 
   router.get('/fetch/runs/:id', adminOnly, wrap(async (req, res) => {
     const [[run]] = await pool.query(
-      `SELECT id, status, briefing, error, attempted, fetched, tokens, cost FROM crm_fetch_runs
+      `SELECT id, status, briefing, error, attempted, fetched, tokens, cost, candidate_details FROM crm_fetch_runs
        WHERE id=? AND hidden_at IS NULL AND (profile_id>0 OR requested_by=?)`, [int(req.params.id), req.user.id]);
     if (!run) throw err(404, '任务不存在');
     res.json({ run });
@@ -902,7 +903,7 @@ export function createCrmRouter(pool) {
     const id = int(req.params.id);
     if (!id) throw err(404, '任务不存在');
     const [result] = await pool.query(
-      `UPDATE crm_fetch_runs SET hidden_at=NOW(), briefing=NULL, error=NULL
+      `UPDATE crm_fetch_runs SET hidden_at=NOW(), briefing=NULL, error=NULL, candidate_details=NULL
        WHERE id=? AND profile_id > 0 AND hidden_at IS NULL AND status IN ('done','failed')`,
       [id]
     );

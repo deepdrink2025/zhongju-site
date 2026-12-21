@@ -1180,3 +1180,121 @@ test('初筛剔除列表和明确的同行招聘标题，保留具名企业详�
   const picks=rankSearchResults(rows,channelPolicy('近5天内发布','2026-12-21'));
   assert.deepEqual(picks.map(p=>p.row),[rows[3],rows[2]]);
 });
+
+const groupProfile = { retrieve_prompt: '山东、河北近5天内发布，明确标注发布日期，查劳务外包合作、批量直招、扩产。排除政府采购、招投标、园区招商公告。' };
+const batchDeps = {
+  today: '2026-12-21', searchFormat: 'deepseek',
+  lookup: async () => [{ address: '8.8.8.8' }],
+};
+const resultJson = (body, tokens = 1000) => ({ content: JSON.stringify(body), tokens });
+
+test('分批核对两组互补，每词最多12页、总核对45页，不重复发送历史页面', async () => {
+  const seen = new Set(), queries = [], batches = [];
+  const result = await runRetrieval(groupProfile, {}, {
+    ...batchDeps,
+    async search(query, count, options) {
+      queries.push(query);
+      assert.equal(count, 40);
+      assert.match(options.operators, /after:2026-12-15/);
+      assert.match(options.operators, /-site:ccgp/);
+      const n = queries.length;
+      return { results: Array.from({ length: 16 }, (_, i) => ({
+        url: 'https://example.org/news/' + n + '/' + i, publish_date:'2026-12-20',
+        title: n + '-' + i, pageText: n <= 6 ? '甲公司劳务外包供应商征集公告' : '乙公司直招普工50人',
+      })) };
+    },
+    async chat(messages, options) {
+      assert.equal(options.toolChoice, 'none');
+      if (!queries.length) return resultJson({
+        A: Array.from({length:8}, (_,i)=>'德州劳务外包合作' + i),
+        B: Array.from({length:12}, (_,i)=>'济南普工直招' + i),
+      });
+      const pages = JSON.parse(messages.at(-1).content);
+      assert.ok(pages.length <= 8);
+      batches.push(pages);
+      for (const page of pages) {
+        assert.equal(seen.has(page.title), false);
+        seen.add(page.title);
+      }
+      return resultJson({ leads: [], discarded: pages.map(p => ({ ref:p.ref, reason:'区域不符' })) });
+    },
+  });
+  assert.equal(result.failed, undefined, result.reason);
+  assert.deepEqual([queries.length, seen.size, result.fetched, result.candidates.shortlisted], [16,45,45,192]);
+  assert.equal(batches.flat().filter(p => p.text.includes('外包')).length, 18);
+  assert.equal(result.candidates.items.filter(r => r.stage === 'model' && r.reason === '区域不符').length, 45);
+  assert.equal(result.candidates.items.filter(r => r.stage === 'reserve').length, 147);
+  assert.equal(result.candidates.items.filter(r => r.stage === 'screen').length, 64);
+});
+
+test('分组正文按实际用量提前收尾，预算不足的剩余候选标成未核对', async () => {
+  let calls = 0;
+  const result = await runRetrieval(groupProfile, {}, {
+    ...batchDeps,
+    async search() {
+      return { results: Array.from({length:12},(_,i)=>({
+        url:detail+'?id='+i, pageText:'甲公司批量招工10人', publish_date:'2026-12-20',
+      })) };
+    },
+    async chat() {
+      if (++calls === 1) return resultJson({ A:['济南外包'], B:['德州直招'] });
+      return resultJson({leads:[]}, 110000);
+    },
+  });
+  assert.equal(result.failed, undefined, result.reason);
+  assert.deepEqual([calls,result.fetched,result.candidates.links],[2,8,12]);
+  assert.equal(result.candidates.items.filter(r => r.stage === 'reserve' && r.reason.includes('Token')).length,4);
+});
+
+test('分组只用当前批次的正文和地址，留存脱敏的初筛、打开、模型及规则排除明细', async () => {
+  let turn = 0;
+  const rows = [
+    ['征集', '甲公司劳务外包服务商征集公告。'],
+    ['直招', '招聘人数 20人\n公司介绍\n乙物流有限公司'],
+    ['代招', '丙公司直招20人，已委托丁劳务公司负责招聘，电话 13912345678。'],
+    ['同行', '丁劳务公司招聘操作工20人。'],
+    ['招聘信息', '戊公司直招20人。'],
+    ['园区招商公告', '产业园招商公告。'],
+    ['企业动态', '只有项目介绍或存量产能。'],
+    ['工资待遇', ''],
+    ['早期信息', '己公司新增产线。'],
+  ].map(([title, pageText],i)=>({ title, pageText, publish_date:i===8?'2026-12-01':'2026-12-20',
+    url:i===4?'https://example.org/search?q=招聘':'https://example.org/doc/'+i+'?token=secret' }));
+  const result = await runRetrieval(groupProfile, {}, {
+    ...batchDeps,
+    search: async () => ({results: rows}),
+    open: async () => { throw new Error('页面返回 403'); },
+    async chat(messages) {
+      if (++turn===1) return resultJson({ A:['德州外包'], B:['聊城直招'] });
+      const pages = JSON.parse(messages.at(-1).content);
+      const ref = title => pages.find(p => p.title === title).ref;
+      return resultJson({ leads: [
+        {ref:ref('征集'),company:'甲公司',summary:'劳务外包',source_url:rows[2].url},
+        {ref:ref('直招'),company:'乙物流有限公司',summary:'分拣员20人',confidence:1},
+        {ref:ref('代招'),company:'丙公司',summary:'直招20人'},
+        {ref:ref('同行'),company:'丁劳务公司',summary:'直招20人'},
+        {ref:'未知',company:'庚公司',summary:'新增产线',source_url:rows[0].url},
+      ], discarded: [{ref:ref('企业动态'),reason:'只有项目介绍或存量产能',excerpt:'虚构证据'}] });
+    },
+  });
+  assert.equal(result.failed, undefined, result.reason);
+  assert.deepEqual(result.leads.map(l => l.opportunity_group),['A','B']);
+  assert.equal(result.leads[0].source_url,rows[0].url);
+  assert.equal(result.leads[1].needs_review,true);
+  const { items, submitted, qualified } = result.candidates;
+  assert.deepEqual([submitted, qualified], [5,2]);
+  assert.deepEqual(['rule','open','screen','model'].map(s=>items.filter(r=>r.stage===s).length),[3,1,3,1]);
+  assert.match(items.find(r=>r.company==='丙公司').excerpt,/已委托/);
+  assert.doesNotMatch(JSON.stringify(items),/虚构证据|13912345678|secret/);
+});
+
+test('单一企业署名在后，核实原文后可待审，否定句、无关采购及借用别家人数无效', () => {
+  const excerpt='本月新增两条生产线';
+  const fields={excerpt,summary:'新增产线'};
+  const lead=screen(excerpt+'。\n甲公司',fields).leads[0];
+  assert.equal(lead?.needs_review,true);
+  assert.equal(lead?.opportunity_group,'B');
+  for (const text of ['取消'+excerpt+'。甲公司','乙公司'+excerpt+'。甲公司','甲公司公开征集办公用品供应商。','仅新增生产设备。甲公司']) {
+    assert.equal(screen(text,fields).leads.length,0,text);
+  }
+});

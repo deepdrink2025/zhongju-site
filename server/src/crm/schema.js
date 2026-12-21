@@ -127,6 +127,7 @@ export async function ensureCrmSchema(pool) {
   await addColumn(pool, 'crm_profiles', 'retrieve_prompt', 'retrieve_prompt TEXT NULL');
   await addColumn(pool, 'crm_profiles', 'request_text', 'request_text TEXT NULL');
   await addColumn(pool, 'crm_fetch_runs', 'briefing', 'briefing TEXT NULL');
+  await addColumn(pool, 'crm_fetch_runs', 'candidate_details', 'candidate_details JSON NULL');
   const [[status]] = await pool.query("SHOW COLUMNS FROM crm_fetch_runs LIKE 'status'");
   if (!status.Type.includes("'queued'")) {
     await pool.query("ALTER TABLE crm_fetch_runs MODIFY status ENUM('queued','running','done','failed') NOT NULL DEFAULT 'queued'");
