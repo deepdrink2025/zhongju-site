@@ -580,6 +580,22 @@ test('失败页面不重复抓取，连续重复时强制汇总已打开的来�
   assert.equal(result.briefing.match(/socket hang up/g).length, 1);
 });
 
+test('汇总截断时只重做一次结构化汇总，不再检索', async () => {
+  for (const valid of [true, false]) {
+    const choices = [];
+    const result = await runRetrieval({}, { urls: [{ url: 'https://example.org/a' }] }, {
+      open: async () => ({ text: '公告已截止' }),
+      async chat(messages, { toolChoice }) {
+        choices.push(toolChoice);
+        return { content: valid && toolChoice === 'none' ? '{"leads":[]}' : '{"leads":[' };
+      },
+    });
+    assert.deepEqual(choices, ['auto', 'none']);
+    assert.equal(result.fetched, 1);
+    assert.equal(Boolean(result.failed), !valid);
+  }
+});
+
 test('最后一轮只汇总，无法读取任何页面时仍报告核对失败', async () => {
   for (const readable of [true, false]) {
     let turns = 0;

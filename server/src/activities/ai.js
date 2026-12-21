@@ -269,6 +269,10 @@ export async function chatWithTools(messages, { tools = [], toolChoice = 'auto',
     tool_choice: toolChoice,
   };
   if (cfg.thinking) body.thinking = { type: cfg.thinking };
+  if (toolChoice === 'none') {
+    body.response_format = { type: 'json_object' };
+    if (new URL(urlBase).hostname === 'api.siliconflow.cn' && !cfg.thinking) body.enable_thinking = false;
+  }
   const data = await request(`${urlBase}/chat/completions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },

@@ -2,7 +2,7 @@
  * 每日商机检索。模型按管理员提示词自行搜索、打开公开页、核对后再交回线索。
  * 只有本次打开过的公开页才能作为来源入库。
  */
-import { chat, chatWithTools, parseJson, searchPublicWeb } from '../activities/ai.js';
+import { aiConfig, chat, chatWithTools, parseJson, searchPublicWeb } from '../activities/ai.js';
 import { DEFAULT_CONFIDENCE_THRESHOLD, assertPublicHost, checkLeadEvidence, fetchPublicPage, normalizeExtracted, urlKey } from './fetch.js';
 import { normalizeCompany } from './rules.js';
 
@@ -241,8 +241,12 @@ export async function runRetrieval(profile, plan, deps) {
     deps, notes, opened: new Map(), failedPages: new Set(), searchPages: new Map(),
     searches: 0, searchHits: 0, attempted: 0, fetched: 0, fromSearch: 0,
   };
+  const briefingFor = summary => [
+    state.fromSearch ? `已核对 ${state.fetched} 个页面，其中 ${state.fromSearch} 个使用搜索接口返回的正文。` : '',
+    summary, ...notes,
+  ].filter(Boolean).join('\n').slice(0, 4000);
   const failure = reason => ({
-    failed: true, reason, briefing: notes.join('\n').slice(0, 4000), leads: [], rejected: [],
+    failed: true, reason, briefing: briefingFor(''), leads: [], rejected: [],
     fetched: state.fetched, attempted: state.attempted,
   });
   const messages = [
@@ -275,8 +279,9 @@ export async function runRetrieval(profile, plan, deps) {
   }
 
   let repeatedPageTurns = 0;
-  for (let turn = 0; turn < MAX_TURNS; turn += 1) {
-    const finalize = turn === MAX_TURNS - 1 || state.attempted >= MAX_PAGES || repeatedPageTurns >= 2;
+  let retrySummary = false;
+  for (let turn = 0; turn < MAX_TURNS || retrySummary; turn += 1) {
+    const finalize = retrySummary || turn === MAX_TURNS - 1 || state.attempted >= MAX_PAGES || repeatedPageTurns >= 2;
     if (finalize) {
       if (!state.fetched && (state.attempted || state.searchHits || !state.searches)) {
         return failure('未能成功核对公开来源');
@@ -288,7 +293,10 @@ export async function runRetrieval(profile, plan, deps) {
     }
     let result;
     try {
-      result = await deps.chat(messages, { tools: TOOLS, toolChoice: finalize ? 'none' : 'auto', temperature: 0.2, maxTokens: 2500 });
+      result = await deps.chat(messages, {
+        tools: TOOLS, toolChoice: finalize ? 'none' : 'auto', temperature: 0.2,
+        maxTokens: finalize ? aiConfig().maxTokens : 2500,
+      });
     } catch (error) {
       return failure(error.message);
     }
@@ -298,7 +306,12 @@ export async function runRetrieval(profile, plan, deps) {
     if (calls.length > 24) return failure('单轮工具调用过多');
     if (!calls.length) {
       const parsed = parseJson(result.content);
-      if (!Array.isArray(parsed?.leads)) return failure('检索结束时没有返回可读取的线索结果');
+      if (!Array.isArray(parsed?.leads)) {
+        if (retrySummary || !retrievalReady(state)) return failure('检索结束时没有返回可读取的线索结果');
+        retrySummary = true;
+        messages.push({ role: 'user', content: '上次结果格式无效，请精简说明和摘录，保证 JSON 完整，leads 必须是数组。' });
+        continue;
+      }
       if (!retrievalReady(state)) {
         messages.push({ role: 'assistant', content: result.content || '' });
         messages.push({
@@ -316,8 +329,7 @@ export async function runRetrieval(profile, plan, deps) {
       const companies = accepted.leads.map(lead => lead.company);
       accepted.leads = accepted.leads.map(lead =>
         checkLeadEvidence(lead, state.opened.get(lead.source_url_key), companies));
-      if (state.fromSearch) notes.unshift(`已核对 ${state.fetched} 个页面，其中 ${state.fromSearch} 个使用搜索接口返回的正文。`);
-      const briefing = [String(parsed.briefing || '').trim(), ...notes].filter(Boolean).join('\n').slice(0, 4000);
+      const briefing = briefingFor(String(parsed.briefing || '').trim());
       return { skipped: false, briefing, ...accepted, fetched: state.fetched, attempted: state.attempted };
     }
     messages.push({
