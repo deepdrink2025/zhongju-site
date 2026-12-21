@@ -32,12 +32,24 @@ export async function lockCompany(db, key) {
   return hits;
 }
 
-export function duplicateDemand(hits, { phone_key, source_url_key, summary, demand_type, opportunity_group }) {
+const EXPANSION_TYPE = /扩产|扩能|扩容|扩建|新增产能|新产线|投产|新车间/;
+const quote = text => String(text || '').normalize('NFKC').replace(/\s+/g, '');
+const publishedDay = value => value instanceof Date ? value.toISOString().slice(0, 10) : String(value || '').slice(0, 10);
+
+export function duplicateDemand(hits, { phone_key, source_url_key, summary, demand_type, opportunity_group, excerpt, published_at }) {
   return hits.find(row => {
     // 同一企业可有多个需求。公告页或前台电话相同也不能覆盖明确不同的需求类型。
     if (opportunity_group && row.opportunity_group && opportunity_group !== row.opportunity_group) return false;
+    const sameSource = source_url_key && (source_url_key === row.source_url_key || row.aliases?.has(source_url_key));
+    // 同一扩产新闻的模型分类措辞可能不同。跨来源仅在同日且长段原文一致时合并转载。
+    if (opportunity_group === 'B' && row.opportunity_group === 'B' &&
+        EXPANSION_TYPE.test(demand_type) && EXPANSION_TYPE.test(row.demand_type)) {
+      const evidence = quote(excerpt);
+      if (evidence.length >= 20 && evidence === quote(row.excerpt) && (sameSource ||
+          (evidence.length >= 40 && published_at && publishedDay(published_at) === publishedDay(row.published_at)))) return true;
+    }
     if (demand_type && row.demand_type && demand_type !== row.demand_type) return false;
-    if (source_url_key && (source_url_key === row.source_url_key || row.aliases?.has(source_url_key))) return true;
+    if (sameSource) return true;
     if (phone_key && row.phone_key) return phone_key === row.phone_key;
     return summary === row.summary || Boolean(demand_type && demand_type === row.demand_type);
   });

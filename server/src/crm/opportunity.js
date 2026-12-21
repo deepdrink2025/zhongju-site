@@ -55,7 +55,7 @@ export function peerHiringTitle(title) {
     && !/转发|转载|代发信息|征集|遴选|招募服务商|采购公告|寻源公告/.test(header);
 }
 
-const RESULT = /(?:(?:中标|成交|中选|入围|定标|废标|流标|终止|合同签订|合同)(?:候选人)?|结果|单一来源采购)(?:公告|公示)(?!发布后|发布之日|将于|将在)/;
+const RESULT = /(?:(?:中标|成交|中选|入围|定标|废标|流标|终止|合同签订|合同)(?:候选人)?|结果|单一来源(?:采购)?|候选成交供应商|成交候选供应商|评标结果)(?:公告|公示)(?!发布后|发布之日|将于|将在)/;
 const AWARDED = /(?:中标|成交|中选|入围)(?:人|单位|供应商|服务商)(?:名称)?[:为]|(?:承办方|服务商|供应商|承办单位)已(?:确定|选定)|已(?:经)?(?:中标|成交|签约|确定(?:了)?(?:承办方|服务商|供应商))/;
 const ENDED = /(?:报名|投标|采购|招标|项目)(?:时间)?已(?:经)?(?:截止|结束|终止)/;
 
@@ -107,7 +107,8 @@ function seeksProvider(part, index, parts) {
 
 // 初筛按正文中的需方措辞优先排列。最终分类还要独立核对主体、来源及全部否决条件。
 export function cooperationSignal(text) {
-  return clauses(compact(text)).some(seeksProvider);
+  const parts = clauses(compact(text));
+  return parts.some(seeksProvider) && !parts.some(part => RESULT.test(part) || AWARDED.test(part) || ENDED.test(part) || hasContractor(part));
 }
 
 function isAgent(body, company) {

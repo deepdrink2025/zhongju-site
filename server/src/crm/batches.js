@@ -40,7 +40,7 @@ async function searchGroups(state, plan, prompt, progress, execute) {
     if (group === 'A') {
       for (const [channel, query] of primary) await search(group, channel, query);
       for (const [channel, query] of fallback) {
-        if (state.priorityHits >= 6) break;
+        if ([...state.searchRefs.values()].filter(p => p.openInvitation).length >= 6) break;
         await search(group, channel, query);
       }
     }
@@ -158,7 +158,7 @@ export function planPages(pages) {
   const ranked = [...pages].sort((a, b) => b.score - a.score);
   const a = ranked.filter(p => p.group === 'A' && p.signal !== '待核对' && p.score > 0);
   const b = ranked.filter(p => p.group === 'B' && p.signal !== '待核对' && p.score > 0);
-  a.sort((x, y) => Number(y.signal === '征集') - Number(x.signal === '征集'));
+  a.sort((x, y) => Number(y.openInvitation) - Number(x.openInvitation) || Number(y.signal === '征集') - Number(x.signal === '征集'));
   const order = [];
   while (a.length || b.length) order.push(...a.splice(0, 4), ...b.splice(0, 4));
   const picked = new Set(order);

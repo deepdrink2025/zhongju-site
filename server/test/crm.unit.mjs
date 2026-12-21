@@ -1413,3 +1413,44 @@ test('按每批实耗自动收缩核对页数，长正文优先保留预算，�
     assert.equal(run.candidates.items.filter(i=>i.stage==='reserve' && i.reason.includes('Token')).length,120-run.fetched);
   }
 });
+
+test('标讯平台、已成交、摘要征集与大会报道不会占用 A 组有效征集补搜额度', async () => {
+  const policy=channelPolicy(groupProfile.retrieve_prompt,batchDeps.today);
+  const body='甲公司公开征集劳务派遣合作机构。';
+  for (const host of ['www.ygbid.com','www.zchyzb.com','www.zhongcaigou.com','ztgxzb.cn','www.yantai.ygcgfw.com','zc.sdtdfz.com']) {
+    const url='https://'+host+'/news/555.html';
+    const checked=acceptRetrievedLeads([{company:'甲公司',summary:'劳务派遣',source_url:url}],
+      new Map([[url,{text:body,date:batchDeps.today}]]),policy);
+    assert.equal(checked.leads.length,0,host);
+    assert.match(checked.rejected[0],/渠道/);
+  }
+  for (const fact of ['候选成交供应商公示','成交候选供应商公示','单一来源公示','评标结果公示']) {
+    assert.equal(screen(body+fact).leads.length,0,fact);
+  }
+  const rows=[{title:'交流大会成功举办',pageText:body},{title:body,pageText:'会议现场'},
+    {title:body,pageText:body+'已委托乙公司负责招聘。'}, {title:body,pageText:body+'候选成交供应商公示'}];
+  const ranked=rankSearchResults(rows.map((row,i)=>({...row,url:detail+'?id='+i,publish_date:batchDeps.today})),policy);
+  assert.ok(ranked.every(item=>!item.openInvitation));
+  let searches=0;
+  const result=await runRetrieval({retrieve_prompt:groupProfile.retrieve_prompt+' 优先企业官网、公众号和商会。'}, {}, {
+    ...batchDeps, async search() {
+      searches++;
+      return {results:[{url:detail+'?qno='+searches,title:body,pageText:'只有会议介绍。',publish_date:batchDeps.today}]};
+    },
+    async chat(){return resultJson(searches ? {leads:[]} : {A:[], B:[]});},
+  });
+  assert.equal(result.searches,10,result.reason);
+});
+
+test('同一扩产报道的用工标签变化不重复新增，不合并其他企业需求或不同日期的另一篇报道', async () => {
+  const { duplicateDemand } = await import('../src/crm/leads.js');
+  const original={opportunity_group:'B',demand_type:'企业扩产/新产线投产（潜在用工需求）',source_url_key:detail,
+    published_at:new Date('2026-12-20T00:00:00Z'), excerpt:'二期产线投产以来，工厂储能电池订单增长，正加速生产，计划明年初全面达产并完成新车间改造。'};
+  const changed={...original,published_at:'2026-12-20',demand_type:'扩能改造/新车间建设（潜在用工）'};
+  assert.equal(duplicateDemand([original],changed),original);
+  const copy={...changed,source_url_key:detail+'?reprint=1'};
+  assert.equal(duplicateDemand([original],copy),original);
+  for(const patch of [{demand_type:'企业批量直招'}, {opportunity_group:'A'}, {published_at:'2026-12-21'}, {excerpt:'另一个生产车间即将正式投产。'}]){
+    assert.equal(duplicateDemand([original],{...copy,...patch}),undefined);
+  }
+});

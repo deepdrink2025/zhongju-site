@@ -592,11 +592,11 @@ async function executeTool(call, state) {
     const results = [];
     const ranked = rankSearchResults([...pool.values()], state.policy, state.limits.perQuery,
       (row, reason) => { state.searchPages.get(row.url).screenReason = reason; });
-    for (const { row, host, signal, snippet, date, score } of ranked) {
+    for (const { row, host, signal, snippet, date, score, openInvitation } of ranked) {
       const ref = 'S' + (state.searchRefs.size + 1);
       const page = state.searchPages.get(row.url);
       const group = ['征集', '服务需求'].includes(signal) ? 'A' : signal === '待核对' ? call.group : 'B';
-      Object.assign(page, { ref, group, score, signal, query, date: date || page.date });
+      Object.assign(page, { ref, group, score, signal, query, openInvitation, date: date || page.date });
       state.searchRefs.set(ref, page);
       results.push({
         ref, signal, snippet, date,

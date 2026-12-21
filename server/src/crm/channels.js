@@ -23,7 +23,8 @@ const INVITATION = new RegExp(
 );
 const JOB_SITE = /(^|\.)(?:zhaopin|51job|zhipin|liepin|quanzhi|597|jingyuzhipin|qushigong|youjupin|job5156|58)\.(?:com|cn)$|^(?:job|jobs|jiuye|gxjy)\./;
 const JOB_AD = /职位描述|岗位职责|岗位要求|职位要求|任职要求|投递简历|申请职位|薪资待遇|元[\/每]月|月薪|五险一金|招聘简章|校园招聘|招聘信息|直招|普工招聘|招工启事/;
-const BID_SITE = /(?:zhaobiao|zbcg|ebidding|bidcenter|qianlima|chinabidding|cebpubservice)\.|maituobao|yfbzb|乙方宝|知了标讯|招投标|招标(?:与)?采购.{0,5}(?:网|平台)|阳光采购网|招标网|采招网|招标公告|投标邀请书/i;
+const BID_SITE = /(?:zhaobiao|zbcg|ebidding|bidcenter|qianlima|chinabidding|cebpubservice)\.|maituobao|yfbzb|乙方宝|知了标讯|招投标|招标(?:与)?采购.{0,5}(?:网|平台)|采购与招标|阳光采购网|招标网|采招网|招标公告|招标编号|投标邀请书|<\d{4}年标讯>/i;
+const BID_PORTAL = /(?:^|\.)(?:ygbid\.com|ztgxzb\.cn|zchyzb\.com|zhongcaigou\.com|ygcgfw\.com|zc\.sdtdfz\.com)$/i;
 const PUBLIC_SITE = /(^|\.)ccgp[\w-]*\.gov\.cn\b|政府采购|公共资源交易|国有企业采购|国企采购|事业单位采购/;
 const CLOSED = /中标(?:结果|候选人)?(?:公告|公示)|成交(?:结果)?(?:公告|公示)|评标结果公示|已截止|(?:已|定向)委托|派遣单位[:：]|受托单位[:：]/;
 const articleText = text => String(text || '').split(/\n\s*(?:相关推荐|相关公告|相关阅读|上一篇|下一篇)[:：\s]/, 1)[0];
@@ -139,7 +140,7 @@ export function inspectSource(row, policy) {
   const title = String(row.title || '');
   const article = articleText(row.pageText);
   const header = [host, title, row.media, article.slice(0, 120)].join(' ');
-  if ((policy.omitPublic && PUBLIC_SITE.test(header)) || (policy.omitBids && BID_SITE.test(header))) return { reason: '方案排除的采购或招投标渠道' };
+  if ((policy.omitPublic && PUBLIC_SITE.test(header)) || (policy.omitBids && (BID_PORTAL.test(host) || BID_SITE.test(header)))) return { reason: '方案排除的采购或招投标渠道' };
   if (policy.omitInvestment && /(?:园区|开发区|产业园).{0,16}招商(?:公告|推介|引资)/.test(header)) return { reason: '方案排除的园区招商公告' };
 
   const date = publishedDay(row, article);
@@ -165,10 +166,10 @@ function scoreResult(row, policy, reject) {
   const service = SERVICE.test(text);
   const intent = SOLICITATION.test(text);
   const partner = PARTNER.test(text);
-  const cooperation = cooperationSignal(articleText(row.pageText));
+  const evidence = articleText(row.pageText);
+  const cooperation = cooperationSignal(evidence);
   const buyer = cooperation || (service && INVITATION.test(text));
   const employment = employmentSignal(text);
-  const evidence = articleText(row.pageText);
   const bodySignal = employmentSignal(evidence);
   const named = /[\u4e00-\u9fa5]{2,}(?:有限公司|股份公司|集团|电子厂|食品厂|包装厂|制造厂|机械厂)/.test(evidence);
   if (!buyer && !employment && (JOB_SITE.test(host) || JOB_AD.test(text))) return reject('招聘页缺少批量用工、扩展或合作信号');
@@ -190,7 +191,11 @@ function scoreResult(row, policy, reject) {
     || sources.find(s => INVITATION.test(s)) || sources.find(s => SOLICITATION.test(s)) || sources[0] || '';
   const focus = employment && !buyer ? /扩产|投产|产线|直招|招聘|招工|用工缺口|\d+\s*[人名]/ : INVITATION.test(preview) ? INVITATION : SOLICITATION;
   const start = Math.max(0, preview.search(focus) - 36);
-  return { row, host, signal, date: date || undefined, score, snippet: preview.slice(start, start + 120) };
+  // 标题或搜索摘要只能给出线索，不能用它们提前结束 A 组补搜。
+  const openInvitation = cooperation && (!policy.requireDate || recent) &&
+    !/交流大会|活动报道|项目中标|成功举办|劳务分包工程|施工分包/.test(title) &&
+    /寻源|外包需求|服务商|供应商|合作单位|合作机构|用工合作|劳务合作|招聘渠道/.test(evidence);
+  return { row, host, signal, openInvitation, date: date || undefined, score, snippet: preview.slice(start, start + 120) };
 }
 
 // 先取不同站点，再用同站的其他需求补位。优质线索不因同域名（例如公众号）被直接丢弃。
