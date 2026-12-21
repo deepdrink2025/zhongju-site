@@ -68,6 +68,7 @@ function shiftDay(day: string, delta: number) {
 }
 
 type RangeMode = 'day' | 'week' | 'month' | 'custom';
+const HOME_PEOPLE_LIMIT = 8;
 
 function LeadRows({ rows, empty }: { rows: CrmLead[]; empty: string }) {
   if (!rows.length) return <p className="px-4 py-6 text-sm text-slate-400">{empty}</p>;
@@ -112,6 +113,7 @@ export default function CrmHome() {
   const rangeTo = mode === 'day' ? date : to;
   const rangeQuery = `from=${rangeFrom}&to=${rangeTo}`;
   const ranged = rangeFrom !== rangeTo;
+  const previewPeople = people.slice(0, HOME_PEOPLE_LIMIT);
 
   function applyMode(next: RangeMode) {
     const end = today();
@@ -238,21 +240,23 @@ export default function CrmHome() {
       )}
       {data?.role === 'admin' && (
         <>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+          <div className="grid grid-cols-7 gap-3">
             {cards.map(([icon, label, value, warn]) => (
-              <div key={String(label)} className={`rounded-xl bg-white p-4 shadow-sm ${warn ? 'ring-1 ring-red-200' : ''}`}>
-                <div className={`flex items-center gap-2 ${warn ? 'text-red-600' : 'text-ad-600'}`}>
+              <div key={String(label)} className={`rounded-xl bg-white p-3 shadow-sm ${warn ? 'ring-1 ring-red-200' : ''}`}>
+                <div className={`flex items-center gap-1.5 ${warn ? 'text-red-600' : 'text-ad-600'}`}>
                   <StatIcon name={String(icon)} />
-                  <p className="text-xs text-slate-500">{label}</p>
+                  <p className="truncate text-xs text-slate-500">{label}</p>
                 </div>
                 <p className="mt-2 text-2xl font-bold text-slate-900">{value}</p>
               </div>
             ))}
           </div>
           <div className="grid gap-4 lg:grid-cols-[1.4fr_0.8fr]">
-            <section className="rounded-xl bg-white p-4 shadow-sm">
+            <section className="flex flex-col rounded-xl bg-white p-4 shadow-sm">
               <h2 className="mb-2 font-semibold text-slate-900">{ranged ? '区间走势' : '当日走势'}</h2>
-              <TrendChart points={data.trend} />
+              <div className="min-h-0 flex-1">
+                <TrendChart points={data.trend} />
+              </div>
             </section>
             <section className="rounded-xl bg-white p-4 shadow-sm">
               <h2 className="mb-3 font-semibold text-slate-900">当前状态</h2>
@@ -261,7 +265,7 @@ export default function CrmHome() {
           </div>
           <section className="rounded-xl bg-white p-4 shadow-sm">
             <h2 className="mb-1 font-semibold text-slate-900">人员对比</h2>
-            <p className="mb-3 text-xs text-slate-400">认领、跟进、超时退回各排一列。每一列都可以改成从高到低或从低到高。</p>
+            <p className="mb-3 text-xs text-slate-400">认领、跟进、超时退回、已签订合同各排一列。每一列都可以改成从高到低或从低到高。</p>
             <PeopleBars people={people} />
           </section>
           <div className="grid gap-4 lg:grid-cols-2">
@@ -275,7 +279,14 @@ export default function CrmHome() {
             </section>
           </div>
           <section className="overflow-x-auto rounded-xl bg-white shadow-sm">
-            <h2 className="border-b border-slate-100 px-4 py-3 font-semibold">人员明细</h2>
+            <h2 className="border-b border-slate-100 px-4 py-3 font-semibold">
+              人员明细
+              {people.length > HOME_PEOPLE_LIMIT && (
+                <Link className="ml-2 text-sm font-medium text-ad-600" to={`/admin/crm/dynamics?${rangeQuery}`}>
+                  查看全部
+                </Link>
+              )}
+            </h2>
             <table className="w-full min-w-[960px] text-sm">
               <thead>
                 <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
@@ -292,7 +303,7 @@ export default function CrmHome() {
                 </tr>
               </thead>
               <tbody>
-                {people.map((person) => (
+                {previewPeople.map((person) => (
                   <tr key={person.user_id} className="cursor-pointer border-b border-slate-100 hover:bg-slate-50" onClick={() => open(person)}>
                     <td className="px-3 py-3 font-medium">{person.name}</td>
                     <td className="px-3 py-3">{person.claims}</td>

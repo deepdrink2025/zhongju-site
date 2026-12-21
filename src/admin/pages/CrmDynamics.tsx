@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { crmApi } from '../api';
 import CrmNav from '../crm/CrmNav';
 import { fmtTime } from '../crmTypes';
@@ -30,39 +30,66 @@ function today() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
 }
 
+function readDay(value: string | null, fallback: string) {
+  return value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : fallback;
+}
+
 export default function CrmDynamics() {
-  const [date, setDate] = useState(today);
+  const [params, setParams] = useSearchParams();
+  const fallback = today();
+  const from = readDay(params.get('from') || params.get('date'), fallback);
+  const to = readDay(params.get('to') || params.get('date'), from);
+  const rangeQuery = `from=${from}&to=${to}`;
+  const ranged = from !== to;
   const [people, setPeople] = useState<Person[]>([]);
   const [picked, setPicked] = useState<Person | null>(null);
   const [events, setEvents] = useState<EventRow[]>([]);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    crmApi<{ people: Person[] }>(`/dynamics?date=${date}`)
+    const controller = new AbortController();
+    crmApi<{ people: Person[] }>(`/dynamics?${rangeQuery}`, { signal: controller.signal })
       .then((d) => {
+        if (controller.signal.aborted) return;
         setPeople(d.people);
+        setPicked(null);
+        setEvents([]);
         setError('');
       })
-      .catch((e) => setError((e as Error).message));
-  }, [date]);
+      .catch((e) => {
+        if (!controller.signal.aborted) setError((e as Error).message);
+      });
+    return () => controller.abort();
+  }, [rangeQuery]);
 
   async function open(person: Person) {
     setPicked(person);
     try {
-      const d = await crmApi<{ events: EventRow[] }>(`/dynamics/${person.user_id}?date=${date}`);
+      const d = await crmApi<{ events: EventRow[] }>(`/dynamics/${person.user_id}?${rangeQuery}`);
       setEvents(d.events);
     } catch (e) {
       setError((e as Error).message);
     }
   }
 
+  function setRange(nextFrom: string, nextTo: string) {
+    setParams({ from: nextFrom, to: nextTo });
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-xl font-bold text-slate-900">人员动态</h1>
+        <h1 className="text-xl font-bold text-slate-900">人员明细</h1>
         <CrmNav />
       </div>
-      <input className="input max-w-[12rem]" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+      <div className="flex flex-wrap items-center gap-2">
+        <input className="input max-w-[12rem]" type="date" value={from} onChange={(e) => setRange(e.target.value, to < e.target.value ? e.target.value : to)} />
+        <span className="text-sm text-slate-400">至</span>
+        <input className="input max-w-[12rem]" type="date" value={to} onChange={(e) => setRange(from > e.target.value ? e.target.value : from, e.target.value)} />
+        <Link to="/admin/crm" className="text-sm text-slate-500 hover:underline">
+          返回总览
+        </Link>
+      </div>
       {error && <p className="text-sm text-red-600">{error}</p>}
       <div className="overflow-x-auto rounded-xl bg-white shadow-sm">
         <table className="w-full min-w-[960px] text-sm">
@@ -108,7 +135,7 @@ export default function CrmDynamics() {
       {picked && (
         <section className="rounded-xl bg-white p-4 shadow-sm">
           <h2 className="font-semibold">
-            {picked.name} · {date}
+            {picked.name} · {ranged ? `${from} 至 ${to}` : from}
           </h2>
           <ul className="mt-3 space-y-2 text-sm">
             {events.map((event, index) => (
@@ -120,7 +147,7 @@ export default function CrmDynamics() {
                 <span className="ml-2 text-slate-600">{event.text}</span>
               </li>
             ))}
-            {!events.length && <li className="text-slate-400">这一天没有动作</li>}
+            {!events.length && <li className="text-slate-400">{ranged ? '这个区间没有动作' : '这一天没有动作'}</li>}
           </ul>
         </section>
       )}

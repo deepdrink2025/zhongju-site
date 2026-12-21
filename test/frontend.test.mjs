@@ -199,6 +199,7 @@ test('后台各页面模块可加载（统一后台路由齐全）', async () =>
     '/src/admin/pages/CrmFetch.tsx',
     '/src/admin/pages/CrmMine.tsx',
     '/src/admin/pages/CrmRules.tsx',
+    '/src/admin/pages/CrmDynamics.tsx',
 
     '/src/admin/components/Layout.tsx',
     '/src/admin/components/ContractForm.tsx',

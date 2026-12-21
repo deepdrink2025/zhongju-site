@@ -19,6 +19,7 @@ interface PersonBar {
   claims: number;
   followups: number;
   timeouts: number;
+  signed: number;
 }
 
 const SERIES = [
@@ -76,7 +77,7 @@ function trendLabels(count: number) {
 export function TrendChart({ points }: { points: TrendPoint[] }) {
   const [hover, setHover] = useState<number | null>(null);
   const width = 640;
-  const height = 228;
+  const height = 340;
   const pad = { top: 18, right: 18, bottom: 34, left: 32 };
   const max = Math.max(1, ...points.flatMap((point) => [point.inflow, point.claims, point.followups]));
   const innerW = width - pad.left - pad.right;
@@ -101,11 +102,12 @@ export function TrendChart({ points }: { points: TrendPoint[] }) {
   if (!points.length) return <p className="text-sm text-slate-400">还没有走势</p>;
 
   return (
-    <div>
-      <div className="relative">
+    <div className="flex h-full min-h-[20rem] flex-col">
+      <div className="relative min-h-0 flex-1">
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          className="h-60 w-full"
+          preserveAspectRatio="none"
+          className="absolute inset-0 h-full w-full"
           role="img"
           aria-label="区间内每日新入库、认领和跟进"
           onMouseMove={move}
@@ -165,7 +167,7 @@ export function TrendChart({ points }: { points: TrendPoint[] }) {
           </div>
         )}
       </div>
-      <div className="flex flex-wrap gap-4 px-1 text-xs text-slate-600">
+      <div className="mt-2 flex flex-wrap gap-4 px-1 text-xs text-slate-600">
         {SERIES.map((series) => (
           <span key={series.key} className="inline-flex items-center gap-1.5">
             <span className="inline-block h-2 w-2 rounded-full" style={{ background: series.color }} />
@@ -214,6 +216,7 @@ const PEOPLE_METRICS = [
   { key: 'claims' as const, label: '认领', bar: 'bg-emerald-600' },
   { key: 'followups' as const, label: '跟进', bar: 'bg-blue-600' },
   { key: 'timeouts' as const, label: '超时退回', bar: 'bg-red-600' },
+  { key: 'signed' as const, label: '已签订合同', bar: 'bg-teal-700' },
 ];
 
 type PeopleMetric = (typeof PEOPLE_METRICS)[number]['key'];
@@ -224,10 +227,11 @@ export function PeopleBars({ people }: { people: PersonBar[] }) {
     claims: 'desc',
     followups: 'desc',
     timeouts: 'desc',
+    signed: 'desc',
   });
   if (!people.length) return <p className="text-sm text-slate-400">还没有可对比的人员</p>;
   return (
-    <div className="grid gap-5 lg:grid-cols-3">
+    <div className="grid gap-5 lg:grid-cols-2 xl:grid-cols-4">
       {PEOPLE_METRICS.map((metric) => {
         const dir = dirs[metric.key];
         const ranked = [...people].sort((a, b) => {
@@ -259,7 +263,7 @@ export function PeopleBars({ people }: { people: PersonBar[] }) {
                 </button>
               </div>
             </div>
-            <ul className="max-h-64 space-y-2.5 overflow-y-auto pr-1">
+            <ul className="space-y-2.5">
               {ranked.map((person, index) => (
                 <li key={person.user_id ?? person.name} className="grid grid-cols-[1.25rem_4.5rem_1fr_1.75rem] items-center gap-2">
                   <span className="text-xs text-slate-400">{index + 1}</span>

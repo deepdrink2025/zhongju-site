@@ -27,6 +27,7 @@ const CrmLeads = lazy(() => import('./admin/pages/CrmLeads'));
 const CrmReview = lazy(() => import('./admin/pages/CrmReview'));
 const CrmFetch = lazy(() => import('./admin/pages/CrmFetch'));
 const CrmRules = lazy(() => import('./admin/pages/CrmRules'));
+const CrmDynamics = lazy(() => import('./admin/pages/CrmDynamics'));
 
 /** 公开报名页：不走后台布局、不需要登录（转发出去的人没有账号） */
 function SignupRoute() {
@@ -228,7 +229,14 @@ export default function App() {
             </Protected>
           }
         />
-        <Route path="/admin/crm/dynamics" element={<Navigate to="/admin/crm" replace />} />
+        <Route
+          path="/admin/crm/dynamics"
+          element={
+            <Protected roles={['admin']}>
+              <CrmDynamics />
+            </Protected>
+          }
+        />
         <Route
           path="/admin/*"
           element={
