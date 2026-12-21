@@ -44,6 +44,17 @@ function directoryContent(text) {
 const PROVIDER = /(?:人力(?:资源)?|人才服务|劳务|呼叫中心|外包|BPO)(?:派遣|管理|服务|咨询|科技|开发|外包|集团|股份|有限|责任|分|\([^)]+\)){0,6}(?:公司|集团)/i;
 const PROVIDERS = new RegExp(PROVIDER, 'gi');
 const HIRING = /(?<!代理|委托)招聘(?!代理|外包|服务)|招工|直招|招录|诚聘|急聘|急招|诚招|招募员工|招收|应聘|简历|薪资|月薪/;
+// 同一套页面判断用于分配开页名额与正式校验，不允许搜索页、列表页充当详情。
+export function directorySource(url, text, title = '') {
+  return directoryUrl(url) || directoryContent(text) || directoryContent(title);
+}
+
+export function peerHiringTitle(title) {
+  const header = compact(title);
+  return PROVIDER.test(header) && HIRING.test(header)
+    && !/转发|转载|代发信息|征集|遴选|招募服务商|采购公告|寻源公告/.test(header);
+}
+
 const RESULT = /(?:(?:中标|成交|中选|入围|定标|废标|流标|终止|合同签订|合同)(?:候选人)?|结果|单一来源采购)(?:公告|公示)(?!发布后|发布之日|将于|将在)/;
 const AWARDED = /(?:中标|成交|中选|入围)(?:人|单位|供应商|服务商)(?:名称)?[:为]|(?:承办方|服务商|供应商|承办单位)已(?:确定|选定)|已(?:经)?(?:中标|成交|签约|确定(?:了)?(?:承办方|服务商|供应商))/;
 const ENDED = /(?:报名|投标|采购|招标|项目)(?:时间)?已(?:经)?(?:截止|结束|终止)/;
@@ -99,8 +110,8 @@ function isAgent(body, company) {
 }
 
 // 数字要指向本次用工。公司现有人数、工资、日期和产品产能不能单独证明招聘规模。
-const EXPANSION = /扩产|扩建(?:新?厂|车间|生产线|产线|项目)|扩大(?:生产|产能|经营|业务|规模)|(?:业务|生产|产能|规模)(?:扩张|扩展|扩大|扩充)|扩展(?:业务|生产规模)|(?:新增|新建|增设|新上|扩增|新开|引进)(?:了)?[一二三四五六七八九两十百\d]*条?(?:自动化|智能|全自动|智能化)?(?:生产|产|装配|加工|制造|流水)线|(?:新厂|工厂|车间|厂区|项目|基地|产线|生产线|公司).{0,24}(?:正式|即将|建成|试)?投产|正式投产|建成投产|试投产/;
-const RECRUIT = /直招|招工|急招|招聘|招收|诚聘|急聘|诚招|招募|招录|用工缺口|用工需求|缺工|需招|招用|招普工|招操作工|岗位缺口|招[\u4e00-\u9fa5]{0,6}工/;
+const EXPANSION = /扩产|扩能|增资扩建|新增产能|产能扩建|扩建(?:新?厂|车间|生产线|产线|项目)|扩大(?:生产|产能|经营|业务|规模)|(?:业务|生产|产能|规模)(?:扩张|扩展|扩大|扩充)|扩展(?:业务|生产规模)|(?:新增|新建|增设|新上|扩增|新开|引进)(?:了)?[一二三四五六七八九两十百\d]*条?(?:自动化|智能|全自动|智能化)?(?:生产|产|装配|加工|制造|流水)线|(?:新厂|工厂|车间|厂区|项目|基地|产线|生产线|公司).{0,24}(?:正式|即将|建成|试)?投产|正式投产|建成投产|试投产|(?:新厂|新建.{0,10}生产线|二期项目).{0,12}(?:投运|投用|投产|试生产)/;
+const RECRUIT = /直招|招工|急招|即日入职|入职安排|安排入职|这几天入职|招聘|招收|诚聘|急聘|诚招|招募|招录|用工缺口|用工需求|缺工|需招|招用|招普工|招操作工|岗位缺口|招[\u4e00-\u9fa5]{0,6}工/;
 const HEADCOUNT = /(?<![\d.])(\d{1,5}|[一二三四五六七八九两十百千]+)(?:余|多|左右|以上|\+)?(?:人(?!民币|次|工|力)|名|位)/g;
 
 // 仅判断是否达到十人，不对外推断公告的具体招聘人数。
@@ -134,7 +145,7 @@ export function employmentSignal(raw) {
 function companyDemand(article, company) {
   const lines = article.split(/[\r\n。；]+/).map(compact).filter(Boolean);
   const other = /(?:公司|集团|学校|医院|合作社|事务所|研究院)/;
-  return lines.flatMap((line, index) => {
+  const sections = lines.flatMap((line, index) => {
     const start = line.indexOf(company);
     if (start < 0) return [];
     const own = line.slice(start + company.length);
@@ -146,6 +157,16 @@ function companyDemand(article, company) {
     }
     return [parts.join('。')];
   });
+  // 职位详情常先列招聘人数，后列公司和地址。只在唯一雇主、单个岗位且有明确人数栏时向前取证。
+  const page = compact(article);
+  const rest = page.replaceAll(company, '').replace(/公司(?:地址|介绍|名称|信息|简介|规模|福利|详情|主页|环境|性质)|本公司|我公司/g, '');
+  const counts = [...page.matchAll(/(?:招聘|招工|需求)人数[:为]?\d{1,5}[人名]/g)];
+  if (counts.length === 1 && !other.test(rest) && !/(?:[\u4e00-\u9fa5]{2,}(?:食品厂|加工厂|制造厂)|其他职位|相似职位)/.test(rest)) {
+    const at = page.indexOf(company);
+    const count = counts[0];
+    if (at >= 0 && Math.abs(at - count.index) <= 1200) sections.push(count[0]);
+  }
+  return sections;
 }
 
 const INTERMEDIARY = /(?:中介|职介|劳务中介|人力资源机构|招聘代理)(?:渠道|平台)?(?:发布|转发|转载|代发|推荐|信息)|(?:转发|转载|代发).{0,15}(?:中介|人力资源公司)|(?:人力资源|劳务|人力)(?:服务|有限|责任|管理|咨询)*公司(?:仅|代为)?(?:转载|转发|代发|发布信息)/;
@@ -153,7 +174,7 @@ const INTERMEDIARY = /(?:中介|职介|劳务中介|人力资源机构|招聘代
 /** 分类只认本次详情正文。模型字段可触发降权或否决，不能自行决定分组。 */
 export function classifyOpportunity(lead, { text, title = '' }) {
   const article = text.split(/\n\s*(?:相关推荐|相关公告|相关阅读|上一篇|下一篇)[:：\s]/, 1)[0];
-  if (directoryUrl(lead.source_url_key) || directoryContent(article) || directoryContent(title)) {
+  if (directorySource(lead.source_url_key, article, title)) {
     return { reason: '来源是列表页或搜索页，缺少公告详情页' };
   }
   const body = compact(article);
@@ -167,7 +188,8 @@ export function classifyOpportunity(lead, { text, title = '' }) {
   const intermediary = lead.intermediary === true || INTERMEDIARY.test(body + '。' + extra)
     || (PROVIDER.test(body) && /转发|转载|代发/.test(body));
   const peerPoster = /发布(?:单位|公司|主体)[:为是]*[^,。]{0,32}(?:人力资源|劳务|外包|呼叫中心)[^,。]{0,16}公司/.test(body);
-  if ((PROVIDER.test(company) || (peerPoster && !/转发|转载|代发信息/.test(body))) && HIRING.test(body + extra)) {
+  const ownAd = PROVIDER.test(company) || (peerPoster && !/转发|转载|代发信息/.test(body));
+  if (peerHiringTitle(title) || (ownAd && HIRING.test(body + extra))) {
     return { reason: '人力、劳务或外包公司的招聘广告' };
   }
   const parts = clauses(body);

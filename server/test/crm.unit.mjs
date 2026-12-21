@@ -1133,3 +1133,30 @@ test('同一页面经过搜索之外的入口仍执行方案明确的日期和�
     assert.equal(result.filtered,1);
   }
 });
+
+test('具名单位与园区分列且详情只列一次招聘人数时可降权核对，不能猜测单位名称或使用别家人数', () => {
+  const text = '直招分拣员\n招聘人数 10人\n公司地址：临城物流园4号库甲方快递\n甲方快递直招';
+  const result = screen(text,{ company:'甲方快递（临城物流园）',summary:'分拣员直招',excerpt:'招聘人数 10人' });
+  assert.equal(result.leads[0]?.company, '甲方快递');
+  assert.equal(result.leads[0].region, '临城物流园');
+  assert.equal(result.leads[0].opportunity_group, 'B');
+  assert.equal(result.leads[0].needs_review, true);
+  for (const company of ['甲方快递（其他园区）','甲方快递（乙人力公司）','北城甲方快递','另一家快递']) {
+    assert.equal(screen(text,{company}).leads.length,0,company);
+  }
+  assert.equal(screen('乙公司招聘人数15人。甲公司仅招聘2人。').leads.length,0);
+  assert.equal(screen('甲公司招聘人数5人。乙公司招聘人数20人。').leads.length,0);
+  assert.equal(screen('甲公司招聘人数30人。发布单位：乙劳务有限公司。').leads.length,0);
+  assert.equal(screen('甲公司招聘人数30人。发布单位：乙劳务有限公司，仅转发。').leads[0]?.intermediary,true);
+});
+
+test('初筛剔除列表和明确的同行招聘标题，保留具名企业详情和转发', () => {
+  const rows=[
+    { url: 'https://example.org/search?wd=招聘', title:'甲公司直招包装工20名' },
+    { url: 'https://example.org/notice/2', title:'乙劳务有限公司招聘操作工50人' },
+    { url: 'https://example.org/notice/3', title:'中介转发 甲公司招聘操作工50人' },
+    { url: 'https://example.org/notice/4', title:'甲公司正式投产',pageText:'甲食品有限公司新增生产线并正式投产。' },
+  ];
+  const picks=rankSearchResults(rows,channelPolicy('近5天内发布','2026-12-21'));
+  assert.deepEqual(picks.map(p=>p.row),[rows[3],rows[2]]);
+});

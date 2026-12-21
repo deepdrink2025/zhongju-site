@@ -42,6 +42,7 @@ export const DEFAULT_RETRIEVE_PROMPT = `执行"每日商机简报"任务（客�
 const MAX_TURNS = 16;
 const MAX_SEARCHES = 10;
 const TOKEN_TARGET = 120_000;
+const SUMMARY_RESERVE = 8_000;
 export const MAX_PAGES = 18;
 const MAX_LEADS = 40;
 
@@ -172,13 +173,27 @@ function retrievalReady(state) {
   return state.fetched > 0 || state.searches > 0;
 }
 
+// 有时模型把已写在另一栏的园区、门店地址附在企业名后。只移除能在同一正文核对的地点后缀，转人工复核。
+// 不允许模糊匹配、添加地名或随意截短企业名称。
+function splitLocation(lead, text) {
+  const name = lead.company.normalize('NFKC').trim();
+  const match = /^(.{2,}(?:公司|集团|厂|快递|物流|超市|商场|酒店))\(([^()]{2,36}(?:园区|物流园|工业园|开发区|门店|分店|厂区|基地))\)$/.exec(name);
+  if (!match || /人力|劳务|外包|代招|委托/.test(match[2])) return lead;
+  const body = normalizeCompany(text);
+  const key = normalizeCompany(match[1]);
+  if (body.includes(lead.company_key) || !body.includes(key) || !body.includes(normalizeCompany(match[2]))) return lead;
+  return { ...lead, company: match[1], company_key: key, region: lead.region || match[2], needs_review: true };
+}
+
 /** @param {Map<string, {text: string, title?: string}>} opened 本次核对过的页面，按最终 URL 索引。 */
 export function acceptRetrievedLeads(rows, opened, policy) {
   const leads = [];
   const rejected = [];
   let filtered = 0;
   for (const row of Array.isArray(rows) ? rows : []) {
-    const lead = normalizeExtracted(row, '');
+    const rawLead = normalizeExtracted(row, '');
+    const page = opened.get(rawLead.source_url_key);
+    const lead = page?.text ? splitLocation(rawLead, page.text) : rawLead;
     if (!lead.company_key || !lead.summary || String(row.company).trim().length > 200) {
       rejected.push('有一条结果的单位或需求摘要不合要求');
       continue;
@@ -187,7 +202,6 @@ export function acceptRetrievedLeads(rows, opened, policy) {
       rejected.push(`${lead.company} 是客户公司，不是检索对象`);
       continue;
     }
-    const page = opened.get(lead.source_url_key);
     if (lead.source_url_key.length > 500 || !lead.source_url_key || !page?.text) {
       rejected.push(`${lead.company} 的来源网址不是本次打开过的页面`);
       continue;
@@ -284,16 +298,23 @@ const EXCLUSIONS = ['超过时效', '发布日期不明', '区域不符', '渠�
 
 // 只压缩对话副本。保留标题、需求和联系方式附近的原句，证据核验仍查 opened。
 function pageExcerpt(text) {
-  const spans = [[0, 320]];
-  for (const term of [SOLICITATION, /扩产|投产|产线|业务扩展|扩大生产|招工|直招|\d+\s*[人名]/, /委托|受托|派遣单位|招聘单位|中标|成交/, /预算|截止|报名时间/,
+  const spans = [[0, 260]];
+  for (const term of [SOLICITATION, /扩产|投产|产线|业务扩展|扩大生产|招工|直招/,
+    /(?:招聘|招工|需求)人数|\d{2,}\s*[人名]/, /有限公司|股份公司|公司名称|公司地址|用人单位|企业名称/, /委托|受托|派遣单位|招聘单位|中标|成交/, /预算|截止|报名时间/,
     /联系电话|联系方式|1[3-9]\d{9}/, /发布日期|发布时间|20\d\d[-年.]/, /公司|外包|派遣|招聘/]) {
     for (const { index: at } of text.matchAll(new RegExp(term, 'g'))) {
       if (spans.some(([a, b]) => at >= a && at + 50 <= b)) continue;
-      spans.push([Math.max(0, at - 80), at + 120]);
+      spans.push([Math.max(0, at - 60), at + 90]);
       break;
     }
   }
-  return spans.sort(([a], [b]) => a - b).map(([start, end]) => text.slice(start, end)).join('\n…\n');
+  const merged = [];
+  for (const [start, end] of spans.sort(([a], [b]) => a - b)) {
+    const last = merged.at(-1);
+    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+    else merged.push([start, end]);
+  }
+  return merged.map(([start, end]) => text.slice(start, end)).join('\n…\n');
 }
 
 export async function runRetrieval(profile, plan, deps) {
@@ -329,10 +350,10 @@ export async function runRetrieval(profile, plan, deps) {
         `自动入库置信度门槛：${DEFAULT_CONFIDENCE_THRESHOLD}`,
         `必须先打开的公开网址：${(plan.urls || []).map((item) => item.url).join(' ') || '无'}`,
         '请严格按上面的检索提示词搜索和核对。先找外部企业的公开需求，再核对页面，最后才查库。',
-        '首批至少2个A组词、3个B组词，分别搜供应商合作、企业直招和扩产投产。优先挑近期具名企业详情。遵守方案的渠道排除条件。B组不能因未提出外包而遗漏。',
-        `最多搜索 ${MAX_SEARCHES} 次、打开 ${MAX_PAGES} 页。每轮批量提交 3 至 5 个不同搜索词，覆盖方案的重点区域。及时成批核对相关详情，优先核对 6 至 12 个不同来源。候选不足时更换搜索词和渠道补搜，不为凑数打开无关页。`,
+        '首批至少2个A组词、3个B组词，分别搜供应商合作、企业直招和扩产投产。优先挑近期具名企业简章与投产新闻。招聘时搜索岗位和企业全称，不指定虚构的招聘人数。遵守方案的渠道排除条件。B组不能因未提出外包而遗漏。',
+        `最多搜索 ${MAX_SEARCHES} 次、打开 ${MAX_PAGES} 页。每轮批量提交 3 至 5 个不同搜索词，每轮批量打开 4 至 6 个详情，覆盖方案的重点区域。及时成批核对相关详情，优先核对 6 至 12 个不同来源。候选不足时更换搜索词和渠道补搜，不为凑数打开无关页。`,
         '用搜索结果的 ref 作 open_page 的 url 参数。旧搜索结果只保留编号和标题，旧长页面只显示摘录。source_url 必须填打开后返回的完整网址。排除项只汇总原因，不逐条列举。只统计实际打开过的页面。',
-        '每家单位单独核对，excerpt 摘录包含企业、人数或业务需求的原句，published_at 按 YYYY-MM-DD 填写。联系人、电话、微信只能取自同一条公告段落或表格行，无法确认归属时留空。',
+        'company 必须逐字复制正文出现的单位全称或具名厂名，不得自行补写城市前缀、括号、园区地址或推测全称。地点单填 region。excerpt 只摘一段连续原句，不拼接、不加省略号。published_at 填 YYYY-MM-DD。联系人、电话、微信只能取自同一条公告段落或表格行，无法确认归属时留空。',
         `运行统计、查库和入库状态由系统记录，无须复述。服务端按原文分组，briefing 无需重复列举企业。重复需求照常交回，由系统统一查重，不必逐个调用查库工具。无合格商机时 briefing 仅从以下原因中选择实际遇到的项，用顿号分隔。可选项为${EXCLUSIONS.join('、')}。`,
       ].join('\n'),
     },
@@ -355,7 +376,7 @@ export async function runRetrieval(profile, plan, deps) {
     const original = message(body);
     messages.push(original);
     if (body.text?.length > 1250) {
-      excerpts.set(original, message({ url: body.url, text: pageExcerpt(state.opened.get(body.url).text), truncated: true }));
+      excerpts.set(original, message({ url: body.url, date: body.date, text: pageExcerpt(state.opened.get(body.url).text), truncated: true }));
     }
   }
   const progress = stage => deps.onProgress?.({
@@ -380,7 +401,7 @@ export async function runRetrieval(profile, plan, deps) {
   let lastTokens = 0;
   for (let turn = 0; turn < MAX_TURNS || retrySummary; turn += 1) {
     // 按接口返回的实际用量估算再探索一轮和最终汇总的开销，优先保证有正文可核验。
-    const nearBudget = spent + 2 * Math.max(lastTokens, 12_000) >= TOKEN_TARGET;
+    const nearBudget = spent + 2 * Math.max(lastTokens, 12_000) + SUMMARY_RESERVE >= TOKEN_TARGET;
     const finalize = (nearBudget && (state.fetched > 0 || !state.searchHits)) || retrySummary
       || turn === MAX_TURNS - 1 || state.attempted >= MAX_PAGES || stalledTurns >= 2;
     if (finalize) {
@@ -572,8 +593,8 @@ async function executeTool(call, state) {
       state.opened.set(key, { text, title: String(page.title || cached?.title || '').slice(0, 300),
         media: cached?.media, date: cached?.date });
       state.fetched++;
-      const visible = text.length > 4700 ? text.slice(0, 3100) + '\n…\n' + pageExcerpt(text.slice(3100)) : text;
-      return { counted: true, body: { url: key, text: visible, date: cached?.date || undefined, truncated: text.length > 4700 } };
+      const visible = text.length > 3600 ? text.slice(0, 2000) + '\n…\n' + pageExcerpt(text.slice(2000)) : text;
+      return { counted: true, body: { url: key, text: visible, date: cached?.date || undefined, truncated: text.length > 3600 } };
     } catch (e) {
       state.failedPages.add(pageId);
       const reason = e.message || '页面打开失败';

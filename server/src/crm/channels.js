@@ -1,4 +1,4 @@
-import { employmentSignal } from './opportunity.js';
+import { directorySource, employmentSignal, peerHiringTitle } from './opportunity.js';
 import { shanghaiParts } from './rules.js';
 
 /** 搜索阶段分配详情页名额。排序信号不代替打开原文和入库时的商机核验。 */
@@ -7,8 +7,8 @@ const RESULTS_PER_QUERY = 6;
 
 export const CHANNEL_GUIDE = [
   '先按方案的地域、时效和排除渠道分组搜。首批同时搜索两组，A组搜企业官网、官方公众号的服务商招募、外包合作、劳务派遣寻源。B组搜本地招聘公众号、地方直聘站、企业招聘详情、项目投产新闻。只用允许的来源。',
-  '每个词仅用一个地名配一个场景，如“生产线外包 供应商招募”“食品厂 直招 普工 50人”“工厂 扩产 招聘 操作工”“新生产线 正式投产”。可用 site:mp.weixin.qq.com。服务端自动加日期条件，不必重复写日期。',
-  '优先核对标为征集、批量直招或扩产投产的详情。首批两组各选若干，后续优先补搜结果较少的一组，换城市和业务。未明确寻找服务商不影响B组。核实单位、发布日期、区域、是否已委托及报名时限。',
+  '每个词仅用一个地名配一个场景，如“生产线外包 供应商招募”“有限公司 招聘简章 操作工”“制造企业 扩产 招聘”“新生产线 正式投产”。可用 site:mp.weixin.qq.com。服务端自动加日期条件，不必重复写日期。',
+  '优先核对标为征集、批量直招或扩产投产的详情。首批两组各选若干，后续优先补搜结果较少的一组，换城市和业务，同时覆盖地方企业新闻与官网招聘简章。未明确寻找服务商不影响B组。核实单位、发布日期、区域、是否已委托及报名时限。',
 ].join('');
 
 const SERVICE = /外包|劳务|派遣|人力资源|用工|代招|代理招聘|招聘服务|人事托管|呼叫中心/;
@@ -109,7 +109,8 @@ export function inspectSource(row, policy) {
 
 function scoreResult(row, policy) {
   const { reason, host, title, date, dated, recent } = inspectSource(row, policy);
-  if (reason || CLOSED.test(title)) return null;
+  if (reason || CLOSED.test(title) || peerHiringTitle(title)
+      || directorySource(row.url, articleText(row.pageText), title)) return null;
 
   const sources = [...new Set([row.content, row.snippet, row.pageText].filter(Boolean))]
     .map(s => articleText(s).replace(/\s+/g, ' ').trim());
@@ -119,16 +120,21 @@ function scoreResult(row, policy) {
   const partner = PARTNER.test(text);
   const buyer = service && INVITATION.test(text);
   const employment = employmentSignal(text);
+  const evidence = articleText(row.pageText);
+  const bodySignal = employmentSignal(evidence);
+  const named = /[\u4e00-\u9fa5]{2,}(?:有限公司|股份公司|集团|电子厂|食品厂|包装厂|制造厂|机械厂)/.test(evidence);
   if (!buyer && !employment && (JOB_SITE.test(host) || JOB_AD.test(text))) return null;
 
   const signal = buyer ? '征集' : employment || (service && (partner || intent) ? '服务需求' : '待核对');
   const quality = Math.min(3, Math.max(0, Number(row.rerank_score) || 0))
     + Math.min(4, Math.max(0, Number(row.authority) || 0)) / 2;
-  const score = quality + (buyer ? 12 : employment ? 18 : 0) + (service ? 4 : 0) + (partner ? 2 : 0) + (intent ? 2 : 0)
+  const score = quality + (named ? 4 : 0) + (bodySignal || INVITATION.test(evidence) ? 5 : 0)
+    + (buyer ? 12 : employment ? 18 : 0) + (service ? 4 : 0) + (partner ? 2 : 0) + (intent ? 2 : 0)
     + (recent ? 6 : dated ? -10 : 0) + (row.pageText ? 1 : 0)
     + (SOLICITATION.test(title) ? 3 : 0) - (CLOSED.test(text) ? 8 : 0)
     - (/中介转发|中介代发|中介发布/.test(text) ? 3 : 0);
-  const preview = sources.find(s => INVITATION.test(s)) || sources.find(s => SOLICITATION.test(s)) || sources[0] || '';
+  const preview = (bodySignal && !buyer ? evidence.replace(/\s+/g, ' ') : '')
+    || sources.find(s => INVITATION.test(s)) || sources.find(s => SOLICITATION.test(s)) || sources[0] || '';
   const focus = employment && !buyer ? /扩产|投产|产线|直招|招聘|招工|用工缺口|\d+\s*[人名]/ : INVITATION.test(preview) ? INVITATION : SOLICITATION;
   const start = Math.max(0, preview.search(focus) - 36);
   return { row, host, signal, date: date || undefined, score, snippet: preview.slice(start, start + 120) };
