@@ -36,6 +36,21 @@ const EXPANSION_TYPE = /扩产|扩能|扩容|扩建|新增产能|新产线|投�
 const quote = text => String(text || '').normalize('NFKC').replace(/\s+/g, '');
 const publishedDay = value => value instanceof Date ? value.toISOString().slice(0, 10) : String(value || '').slice(0, 10);
 
+// 同一项目的摘录可能省略中间介绍。短版必须保留具体项目句，且各段在长版中按顺序逐字出现。
+function sameProjectExcerpt(a, b) {
+  const [shorter, longer] = a.length <= b.length ? [a, b] : [b, a];
+  const fragments = shorter.split(/\.{3,}/).filter(Boolean);
+  if (fragments.join('').length < 36 ||
+      !fragments.some(s => s.length >= 18 && /项目|产线|生产线|车间|厂区/.test(s))) return false;
+  let start = 0;
+  for (const text of fragments) {
+    const index = longer.indexOf(text, start);
+    if (index < 0) return false;
+    start = index + text.length;
+  }
+  return true;
+}
+
 export function duplicateDemand(hits, { phone_key, source_url_key, summary, demand_type, excerpt, published_at }) {
   return hits.find(row => {
     // 同一企业可有多个需求。公告页或前台电话相同也不能覆盖明确不同的需求类型。
@@ -43,9 +58,10 @@ export function duplicateDemand(hits, { phone_key, source_url_key, summary, dema
     // 同一扩产新闻的模型分类措辞可能不同。跨来源仅在同日且长段原文一致时合并转载。
     if (excerpt && row.excerpt &&
         EXPANSION_TYPE.test(demand_type) && EXPANSION_TYPE.test(row.demand_type)) {
-      const evidence = quote(excerpt);
-      if (evidence.length >= 20 && evidence === quote(row.excerpt) && (sameSource ||
-          (evidence.length >= 40 && published_at && publishedDay(published_at) === publishedDay(row.published_at)))) return true;
+      const evidence = quote(excerpt), prior = quote(row.excerpt);
+      const sameDay = published_at && publishedDay(published_at) === publishedDay(row.published_at);
+      if (evidence.length >= 20 && evidence === prior && (sameSource || (evidence.length >= 40 && sameDay))) return true;
+      if (sameSource && sameDay && sameProjectExcerpt(evidence, prior)) return true;
     }
     if (demand_type && row.demand_type && demand_type !== row.demand_type) return false;
     if (sameSource) return true;

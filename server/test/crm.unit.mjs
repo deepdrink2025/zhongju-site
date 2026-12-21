@@ -1473,3 +1473,18 @@ test('同一扩产报道的用工标签变化不重复新增，不合并其他�
     assert.equal(duplicateDemand([original],{...copy,...patch}),undefined);
   }
 });
+
+test('同一来源同日扩产报道的长短摘录合并，项目、日期、来源或业务不同则保留', async () => {
+  const { duplicateDemand } = await import('../src/crm/leads.js');
+  const original = { source_url_key: detail, published_at: '2026-12-21', demand_type: '企业扩产/新增产能',
+    excerpt: '12月18日，甲集团3万吨/年电子材料项目启动施工。……该项目是产业集群的重要支撑项目，是在现有产能基础上的扩容工程……项目计划于2027年7月投产。' };
+  const shorter = { ...original, demand_type: '潜在用工（扩产投产）',
+    excerpt: '12月18日，甲集团3万吨/年电子材料项目启动施工。……是在现有产能基础上的扩容工程……项目计划于2027年7月投产。' };
+  assert.equal(duplicateDemand([original], shorter), original);
+  assert.equal(duplicateDemand([shorter], original), shorter);
+  for (const patch of [
+    {source_url_key: detail + '?different=1'}, {published_at:'2026-12-20'}, {demand_type:'企业批量直招'},
+    {excerpt:shorter.excerpt.replace('电子材料','塑料制品')}, {excerpt:shorter.excerpt.replace('7月','9月')},
+    {excerpt:shorter.excerpt.split('……').reverse().join('……')}, {excerpt:'项目计划于2027年7月投产。'},
+  ]) assert.equal(duplicateDemand([original], {...shorter, ...patch}), undefined);
+});
