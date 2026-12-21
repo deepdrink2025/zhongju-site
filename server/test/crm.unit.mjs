@@ -1150,6 +1150,26 @@ test('具名单位与园区分列且详情只列一次招聘人数时可降权�
   assert.equal(screen('甲公司招聘人数30人。发布单位：乙劳务有限公司，仅转发。').leads[0]?.intermediary,true);
 });
 
+test('单岗详情人数在前时只认主职位，独立的公司直招标签不算第二家企业，跨栏取证只能待审', () => {
+  const fields = { summary: '分拣员批量招聘', excerpt: '甲公司直招分拣员', confidence: 1 };
+  const post = '- 招聘人数 20人\n物流园 公司直招\n公司介绍\n甲公司直招分拣员';
+  for (const footer of ['', '\n## 该公司其他职位（3）\n乙公司招聘人数 20人', '\n相似职位\n乙公司招聘人数 20人']) {
+    const lead = screen(post + footer, fields).leads[0];
+    assert.equal(lead?.opportunity_group, 'B');
+    assert.equal(lead.needs_review, true);
+    assert.equal(shouldAutoPublish(lead), false);
+  }
+  for (const text of [
+    post.replace('物流园 公司直招', '乙公司直招'),
+    post.replace('物流园 公司直招', '乙公司介绍'),
+    post.replace('20人', '9人') + '\n推荐职位\n甲公司招聘人数 20人',
+    post.replace('20人', '9人') + '\n其他岗位\n甲公司新增产线',
+    '招聘人数 20人\n其他职位\n甲公司直招分拣员',
+    '招聘人数 20人\n招聘人数 10人\n甲公司直招分拣员',
+    post + '\n已委托乙劳务公司负责招聘', post + '\n招聘单位：乙人力资源公司',
+  ]) assert.equal(screen(text, fields).leads.length, 0, text);
+});
+
 test('初筛剔除列表和明确的同行招聘标题，保留具名企业详情和转发', () => {
   const rows=[
     { url: 'https://example.org/search?wd=招聘', title:'甲公司直招包装工20名' },

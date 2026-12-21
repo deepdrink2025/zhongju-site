@@ -388,6 +388,24 @@ test('检索按原文分 A/B 两组，中介转发仅入待审，已委托与同
   assert.equal(all.pagination.total, 1);
 });
 
+test('单岗人数和企业名称分栏时按 B 组入待审，忽略其他职位的人数和公司', async () => {
+  const id = await profile('分栏直招');
+  const company = tag + '物流有限公司';
+  const excerpt = company + '直招分拣员';
+  const lead = { company, summary: '直招分拣员', excerpt, source_url: source, confidence: 1 };
+  await runProfile(pool, id);
+  const run = await processNextRun(pool, {
+    today: '2026-12-21',
+    async chat() { return { content: JSON.stringify({ leads: [lead] }) }; },
+    async open(url) {
+      return { url, text: '- 招聘人数 20人\n本地 公司直招\n公司简介\n' + excerpt + '\n相似职位\n乙公司直招50人' };
+    },
+  });
+  assert.deepEqual([run.status, run.inserted, run.review_count], ['done', 0, 1], run.error);
+  const [rows] = await pool.query('SELECT opportunity_group, status FROM crm_leads WHERE company=?', [company]);
+  assert.deepEqual(rows, [{ opportunity_group: 'B', status: 'review' }]);
+});
+
 test('删除检索记录不重置当日调度、失败冷却、消耗和全局配额，次日仍可运行', async () => {
   const id = await profile('删除历史', true);
   const path = run => 'crm/fetch/runs/' + run.id;
