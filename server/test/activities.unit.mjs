@@ -705,7 +705,7 @@ test('搜索地址按配置发送，不跟随文本模型的域名', async (t) =
         summary: '甲公司发布劳务派遣招标',
         site_name: '采购网',
         date: '2026-12-01T00:00:00+00:00',
-        content: '',
+        content: '甲公司招标公告原文',
       }],
     });
   };
@@ -716,7 +716,8 @@ test('搜索地址按配置发送，不跟随文本模型的域名', async (t) =
   const body = JSON.parse(calls[0].options.body);
   assert.equal(body.query.length, 128);
   assert.equal(body.count, 8);
-  assert.equal(body.need_content, false);
+  assert.equal(body.need_content, true);
+  assert.equal(found.results[0].pageText, '甲公司招标公告原文');
   assert.equal(found.results[0].url, 'https://example.com/a');
   assert.equal(found.results[0].link, 'https://example.com/a');
   assert.equal(found.results[0].content, '甲公司发布劳务派遣招标');

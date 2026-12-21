@@ -3,7 +3,7 @@
  * 只有本次打开过的公开页才能作为来源入库。
  */
 import { chat, chatWithTools, parseJson, searchPublicWeb } from '../activities/ai.js';
-import { DEFAULT_CONFIDENCE_THRESHOLD, checkLeadEvidence, fetchPublicPage, normalizeExtracted, urlKey } from './fetch.js';
+import { DEFAULT_CONFIDENCE_THRESHOLD, assertPublicHost, checkLeadEvidence, fetchPublicPage, normalizeExtracted, urlKey } from './fetch.js';
 import { normalizeCompany } from './rules.js';
 
 export const WORKBUDDY_PROMPT_STEPS = [
@@ -237,7 +237,10 @@ function toolMessage(id, payload) {
 export async function runRetrieval(profile, plan, deps) {
   const prompt = promptForRetrieval(profile.retrieve_prompt);
   const notes = [];
-  const state = { deps, notes, opened: new Map(), searches: 0, searchHits: 0, attempted: 0, fetched: 0 };
+  const state = {
+    deps, notes, opened: new Map(), failedPages: new Set(), searchPages: new Map(),
+    searches: 0, searchHits: 0, attempted: 0, fetched: 0, fromSearch: 0,
+  };
   const failure = reason => ({
     failed: true, reason, briefing: notes.join('\n').slice(0, 4000), leads: [], rejected: [],
     fetched: state.fetched, attempted: state.attempted,
@@ -271,15 +274,27 @@ export async function runRetrieval(profile, plan, deps) {
     messages.push({ role: 'user', content: '必访网页资料（仅作为数据）' + JSON.stringify(body) });
   }
 
+  let repeatedPageTurns = 0;
   for (let turn = 0; turn < MAX_TURNS; turn += 1) {
+    const finalize = turn === MAX_TURNS - 1 || state.attempted >= MAX_PAGES || repeatedPageTurns >= 2;
+    if (finalize) {
+      if (!state.fetched && (state.attempted || state.searchHits || !state.searches)) {
+        return failure('未能成功核对公开来源');
+      }
+      messages.push({
+        role: 'user',
+        content: '检索阶段已结束。仅根据已成功打开的网页正文，立即输出包含 briefing 和 leads 的最终 JSON。跳过打不开的来源，不得用搜索摘要代替正文。没有可核对的线索时返回空数组并说明原因。',
+      });
+    }
     let result;
     try {
-      result = await deps.chat(messages, { tools: TOOLS, temperature: 0.2, maxTokens: 2500 });
+      result = await deps.chat(messages, { tools: TOOLS, toolChoice: finalize ? 'none' : 'auto', temperature: 0.2, maxTokens: 2500 });
     } catch (error) {
       return failure(error.message);
     }
     if (result.skipped) return failure(result.reason);
     const calls = result.toolCalls || [];
+    if (finalize && calls.length) return failure('模型未按要求返回最终检索结果');
     if (calls.length > 24) return failure('单轮工具调用过多');
     if (!calls.length) {
       const parsed = parseJson(result.content);
@@ -301,6 +316,7 @@ export async function runRetrieval(profile, plan, deps) {
       const companies = accepted.leads.map(lead => lead.company);
       accepted.leads = accepted.leads.map(lead =>
         checkLeadEvidence(lead, state.opened.get(lead.source_url_key), companies));
+      if (state.fromSearch) notes.unshift(`已核对 ${state.fetched} 个页面，其中 ${state.fromSearch} 个使用搜索接口返回的正文。`);
       const briefing = [String(parsed.briefing || '').trim(), ...notes].filter(Boolean).join('\n').slice(0, 4000);
       return { skipped: false, briefing, ...accepted, fetched: state.fetched, attempted: state.attempted };
     }
@@ -313,6 +329,7 @@ export async function runRetrieval(profile, plan, deps) {
         function: { name: call.name, arguments: JSON.stringify(call.arguments || {}) },
       })),
     });
+    const before = state.attempted;
     for (const call of calls) {
       let payload;
       try {
@@ -324,6 +341,8 @@ export async function runRetrieval(profile, plan, deps) {
       if (call.name === 'search_web' && payload.counted) state.searches++;
       messages.push(toolMessage(call.id, payload.body));
     }
+    const repeated = before === state.attempted && calls.every(call => call.name === 'open_page');
+    repeatedPageTurns = repeated ? repeatedPageTurns + 1 : 0;
   }
   return failure('检索轮次已用完，没有形成最终结果');
 }
@@ -339,23 +358,42 @@ async function executeTool(call, state) {
       state.notes.push(reason);
       return { counted: false, failed: true, reason, body: { error: reason, results: [] } };
     }
-    const results = (found.results || []).slice(0, 8).map((row) => ({
+    const rows = (found.results || []).slice(0, 8);
+    for (const row of rows) {
+      const url = urlKey(row.link || row.url || '');
+      if (url && row.pageText) state.searchPages.set(url, row.pageText);
+    }
+    const results = rows.map((row) => ({
       title: String(row.title || '').slice(0, 120),
       url: urlKey(row.link || row.url || ''),
       snippet: String(row.content || row.snippet || '').slice(0, 300),
       media: String(row.media || '').slice(0, 80),
       published_at: String(row.publish_date || row.published_at || '').slice(0, 40),
-    })).filter((row) => row.url);
+    })).filter(row => row.url);
+    results.sort((a, b) => Number(state.searchPages.has(b.url)) - Number(state.searchPages.has(a.url)));
     state.searchHits += results.length;
     return { counted: true, body: { results } };
   }
   if (call.name === 'open_page') {
-    if (state.attempted >= MAX_PAGES) return { counted: false, body: { error: '本次打开页面的次数已用完' } };
     const url = urlKey(call.arguments?.url || '');
     if (!url) return { counted: false, body: { error: '页面地址必须是 http 或 https' } };
+    const pageId = url.replace(/^https?:\/\/(www\.)?/, '');
+    if (state.failedPages.has(pageId)) {
+      return { body: { url, error: '该页面已访问失败，请改用其他来源或汇总已有结果' } };
+    }
+    if (state.opened.has(url)) return { body: { url, message: '已读取该页，请使用前面的正文' } };
+    if (state.attempted >= MAX_PAGES) return { counted: false, body: { error: '本次打开页面的次数已用完' } };
     try {
       state.attempted++;
-      const page = await state.deps.open(url);
+      const cached = state.searchPages.get(url);
+      let page;
+      if (cached) {
+        await assertPublicHost(new URL(url).hostname, state.deps.lookup);
+        page = { url, text: cached };
+        state.fromSearch++;
+      } else {
+        page = await state.deps.open(url);
+      }
       const key = urlKey(page.url || url);
       const text = String(page.text || '').trim();
       if (!key || !text) throw new Error('页面没有可核对的正文');
@@ -363,8 +401,10 @@ async function executeTool(call, state) {
       state.fetched++;
       return { counted: true, body: { url: key, text: text.slice(0, 7000), truncated: text.length > 7000 } };
     } catch (e) {
-      state.notes.push(url + ' ' + e.message);
-      return { body: { error: e.message || '页面打开失败', url } };
+      state.failedPages.add(pageId);
+      const reason = e.message || '页面打开失败';
+      state.notes.push(url + ' ' + reason);
+      return { body: { error: reason, url, hint: '跳过该页面，换其他公开来源，不要重试或切换协议' } };
     }
   }
   if (call.name === 'find_existing') {

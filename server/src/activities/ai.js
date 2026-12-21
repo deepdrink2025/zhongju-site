@@ -100,7 +100,7 @@ function searchProtocol(format) {
     return {
       queryLimit: 128,
       countLimit: 50,
-      body: (query, count) => ({ query, count, need_content: false }),
+      body: (query, count) => ({ query, count, need_content: true }),
       rows: (data) => data?.results,
     };
   }
@@ -178,10 +178,11 @@ export async function chat(messages, { model, json = false, temperature = 0.3, m
   };
 }
 
-function asPublicSearchResult(row) {
+function asPublicSearchResult(row, format) {
   const url = String(row?.url || row?.link || '');
   const snippet = String(row?.snippet || '');
-  const summary = String(row?.summary || row?.content || snippet);
+  const pageText = format === 'deepseek' && typeof row?.content === 'string' ? row.content.trim().slice(0, 18000) : '';
+  const summary = String(row?.summary || snippet || row?.content || '');
   const published = String(row?.publish_date || row?.date || row?.published_at || '');
   return {
     title: String(row?.title || ''),
@@ -189,6 +190,7 @@ function asPublicSearchResult(row) {
     link: url,
     snippet,
     content: summary,
+    pageText,
     media: String(row?.media || row?.site_name || ''),
     publish_date: published,
     published_at: published,
@@ -224,7 +226,7 @@ export async function searchPublicWeb(query, count = 5) {
       body: JSON.stringify(protocol.body(searchQuery, limit)),
     });
     const rows = protocol.rows(data);
-    const results = (Array.isArray(rows) ? rows : []).map(asPublicSearchResult).filter((row) => row.url);
+    const results = (Array.isArray(rows) ? rows : []).map(row => asPublicSearchResult(row, cfg.searchFormat)).filter(row => row.url);
     return { results };
   } catch (e) {
     return { skipped: true, reason: searchFailureReason(e), results: [] };
@@ -253,7 +255,7 @@ function normalizeToolCalls(message) {
 }
 
 /** 带工具的对话。返回模型正文和它要求调用的工具。 */
-export async function chatWithTools(messages, { tools = [], temperature = 0.2, maxTokens = 2500 } = {}) {
+export async function chatWithTools(messages, { tools = [], toolChoice = 'auto', temperature = 0.2, maxTokens = 2500 } = {}) {
   const cfg = aiConfig();
   const urlBase = cfg.base;
   const key = String(process.env.AI_API_KEY || '').trim();
@@ -264,7 +266,7 @@ export async function chatWithTools(messages, { tools = [], temperature = 0.2, m
     temperature,
     max_tokens: maxTokens,
     tools,
-    tool_choice: 'auto',
+    tool_choice: toolChoice,
   };
   if (cfg.thinking) body.thinking = { type: cfg.thinking };
   const data = await request(`${urlBase}/chat/completions`, {

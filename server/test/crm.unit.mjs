@@ -522,6 +522,84 @@ test('还没有搜索或打开页面时，不能直接结束为今日无新增',
   assert.match(result.briefing, /今日无新增/);
 });
 
+test('优先核对搜索正文，仅有摘要时直接读取网页，拒绝非公开主机', async () => {
+  const urls = ['https://example.org/a', 'https://example.org/b', 'http://127.0.0.1/private'];
+  const direct = [];
+  let turn = 0;
+  const result = await runRetrieval({}, {}, {
+    lookup: async () => [{ address: '8.8.8.8' }],
+    async search() {
+      return { results: [
+        { url: urls[0], content: '摘要' },
+        { url: urls[1], pageText: '公告原文' },
+        { url: urls[2], pageText: '不可用' },
+      ] };
+    },
+    async open(url) {
+      direct.push(url);
+      return { url, text: '直接读取的原文' };
+    },
+    async chat(messages) {
+      turn++;
+      if (turn === 1) return { toolCalls: [{ id: 's', name: 'search_web', arguments: { query: '招标' } }] };
+      if (turn === 2) return { toolCalls: urls.map((url, i) => ({ id: String(i), name: 'open_page', arguments: { url } })) };
+      const pages = messages.slice(-3).map(m => JSON.parse(m.content));
+      assert.equal(pages[0].text, '直接读取的原文');
+      assert.equal(pages[1].text, '公告原文');
+      assert.match(pages[2].error, /非公开/);
+      return { content: '{"leads":[]}' };
+    },
+  });
+  assert.deepEqual(direct, [urls[0]]);
+  assert.equal(result.failed, undefined, result.reason);
+  assert.equal(result.fetched, 2);
+});
+
+test('失败页面不重复抓取，连续重复时强制汇总已打开的来源', async () => {
+  const good = 'https://example.org/job';
+  const attempted = [];
+  let turns = 0;
+  const result = await runRetrieval({}, { urls: [{ url: good }] }, {
+    async open(url) {
+      attempted.push(url);
+      if (url === good) return { url, text: '甲公司招聘人员' };
+      throw new Error('socket hang up');
+    },
+    async chat(messages, { toolChoice }) {
+      turns++;
+      if (toolChoice === 'none') {
+        return { content: JSON.stringify({ leads: [{ company: '甲公司', source_url: good, summary: '招聘人员', excerpt: '甲公司招聘人员' }] }) };
+      }
+      const url = turns === 1 ? 'https://www.example.com/job' : 'http://example.com/job';
+      return { toolCalls: [{ id: String(turns), name: 'open_page', arguments: { url } }] };
+    },
+  });
+  assert.equal(turns, 4);
+  assert.deepEqual(attempted, [good, 'https://www.example.com/job']);
+  assert.equal(result.leads.length, 1);
+  assert.equal(result.briefing.match(/socket hang up/g).length, 1);
+});
+
+test('最后一轮只汇总，无法读取任何页面时仍报告核对失败', async () => {
+  for (const readable of [true, false]) {
+    let turns = 0;
+    const result = await runRetrieval({}, {}, {
+      async open(url) {
+        if (!readable) throw new Error('页面返回 403');
+        return { url, text: '公告已截止' };
+      },
+      async chat(messages, { toolChoice }) {
+        turns++;
+        if (toolChoice === 'none') return { content: '{"leads":[],"briefing":"公告已截止"}' };
+        return { toolCalls: [{ id: String(turns), name: 'open_page', arguments: { url: 'https://example.org/' + turns } }] };
+      },
+    });
+    assert.equal(result.attempted, 15);
+    if (readable) assert.equal(result.briefing, '公告已截止');
+    else assert.equal(result.reason, '未能成功核对公开来源');
+  }
+});
+
 test('不能将缺失证据、空页面、无检索或不合法的结果登记为已核对', async () => {
   const url = 'https://example.com/job';
   const answer = async () => ({ content: '{"leads":[]}' });
