@@ -340,6 +340,54 @@ test('同页电话错配进入待审，核对通过的另一家正常发布', as
   assert.deepEqual(rows, [{ company: a, status: 'review' }, { company: b, status: 'pool' }]);
 });
 
+test('检索按原文分 A/B 两组，中介转发仅入待审，已委托与同行广告均不落库，重复检索只计次', async () => {
+  const samples = [
+    ['食品厂', '生产线外包服务商招募公告，欢迎企业报名。', '生产外包'],
+    ['食品厂', '招聘包装工25名。', '批量直招'],
+    ['机械厂', '新增产线。', '扩产'],
+    ['纺织厂', '直招50名。已委托乙公司负责招聘。', '批量直招'],
+    ['乙劳务公司', '诚聘操作工50人。', '批量直招'],
+  ];
+  const leads = samples.map(([name, text, demand_type], i) => ({
+    company: tag + name, summary: text, excerpt: tag + name + text, source_url: source + '?id=' + i,
+    demand_type, confidence: 1, opportunity_group: 'A',
+  }));
+  const name = tag + '分类';
+  const created = await api(admin, 'crm/profiles', {
+    name, request_text: '查企业需求', retrieve_prompt: '企业招聘或外包', run_time: '00:00',
+    urls_text: leads.map(l => l.source_url).join('\n'), enabled: false,
+  });
+  assert.equal(created.http, 200, created.error);
+  const runOnce = async () => {
+    await runProfile(pool, created.profile.id);
+    return processNextRun(pool, {
+      today: '2026-12-21',
+      async open(url) {
+        const lead = leads.find(l => l.source_url === url);
+        return { url, text: (lead === leads[2] ? '中介转发。' : '') + lead.excerpt };
+      },
+      async chat() { return { content: JSON.stringify({ leads, briefing:'假冒简报' }), tokens: 279 }; },
+    });
+  };
+  const first = await runOnce();
+  assert.deepEqual([first.status, first.inserted, first.review_count, first.skipped], ['done', 2, 1, 2], first.error);
+  assert.match(first.briefing, /A组 · 明确合作需求 1 条，B组 · 企业用工缺口 2 条，中介观察 1 条/);
+  assert.doesNotMatch(first.briefing, /假冒简报|乙劳务公司|纺织厂/);
+  const again = await runOnce();
+  assert.deepEqual([again.inserted, again.review_count, again.skipped], [0, 0, 5]);
+  const [rows] = await pool.query('SELECT opportunity_group g, intermediary flag, status, seen_count n FROM crm_leads WHERE source_name=? ORDER BY id', [name]);
+  assert.deepEqual(rows.map(r => [r.g, r.flag, r.status, r.n]), [['A',0,'pool',2],['B',0,'pool',2],['B',1,'review',2]]);
+  for (const group of ['A','B']) {
+    const page = await api(admin, 'crm/pool?group=' + group + '&source=' + encodeURIComponent(name));
+    assert.equal(page.pagination.total, 1);
+    assert.equal(page.leads[0].opportunity_group, group);
+  }
+  const observations = await api(admin, 'crm/review?group=observation');
+  assert.ok(observations.leads.some(l => l.company === leads[2].company && l.intermediary && l.opportunity_group === 'B'));
+  const all = await api(admin, 'crm/leads?group=B&q=' + encodeURIComponent(tag + '食品厂'));
+  assert.equal(all.pagination.total, 1);
+});
+
 test('删除检索记录不重置当日调度、失败冷却、消耗和全局配额，次日仍可运行', async () => {
   const id = await profile('删除历史', true);
   const path = run => 'crm/fetch/runs/' + run.id;

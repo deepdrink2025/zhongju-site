@@ -1,3 +1,4 @@
+import { OpportunityTag } from '../crm/Opportunity';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { crmApi } from '../api';
@@ -113,6 +114,7 @@ export default function CrmLeadPage() {
           <section className="space-y-3 rounded-xl bg-white p-5 shadow-sm">
             <p className="text-sm text-slate-500">
               {CRM_STATUS[lead.status] || lead.status}
+              <OpportunityTag lead={lead} />
               {lead.owner_name ? ` · ${lead.owner_name}` : ''}
               {lead.overdue ? ' · 已逾期' : ''}
             </p>

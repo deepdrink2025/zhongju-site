@@ -1,3 +1,4 @@
+import { OpportunityFilter, OpportunityTag } from '../crm/Opportunity';
 import { useEffect, useState } from 'react';
 import { useLeadPage } from '../crm/useLeadPage';
 import { Link, useNavigate } from 'react-router-dom';
@@ -25,6 +26,7 @@ function TodoRows({ rows, empty }: { rows: CrmLead[]; empty: string }) {
             <Link to={`/admin/crm/leads/${lead.id}`} className="font-medium text-slate-900 hover:underline">
               {lead.company}
             </Link>
+            <OpportunityTag lead={lead} />
             <p className="text-sm text-slate-500">{lead.summary}</p>
           </div>
           <div className="text-right text-xs text-slate-500">
@@ -52,7 +54,8 @@ export default function CrmPool() {
   const [form, setForm] = useState({ company: '', summary: '', region: '', demand_type: '', contact_name: '', phone: '', source_name: '', source_url: '' });
   const [busy, setBusy] = useState(false);
 
-  const { leads, categories, quota, error, pager, reload } = useLeadPage('/pool', { q: q.trim(), source });
+  const [group, setGroup] = useState('');
+  const { leads, categories, quota, error, pager, reload } = useLeadPage('/pool', { group, q: q.trim(), source });
 
   useEffect(() => {
     if (admin) return;
@@ -116,6 +119,7 @@ export default function CrmPool() {
         <p className="text-sm text-slate-500">先完成待首联和逾期跟进，才能继续认领。线下线索请到「我的线索」补录。</p>
       )}
       <div className="flex flex-wrap items-center gap-2">
+        <OpportunityFilter value={group} onChange={setGroup} />
         <select className="select w-44" value={source} onChange={(e) => setSource(e.target.value)}>
           <option value="all">全部任务</option>
           {categories.map((name) => (
@@ -165,6 +169,7 @@ export default function CrmPool() {
                   <Link to={`/admin/crm/leads/${lead.id}`} className="hover:underline">
                     {lead.company}
                   </Link>
+                  <OpportunityTag lead={lead} />
                   {lead.seen_count > 1 && <span className="ml-1 text-xs text-slate-400">再次出现 {lead.seen_count}</span>}
                 </td>
                 <td className="max-w-xs px-4 py-3 text-slate-600">{lead.summary}</td>

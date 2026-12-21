@@ -7,7 +7,7 @@ import net from 'node:net';
 import http from 'node:http';
 import https from 'node:https';
 import { chat, parseJson, searchPublicWeb } from '../activities/ai.js';
-import { OPPORTUNITY_RULES, opportunityRejection } from './opportunity.js';
+import { OPPORTUNITY_RULES, classifyOpportunity } from './opportunity.js';
 import { normalizeCompany, normalizePhone } from './rules.js';
 
 const MAX_BYTES = 1_500_000;
@@ -266,6 +266,7 @@ export function normalizeExtracted(item, pageUrl) {
     source_url_key: sourceUrl,
     excerpt: String(item?.excerpt || '').trim().slice(0, 1000),
     confidence,
+    intermediary: item?.intermediary === true,
     published_at: validDate ? published : null,
     needs_review: Boolean((published && !validDate) || String(item?.phone || '').trim().length > 40
       || String(item?.wechat || '').trim().length > 80 || String(item?.summary || '').trim().length > 1000),
@@ -289,7 +290,7 @@ export function checkLeadEvidence(lead, text, companies = []) {
   const compact = s => s.replace(/\s+/g, '');
   const company = compact(lead.company);
   const excerpt = compact(lead.excerpt);
-  if (!company || !excerpt || lead.needs_review) return { ...lead, needs_review: true };
+  if (!company || !excerpt || lead.needs_review || lead.intermediary) return { ...lead, needs_review: true };
   const others = companies.map(compact).filter(name => name && !company.includes(name));
   const matches = block => {
     const line = compact(block);
@@ -298,7 +299,8 @@ export function checkLeadEvidence(lead, text, companies = []) {
     if (lead.phone && !containsPhone(block, lead.phone_key)) return false;
     if (lead.wechat && !block.match(/[a-zA-Z0-9_-]+/g)?.includes(lead.wechat)) return false;
     // 没有行界的名单也可能混在同一段中，包括模型只返回了其中一家时。
-    const rest = line.replaceAll(company, '');
+    // 邀请对象的通称不构成第二家单位。
+    const rest = line.replaceAll(company, '').replace(/欢迎(?:符合条件的|有资质的)?企业(?:报名|参与|申请)/g, '');
     return !others.some(name => line.includes(name)) &&
       !/公司|集团|企业|工厂|厂招聘|厂招工|学校|医院|合作社|事务所|研究院/.test(rest);
   };
@@ -308,7 +310,7 @@ export function checkLeadEvidence(lead, text, companies = []) {
 }
 
 export function shouldAutoPublish(lead, threshold = DEFAULT_CONFIDENCE_THRESHOLD) {
-  return Boolean(!lead.needs_review && lead.company && lead.summary && lead.source_url && lead.confidence >= Number(threshold));
+  return Boolean(!lead.intermediary && !lead.needs_review && lead.company && lead.summary && lead.source_url && lead.confidence >= Number(threshold));
 }
 
 export async function discoverPublicPages({ brief, keywords, region, demandTypes }) {
@@ -368,7 +370,7 @@ export async function extractLeads({ pageUrl, text, profile }) {
         role: 'user',
         content: JSON.stringify({
           instruction:
-            '返回 { "leads": [ { "company", "summary", "region", "demand_type", "contact_name", "phone", "wechat", "source_url", "published_at", "confidence", "excerpt" } ] }。confidence 为 0 到 1。excerpt 摘录原文中支持该判断的短句。',
+            '返回 { "leads": [ { "company", "summary", "region", "demand_type", "contact_name", "phone", "wechat", "source_url", "published_at", "confidence", "excerpt", "intermediary" } ] }。confidence 为 0 到 1。excerpt 摘录原文中支持该判断的短句。',
           keywords: profile.keywords,
           region: profile.region,
           demand_types: profile.demand_types,
@@ -384,7 +386,8 @@ export async function extractLeads({ pageUrl, text, profile }) {
   const rows = Array.isArray(parsed?.leads) ? parsed.leads : [];
   const key = urlKey(pageUrl);
   const leads = rows.map(row => normalizeExtracted(row, pageUrl)).filter(lead =>
-    key && lead.source_url_key === key && lead.company_key && lead.summary && text && !opportunityRejection(lead, { text }));
+    key && lead.source_url_key === key && lead.company_key && lead.summary && text)
+    .map(lead => ({ ...lead, ...classifyOpportunity(lead, { text }) })).filter(lead => !lead.reason);
   const companies = leads.map(lead => lead.company);
   return { skipped: false, leads: leads.map(lead => checkLeadEvidence(lead, text, companies)) };
 }

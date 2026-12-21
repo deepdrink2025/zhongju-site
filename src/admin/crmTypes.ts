@@ -23,6 +23,8 @@ export interface CrmLead {
   summary: string;
   region: string;
   demand_type: string;
+  opportunity_group: 'A' | 'B' | null;
+  intermediary: boolean;
   contact_name: string;
   phone: string;
   wechat: string;

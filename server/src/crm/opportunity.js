@@ -1,9 +1,9 @@
 import { normalizeCompany } from './rules.js';
 
 export const OPPORTUNITY_RULES = [
-  '只收录公告正文明确显示需求单位尚未确定承办方、正在对外招标、采购或征集服务商的需求。普通直招、扩产消息不能单独作为依据。',
-  '排除已委托、已确定派遣或招聘服务单位、已中标成交的项目，以及人力、劳务、呼叫中心外包等公司自己发布的招聘广告。区分招标代理与实际承办方。',
-  '列表页、搜索页只能用于发现公告。必须打开单条公告详情页，以该页为来源，摘录正在寻找承办方的原文。排除项不得写入 leads 或作为商机推荐。',
+  '按方案的地域、时效和允许渠道分两组。A组·明确合作需求：尚未确定承办方的劳务外包、派遣、招聘服务等合作、采购或寻源。B组·企业用工缺口：企业批量直招（单次至少10人）、明确扩产、业务扩展、新增产线、新厂投产等潜在需求，无需提出寻找承办方。不能把潜在需求写成已招标。',
+  '两组均排除已委托、已确定派遣或招聘服务单位、已中标成交或截止的项目，以及人力、劳务、呼叫中心外包等同行自己招聘或代招的广告。区分招标代理与实际承办方。中介仅转发具名企业的需求、未承接招聘的，保留企业为主体并标 intermediary=true，降权待审。',
+  '列表页、搜索页只能用于发现信息。必须打开单条公告详情页，摘录该企业需求或扩产的原文，排除项不得写入 leads。',
 ].join('');
 
 const compact = value => value.normalize('NFKC').replace(/[\s\u200b-\u200d\ufeff|*#]/g, '');
@@ -43,12 +43,17 @@ function directoryContent(text) {
 // 行业词须与企业名相连，采购标的中单独出现“劳务派遣”“人力资源”不表示承办方已确定。
 const PROVIDER = /(?:人力(?:资源)?|人才服务|劳务|呼叫中心|外包|BPO)(?:派遣|管理|服务|咨询|科技|开发|外包|集团|股份|有限|责任|分|\([^)]+\)){0,6}(?:公司|集团)/i;
 const PROVIDERS = new RegExp(PROVIDER, 'gi');
-const HIRING = /(?<!代理|委托)招聘(?!代理|外包|服务)|招工|招录|诚聘|急聘|诚招|招募员工|招收|应聘|简历|薪资|月薪/;
+const HIRING = /(?<!代理|委托)招聘(?!代理|外包|服务)|招工|直招|招录|诚聘|急聘|急招|诚招|招募员工|招收|应聘|简历|薪资|月薪/;
 const RESULT = /(?:(?:中标|成交|中选|入围|定标|废标|流标|终止|合同签订|合同)(?:候选人)?|结果|单一来源采购)(?:公告|公示)(?!发布后|发布之日|将于|将在)/;
 const AWARDED = /(?:中标|成交|中选|入围)(?:人|单位|供应商|服务商)(?:名称)?[:为]|(?:承办方|服务商|供应商|承办单位)已(?:确定|选定)|已(?:经)?(?:中标|成交|签约|确定(?:了)?(?:承办方|服务商|供应商))/;
 const ENDED = /(?:报名|投标|采购|招标|项目)(?:时间)?已(?:经)?(?:截止|结束|终止)/;
 
 function hasContractor(part) {
+  if (/(?:已将|现将)[^,]{1,25}(?:交给|交由|委托给?|外包给)[^,]{1,35}(?:公司|集团)/.test(part)) return true;
+  if (/(?:已|现|定向)?委托(?:给)?[^,、:]{1,35}(?:公司|集团)(?:代招|招聘|承接|承办|提供派遣|负责(?:招聘|派遣|外包))/.test(part)
+      && !/(?:未|不|拟)委托(?:任何|一家|第三方)?/.test(part)) return true;
+  if (/(?:由|交由)[^,、:]{1,35}(?:公司|集团)(?:统一|全权|具体)?(?:承接|承办|代招|负责招聘|负责派遣)/.test(part)
+      && !/(?:招标代理|采购代理|中标后|拟由|将由中标)/.test(part)) return true;
   if (/(?:派遣单位|派遣公司|承办单位|承办方|外包单位|承包方|服务商)(?:名称)?[:为是]+[^,、:]{1,35}(?:公司|集团)/.test(part)) return true;
   // “受采购人委托组织招标”只确定了招标代理，仍可公开征集实际服务商。
   const agency = /(?:招标|采购)代理|代理(?:招标|采购)|(?:组织|开展|进行)(?:公开)?(?:招标|采购|竞争性磋商)/.test(part);
@@ -62,11 +67,11 @@ function hasContractor(part) {
     const after = part.slice(end, end + 48);
     // “遴选一家劳务公司负责派遣”“须为有资质的人力资源公司”是资格或履约要求。
     if (/(?:[一二三两\d]家|任何|合格的?|符合条件的?|有资质的?|中标的?|具[有备][^,]{0,16}的)$/.test(before)) continue;
-    if (/(?:受托|派遣|招聘|招录|用人|用工|发布|签约)(?:单位|公司|主体|机构|方|人)(?:名称)?[:为是]*[^,、:]{0,24}$/.test(before)) return true;
+    if (/(?:受托|派遣|招聘|招录|用人|用工|签约)(?:单位|公司|主体|机构|方|人)(?:名称)?[:为是]*[^,、:]{0,24}$/.test(before)) return true;
     if (!agency && (/(?:受.{1,25}委托,?|(?<!待|未)委托给?(?!一家|第三方))[^,]{0,20}$/.test(before)
       || /^受(?:托|.{1,25}委托)/.test(after))) return true;
     if (!agency && /由[^,]{0,24}$/.test(before) && /^负责/.test(after)) return true;
-    if (/^(?:现|公开|面向社会|负责|统一|组织|代为|进行|本次|此次|对外)*(?:招聘(?!代理|服务|外包)|招工|诚聘|急聘|(?:劳务)?派遣|承办|承接|承包)/.test(after)) return true;
+    if (/^(?:现|公开|面向社会|负责|统一|组织|代为|进行|本次|此次|对外)*(?:直招|代招|招聘(?!代理|服务|外包)|招工|诚聘|急聘|(?:劳务)?派遣|承办|承接|承包)/.test(after)) return true;
     if (/^(?:正式)?签订.{0,10}(?:合同|协议)|^派往|^为.{0,12}(?:派遣单位|招聘单位|单一来源供应商)/.test(after)) return true;
   }
   return false;
@@ -78,6 +83,7 @@ const PURCHASE = /(?:现|拟|公开|计划|对外)(?:采购|招标|比选|遴选
 const SEEKING = /(?:寻求?|招募(?!对象)|征集|选聘|选取|遴选|招选|比选|招标选择|邀请|诚邀|现需)[^,]{0,30}(?:承办|承接|服务商|供应商|合作方|合作伙伴|合作单位|外包商|服务机构|服务单位|人力资源(?:服务)?公司|劳务公司)(?!的?(?:客服|人员|员工|岗位|专员))/;
 
 function seeksProvider(part, index, parts) {
+  if (SERVICE.test(part) && /(?:服务商|供应商|承办方|合作方|合作机构|合作伙伴|服务机构)(?:公开)?(?:招募|征集|遴选|寻源)(?:公告|通知|邀请|报名)|(?:外包|派遣|服务)(?:项目)?寻源公告|(?:有|存在|新增|拟开展|计划开展)[^,]{0,12}(?:劳务派遣|代理招聘|人事托管|外包)(?:服务)?需求/.test(part)) return true;
   if (SEEKING.test(part)) return true;
   if (SERVICE.test(part) && (TENDER.test(part) || PURCHASE.test(part))) return true;
   // 采购标的和采购方式有时分两句列出。
@@ -92,28 +98,88 @@ function isAgent(body, company) {
   return position >= 0 && /^受[^,。;]{1,40}委托/.test(body.slice(position + company.length));
 }
 
-/** 只有正文能证明需求，检索标题和模型字段只可补充否决证据。 */
-export function opportunityRejection(lead, { text, title = '' }) {
+// 数字要指向本次用工。公司现有人数、工资、日期和产品产能不能单独证明招聘规模。
+const EXPANSION = /扩产|扩建(?:新?厂|车间|生产线|产线|项目)|扩大(?:生产|产能|经营|业务|规模)|(?:业务|生产|产能|规模)(?:扩张|扩展|扩大|扩充)|扩展(?:业务|生产规模)|(?:新增|新建|增设|新上|扩增|新开|引进)(?:了)?[一二三四五六七八九两十百\d]*条?(?:自动化|智能|全自动|智能化)?(?:生产|产|装配|加工|制造|流水)线|(?:新厂|工厂|车间|厂区|项目|基地|产线|生产线|公司).{0,24}(?:正式|即将|建成|试)?投产|正式投产|建成投产|试投产/;
+const RECRUIT = /直招|招工|急招|招聘|招收|诚聘|急聘|诚招|招募|招录|用工缺口|用工需求|缺工|需招|招用|招普工|招操作工|岗位缺口|招[\u4e00-\u9fa5]{0,6}工/;
+const HEADCOUNT = /(?<![\d.])(\d{1,5}|[一二三四五六七八九两十百千]+)(?:余|多|左右|以上|\+)?(?:人(?!民币|次|工|力)|名|位)/g;
+
+// 仅判断是否达到十人，不对外推断公告的具体招聘人数。
+function countForThreshold(value) {
+  if (/^\d+$/.test(value)) return Number(value);
+  if (/[十百千]/.test(value)) return 10;
+  return '一二三四五六七八九'.indexOf(value.replace('两', '二')) + 1;
+}
+
+export function employmentSignal(raw) {
+  const text = compact(raw);
+  for (const part of clauses(text)) {
+    if (EXPANSION.test(part) && !/(?:取消|暂停|停止|暂无|无意|不再|未有|没有|无|尚未).{0,6}(?:扩产|投产|扩建|新增产线|扩展业务|扩大生产)/.test(part)) return '扩产投产';
+  }
+  const at = text.search(RECRUIT);
+  if (at < 0) return '';
+  const posting = text.slice(at, at + 1200);
+  let total = 0;
+  for (const match of posting.matchAll(HEADCOUNT)) {
+    const before = posting.slice(Math.max(0, match.index - 22), match.index).split(/[。;,]/).at(-1);
+    if (/员工总数|现有|已有|从业|在岗|在职|公司规模|企业规模|现有员工|带动就业|已招满|已招录|已招聘|职工总数|覆盖|历史|累计|服务客户|服务人数|投递|浏览|报名人数/.test(before)) continue;
+    if (!RECRUIT.test(before) && !/(?:工|员|岗|师|司机|客服|技师|技工|保安|保洁|岗位|人数|缺口|质检|学徒|包装|分拣|装卸|合计|共)[:(,]*$/.test(before)) continue;
+    const count = countForThreshold(match[1]);
+    if (count >= 10) return '批量直招';
+    if (!/(?:合计|共计|总计|共|总人数)[:(]*$/.test(before)) total += count;
+  }
+  return total >= 10 ? '批量直招' : '';
+}
+
+// 公司和用工证据必须在同一条信息中。大型招聘合辑不能把别家的扩产或岗位算到本企业。
+function companyDemand(article, company) {
+  const lines = article.split(/[\r\n。；]+/).map(compact).filter(Boolean);
+  const other = /(?:公司|集团|学校|医院|合作社|事务所|研究院)/;
+  return lines.flatMap((line, index) => {
+    const start = line.indexOf(company);
+    if (start < 0) return [];
+    const own = line.slice(start + company.length);
+    if (other.test(own.replaceAll(company, '').replace(/本公司|我公司|公司规模/g, ''))) return [];
+    const parts = [other.test(line.slice(0, start)) ? line.slice(start) : line];
+    for (let i = index + 1; i < lines.length && i <= index + 12; i++) {
+      if (other.test(lines[i].replaceAll(company, '').replace(/本公司|我公司|公司规模/g, ''))) break;
+      parts.push(lines[i]);
+    }
+    return [parts.join('。')];
+  });
+}
+
+const INTERMEDIARY = /(?:中介|职介|劳务中介|人力资源机构|招聘代理)(?:渠道|平台)?(?:发布|转发|转载|代发|推荐|信息)|(?:转发|转载|代发).{0,15}(?:中介|人力资源公司)|(?:人力资源|劳务|人力)(?:服务|有限|责任|管理|咨询)*公司(?:仅|代为)?(?:转载|转发|代发|发布信息)/;
+
+/** 分类只认本次详情正文。模型字段可触发降权或否决，不能自行决定分组。 */
+export function classifyOpportunity(lead, { text, title = '' }) {
   const article = text.split(/\n\s*(?:相关推荐|相关公告|相关阅读|上一篇|下一篇)[:：\s]/, 1)[0];
   if (directoryUrl(lead.source_url_key) || directoryContent(article) || directoryContent(title)) {
-    return '来源是列表页或搜索页，缺少公告详情页';
+    return { reason: '来源是列表页或搜索页，缺少公告详情页' };
   }
   const body = compact(article);
   const company = compact(lead.company);
   const key = normalizeCompany(company);
   const normalizedBody = normalizeCompany(body);
-  if (!key || !normalizedBody.includes(key)) return '来源正文中没有该需求单位';
-  if (isAgent(normalizedBody, key)) return '提交的单位是代理机构';
+  if (!key || !normalizedBody.includes(key)) return { reason: '来源正文中没有该需求单位' };
+  if (isAgent(normalizedBody, key)) return { reason: '提交的单位是代理机构' };
 
   const extra = compact([title, lead.demand_type, lead.summary, lead.excerpt].join('。'));
-  if (PROVIDER.test(company) && HIRING.test(body + extra)) return '人力、劳务或外包公司的招聘广告';
+  const intermediary = lead.intermediary === true || INTERMEDIARY.test(body + '。' + extra)
+    || (PROVIDER.test(body) && /转发|转载|代发/.test(body));
+  const peerPoster = /发布(?:单位|公司|主体)[:为是]*[^,。]{0,32}(?:人力资源|劳务|外包|呼叫中心)[^,。]{0,16}公司/.test(body);
+  if ((PROVIDER.test(company) || (peerPoster && !/转发|转载|代发信息/.test(body))) && HIRING.test(body + extra)) {
+    return { reason: '人力、劳务或外包公司的招聘广告' };
+  }
   const parts = clauses(body);
   for (const part of [...parts, ...clauses(extra)]) {
     const normalized = part.replace(/中标\(成交\)|成交\(中标\)/g, '成交');
-    if (RESULT.test(normalized) || AWARDED.test(normalized) || ENDED.test(normalized) || hasContractor(normalized)) {
-      return '公告已指定承办单位或项目已结束';
+    const facts = normalized.replace(/(?:将|届时|另行|拟)(?:另行)?(?:发布|公示)(?:中标|成交)(?:结果)?公告/g, '');
+    if (RESULT.test(facts) || AWARDED.test(facts) || ENDED.test(facts) || hasContractor(facts)) {
+      return { reason: '公告已指定承办单位或项目已结束' };
     }
   }
-  if (!parts.some(seeksProvider)) return '正文未明确对外寻找承办方';
-  return '';
+  const cooperation = parts.some(seeksProvider);
+  const hiring = !cooperation && companyDemand(article, company).some(section => employmentSignal(section));
+  if (!cooperation && !hiring) return { reason: '正文缺少合作需求、批量直招或扩产投产证据' };
+  return { opportunity_group: cooperation ? 'A' : 'B', intermediary };
 }

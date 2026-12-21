@@ -30,7 +30,7 @@ import {
   urlKey,
 } from '../src/crm/fetch.js';
 import { DEFAULT_RETRIEVE_PROMPT, acceptRetrievedLeads, alignWorkbuddyPrompt, hasWorkbuddyPromptFormat, isClientCompany, optimizeRetrievePrompt, resolveRetrievePrompt, runRetrieval } from '../src/crm/retrieve.js';
-import { channelPolicy, channelQuery, rankSearchResults } from '../src/crm/channels.js';
+import { channelPolicy, channelQuery, rankSearchResults, searchOptions } from '../src/crm/channels.js';
 
 test('业务员角色可与合同、活动角色同时保存', () => {
   assert.equal(serializeRoles(['sales', 'contract_admin']), 'contract_admin,sales');
@@ -183,11 +183,10 @@ function screen(text, fields = {}, url = detail) {
   return acceptRetrievedLeads([row], new Map([[urlKey(url), { text }]]));
 }
 
-test('详情正文必须有需求单位和对外寻找承办方的证据，不能靠模型改写补足', () => {
+test('详情正文必须有需求单位和合作或用工证据，不能靠模型改写补足', () => {
   for (const text of [
     '乙公司劳务派遣服务采购公告',
-    '甲公司扩产，直招 200 人，提供食宿。',
-    '甲公司公开招聘劳务派遣人员20人，面向社会报名。',
+    '甲公司招聘普通员工1人，提供食宿。',
     '甲公司正在招聘采购专员，负责服务采购及招标文件编制。',
     '甲公司招标公告，采购办公用品。\n相关公告\n乙公司派遣服务招标公告',
     '甲公司拟招募客服人员，工作内容为对接外包服务商。',
@@ -359,8 +358,8 @@ test('管理员写下的需求可以整理成检索提示词', async () => {
     currentPrompt: '',
     async chatFn(messages) {
       assert.match(messages[0].content, /【第1步：读取规则与档案】/);
-      assert.equal(messages[0].content.includes('A组·招标公告'), false);
-      assert.equal(messages[0].content.includes('B组·企业用工缺口'), false);
+      assert.equal(messages[0].content.includes('A组·明确合作需求'), true);
+      assert.equal(messages[0].content.includes('B组·企业用工缺口'), true);
       assert.match(messages[1].content, /德州近 10 天的劳务派遣招标/);
       assert.match(messages[1].content, /https:\/\/example.com\/list/);
       return { content: DEFAULT_RETRIEVE_PROMPT };
@@ -368,8 +367,8 @@ test('管理员写下的需求可以整理成检索提示词', async () => {
   });
   assert.equal(hasWorkbuddyPromptFormat(prompt), true);
   assert.match(prompt, /【第6步：生成并推送简报】/);
-  assert.equal(prompt.includes('A组·招标公告'), false);
-  assert.equal(prompt.includes('B组·企业用工缺口'), false);
+  assert.equal(prompt.includes('A组·明确合作需求'), true);
+  assert.equal(prompt.includes('B组·企业用工缺口'), true);
 });
 
 test('第6步没有 A 组 B 组时，六步格式仍然可用', async () => {
@@ -390,7 +389,7 @@ test('第6步没有 A 组 B 组时，六步格式仍然可用', async () => {
     },
   });
   assert.equal(hasWorkbuddyPromptFormat(prompt), true);
-  assert.equal(prompt.includes('A组·招标公告'), false);
+  assert.equal(prompt.includes('A组·明确合作需求'), false);
 });
 
 test('没有按六步格式生成的提示词不能直接使用', async () => {
@@ -454,7 +453,7 @@ test('检索对话会先打开页面，再接收核对后的线索', async () =>
   );
   assert.equal(result.leads.length, 1);
   assert.equal(result.leads[0].company, '甲公司');
-  assert.match(result.briefing, /核对完成/);
+  assert.match(result.briefing, /A组 · 明确合作需求 1 条，B组 · 企业用工缺口 0 条/);
 });
 
 test('单位、摘录与联系方式必须属于同一条信息，拒绝跨段、跨行和拼接数字', () => {
@@ -774,8 +773,8 @@ test('优先近期征集，保留招聘网站上的对外合作，避免把职�
   assert.ok(picks.every(p => p.signal === '征集'));
 });
 
-test('搜索考察前 24 条并压缩为 6 条，后排企业征集优先，摘要没有资格代替正文', async () => {
-  const rows = Array.from({ length: 24 }, (_, i) => ({
+test('搜索考察前 40 条并压缩为 6 条，后排企业征集优先，摘要没有资格代替正文', async () => {
+  const rows = Array.from({ length: 40 }, (_, i) => ({
     url: 'https://local.example.com/' + i, title: i < 8 ? '普工招聘 月薪五千' : '工厂动态',
   }));
   rows[20] = { url: detail, content: '导航'.repeat(70) + '现征集生产外包服务商', pageText: '甲公司正在自行招聘员工。' };
@@ -785,7 +784,7 @@ test('搜索考察前 24 条并压缩为 6 条，后排企业征集优先，摘�
     today: '2026-12-21',
     lookup: async () => [{ address: '8.8.8.8' }],
     async search(query, count) {
-      assert.equal(count, 24);
+      assert.equal(count, 40);
       assert.match(query, /供应商招募/);
       return { results: rows.slice(0, count) };
     },
@@ -808,7 +807,7 @@ test('搜索考察前 24 条并压缩为 6 条，后排企业征集优先，摘�
   assert.equal(result.failed, undefined, result.reason);
   assert.equal(result.filtered, 1);
   assert.deepEqual(result.leads, []);
-  assert.match(result.briefing, /24 个去重链接，初筛选出 6 个供核对，其中 1 个含征集信号/);
+  assert.match(result.briefing, /40 个去重链接，初筛选出 6 个供核对，其中 1 个含征集信号/);
 });
 
 test('首批只有招聘广告时提示换渠道，预算紧张时直接汇总，避免无效开页', async () => {
@@ -1069,4 +1068,68 @@ test('不能将缺失证据、空页面、无检索或不合法的结果登记�
   assert.equal(normalizeExtracted({ published_at: '2026-02-31' }).published_at, null);
   assert.equal(normalizeExtracted({ published_at: '2024-02-29' }).published_at, '2024-02-29');
   assert.equal(maskPhone('1234567'), '12****67');
+});
+
+test('A组识别服务商招募、寻源等不同语序，未来发布结果公告不会被误判为已中标', () => {
+  for (const wording of ['公开招募服务商', '服务商招募公告', '服务商征集公告', '服务商寻源公告', '人力资源劳务外包服务寻源公告']) {
+    const text = '甲公司生产线外包，' + wording + '，欢迎有资质的企业报名。项目评审后将发布中标结果公告。';
+    assert.equal(screen(text, { opportunity_group: 'B' }).leads[0]?.opportunity_group, 'A', text);
+  }
+});
+
+test('B组依据本企业原文识别批量直招、扩产和新增产线，不能用其他单位人数或模型字段补足', () => {
+  for (const text of [
+    '甲公司扩产，直招 200 人，提供食宿。', '甲公司现招工10人。', '甲公司诚聘包装工十名。',
+    '甲公司公开招聘劳务派遣人员20人，面向社会报名。', '甲公司急招操作工6人、包装工4人。',
+    '甲公司扩大生产规模，欢迎应聘。', '甲公司因业务扩展，招聘技术员2人。',
+    '甲公司新增产线。', '甲公司新建一条生产线。', '甲公司新增两条自动化生产线。', '甲公司新工厂正式投产。', '甲公司\n招聘简章\n一线操作工 100 名。',
+  ]) assert.equal(screen(text, { opportunity_group: 'A' }).leads[0]?.opportunity_group, 'B', text);
+  for (const text of [
+    '甲公司招聘9人，月薪6000元。','甲公司招聘操作工5名，合计5名。', '甲公司招聘2人，现有员工200人。',
+    '甲公司暂无扩产计划。', '甲公司没有扩产计划。','甲公司招聘3名，目前在职职工300人。', '甲公司招聘1人。乙公司扩产直招50人。','甲公司现有职工120名。',
+    '甲公司招聘职位1名。月薪10万元。', '甲公司欢迎来访。\n相关推荐：甲公司招聘20人。',
+  ]) assert.equal(screen(text,{ summary:'甲公司直招100人', excerpt:'甲公司扩产' }).leads.length, 0, text);
+});
+
+test('中介仅转发时两组均可降权观察，委托代招和同行招聘仍返回零条', () => {
+  for (const text of ['甲公司招工60人。', '甲公司外包服务商招募公告。']) {
+    const post = '中介发布，仅转发企业需求。' + text;
+    const lead = screen(post,{ excerpt:text }).leads[0];
+    assert.equal(lead?.intermediary, true);
+    assert.equal(shouldAutoPublish(lead), false);
+    assert.equal(screen(text,{ intermediary:true }).leads[0].intermediary, true);
+    assert.equal(screen('乙人力资源有限公司仅转发。' + text).leads[0].intermediary, true);
+    for (const term of ['已将此次招聘外包给乙公司。', '已委托乙公司负责招聘。', '乙人力资源有限公司代招。','受托单位为乙外包公司。','招聘单位：乙劳务公司。','由乙公司承接。']) {
+      assert.equal(screen(post + term).leads.length, 0, term);
+    }
+  }
+  assert.equal(screen('乙劳务有限公司直招包装工50名。',{ company:'乙劳务有限公司' }).leads.length, 0);
+  assert.equal(screen('甲公司扩产。',{},'https://example.com/search?q=a').leads.length, 0);
+});
+
+test('搜索语法按方案生成日期范围和渠道排除，保留招聘需求和联系人补查', () => {
+  const plan = channelPolicy('近5天内发布，排除政府采购和招投标。', '2026-12-21');
+  const query = '德州 生产线 招工 用工缺口';
+  assert.equal(channelQuery(query,0),query);
+  const opts = searchOptions(query,plan);
+  assert.match(opts.operators,/after:2026-12-15 before:2026-12-22/);
+  assert.match(opts.operators,/-site:ccgp\.gov\.cn/);
+  assert.match(opts.intent,/直招/);
+  assert.doesNotMatch(searchOptions('生产外包',channelPolicy('近10天内发布', '2026-12-21')).operators,/-site:|-"招标公告"/);
+  assert.deepEqual(searchOptions('甲公司联系电话',plan),{});
+  const picks = rankSearchResults([
+    { url:'https://www.zhaopin.com/post/1',title:'工厂急聘',pageText:'甲公司招聘操作工20人。岗位职责如下' },
+    { url:'https://www.zhaopin.com/post/2',title:'乙公司直招操作工1人' },
+    { url:'https://www.example.com/post/3',title:'丙公司新厂投产' },
+  ],plan);
+  assert.deepEqual(picks.map(r=>r.signal),['批量直招','扩产投产']);
+});
+
+test('同一页面经过搜索之外的入口仍执行方案明确的日期和来源排除', () => {
+  const policy=channelPolicy('近5天内发布，明确标注发布日期。排除政府采购和招投标。','2026-12-21');
+  for (const [url,text] of [[detail,'发布日期：2026-12-01'],[detail,''],['https://www.ccgp.gov.cn/a','发布日期：2026-12-20']]) {
+    const result=acceptRetrievedLeads([{ company:'甲公司',summary:'扩产',source_url:url,published_at:'2026-12-20' }],
+      new Map([[url,{text:text+'。甲公司扩产。'}]]),policy);
+    assert.equal(result.filtered,1);
+  }
 });

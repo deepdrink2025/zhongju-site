@@ -447,7 +447,7 @@ export default function CrmFetch() {
             {selectedRun.error ? <p className="text-red-600">{selectedRun.error}</p> : null}
             <div>
               <h3 className="font-medium text-slate-900">{progressText(selectedRun) ? '检索进度' : '当日说明'}</h3>
-              <p className="mt-2 whitespace-pre-wrap text-slate-600">{progressText(selectedRun) || selectedRun.briefing || '没有当日说明'}</p>
+              <p className="mt-2 whitespace-pre-wrap break-words text-slate-600">{progressText(selectedRun) || selectedRun.briefing || '没有当日说明'}</p>
             </div>
             {canRemoveRun(selectedRun) && (
               <div className="flex justify-end">
@@ -506,7 +506,7 @@ export default function CrmFetch() {
                 value={form.retrieve_prompt}
                 onChange={(e) => setForm({ ...form, retrieve_prompt: e.target.value })}
               />
-              <p className="mt-1 text-xs text-slate-400">手动和定时检索都只收录仍在寻找承办方的公告详情。已委托项目和同行招聘广告会被排除，列表页和搜索页只能用来查找公告。</p>
+              <p className="mt-1 text-xs text-slate-400">A 组收录明确合作需求，B 组收录企业单次直招至少 10 人、扩产投产或新增产线等用工需求。两组都核对详情页，排除已委托项目和同行招聘广告。中介转发的企业需求进入待审。</p>
             </div>
             <div>
               <label className="label">每日执行时间</label>

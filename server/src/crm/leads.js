@@ -32,9 +32,10 @@ export async function lockCompany(db, key) {
   return hits;
 }
 
-export function duplicateDemand(hits, { phone_key, source_url_key, summary, demand_type }) {
+export function duplicateDemand(hits, { phone_key, source_url_key, summary, demand_type, opportunity_group }) {
   return hits.find(row => {
     // 同一企业可有多个需求。公告页或前台电话相同也不能覆盖明确不同的需求类型。
+    if (opportunity_group && row.opportunity_group && opportunity_group !== row.opportunity_group) return false;
     if (demand_type && row.demand_type && demand_type !== row.demand_type) return false;
     if (source_url_key && (source_url_key === row.source_url_key || row.aliases?.has(source_url_key))) return true;
     if (phone_key && row.phone_key) return phone_key === row.phone_key;

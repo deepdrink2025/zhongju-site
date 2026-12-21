@@ -57,6 +57,8 @@ function presentLead(lead, user, ownerName) {
     company: plain ? lead.company : publicText(lead.company, lead),
     summary: plain ? lead.summary : publicText(lead.summary, lead),
     region: plain ? lead.region : publicText(lead.region, lead),
+    opportunity_group: lead.opportunity_group || null,
+    intermediary: Boolean(lead.intermediary),
     demand_type: plain ? lead.demand_type : publicText(lead.demand_type, lead),
     contact_name: plain ? lead.contact_name : lead.contact_name ? `${String(lead.contact_name).slice(0, 1)}*` : '',
     phone: plain ? lead.phone : maskPhone(lead.phone),
@@ -110,6 +112,11 @@ async function ownerNames(pool, ids) {
 }
 
 async function leadPage(pool, sql, params, order, query) {
+  if (query.group === 'A' || query.group === 'B') {
+    sql += ' AND opportunity_group = ?';
+    params.push(query.group);
+  }
+  if (query.group === 'observation') sql += ' AND intermediary = 1';
   const page = Math.min(int(query.page) || 1, 1000000);
   const limit = Math.min(int(query.limit) || 50, 200);
   const [[count]] = await pool.query(sql.replace('SELECT *', 'SELECT COUNT(*) AS n'), params);
@@ -767,7 +774,7 @@ export function createCrmRouter(pool) {
   }));
 
   router.get('/review', adminOnly, wrap(async (_req, res) => {
-    const { rows, pagination } = await leadPage(pool, "SELECT * FROM crm_leads WHERE status = 'review'", [], 'id DESC', _req.query);
+    const { rows, pagination } = await leadPage(pool, "SELECT * FROM crm_leads WHERE status = 'review'", [], 'intermediary ASC, id DESC', _req.query);
     res.json({ leads: rows.map((row) => presentLead(row, _req.user)), pagination });
   }));
 

@@ -1,3 +1,4 @@
+import { OpportunityTag } from '../crm/Opportunity';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { crmApi } from '../api';
@@ -68,6 +69,7 @@ export default function CrmMine() {
                   <Link to={`/admin/crm/leads/${lead.id}`} className="font-medium hover:underline">
                     {lead.company}
                   </Link>
+                  <OpportunityTag lead={lead} />
                   <p className="text-xs text-slate-500">{lead.summary}</p>
                 </td>
                 <td className="px-4 py-3">

@@ -725,6 +725,7 @@ test('搜索地址按配置发送，不跟随文本模型的域名', async (t) =
     return Response.json({
       results: [{
         title: '甲公司招标',
+        authority: 4, rerank_score: 2.5,
         url: 'https://example.com/a',
         snippet: '短摘要',
         summary: '甲公司发布劳务派遣招标',
@@ -748,6 +749,12 @@ test('搜索地址按配置发送，不跟随文本模型的域名', async (t) =
   assert.equal(found.results[0].content, '甲公司发布劳务派遣招标');
   assert.equal(found.results[0].media, '采购网');
   assert.equal(found.results[0].publish_date, '2026-12-01T00:00:00+00:00');
+  assert.equal(found.results[0].authority, 4);
+  assert.equal(found.results[0].rerank_score, 2.5);
+  await searchPublicWeb('山东 工厂直招', 40, { operators: 'after:2026-12-15 -site:ccgp.gov.cn', intent: '企业直招' });
+  assert.deepEqual(JSON.parse(calls[1].options.body), {
+    query: '山东 工厂直招 after:2026-12-15 -site:ccgp.gov.cn', count: 40, need_content: true, ori_question: '企业直招',
+  });
 });
 
 test('智谱搜索协议使用配置地址和 search_result', async (t) => {

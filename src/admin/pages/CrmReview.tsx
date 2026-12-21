@@ -1,10 +1,13 @@
+import { useState } from 'react';
+import { OpportunityFilter, OpportunityTag } from '../crm/Opportunity';
 import { useLeadPage } from '../crm/useLeadPage';
 import { crmApi } from '../api';
 import CrmNav from '../crm/CrmNav';
 
 export default function CrmReview() {
 
-  const { leads, error, pager, reload } = useLeadPage('/review');
+  const [group, setGroup] = useState('');
+  const { leads, error, pager, reload } = useLeadPage('/review', { group });
 
   async function act(id: number, action: 'publish' | 'discard') {
     try {
@@ -21,6 +24,7 @@ export default function CrmReview() {
         <h1 className="text-xl font-bold text-slate-900">待审线索</h1>
         <CrmNav />
       </div>
+      <OpportunityFilter value={group} onChange={setGroup} />
       {error && <p className="text-sm text-red-600">{error}</p>}
       <div className="space-y-3">
         {!leads.length && <p className="rounded-xl bg-white px-4 py-8 text-center text-sm text-slate-400 shadow-sm">没有待审线索</p>}
@@ -28,7 +32,7 @@ export default function CrmReview() {
           <article key={lead.id} className="rounded-xl bg-white p-4 shadow-sm">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 className="font-semibold text-slate-900">{lead.company}</h2>
+                <h2 className="font-semibold text-slate-900">{lead.company}<OpportunityTag lead={lead} /></h2>
                 <p className="mt-1 text-sm text-slate-600">{lead.summary}</p>
                 <p className="mt-1 text-xs text-slate-400">
                   置信度 {lead.confidence ?? '—'} · {lead.source_name} · {lead.phone || '无电话'}

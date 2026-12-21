@@ -100,7 +100,10 @@ function searchProtocol(format) {
     return {
       queryLimit: 128,
       countLimit: 50,
-      body: (query, count) => ({ query, count, need_content: true }),
+      body: (query, count, { operators, intent }) => ({
+        query: [query, operators].filter(Boolean).join(' '), count, need_content: true,
+        ori_question: intent || undefined,
+      }),
       rows: (data) => data?.results,
     };
   }
@@ -191,6 +194,8 @@ function asPublicSearchResult(row, format) {
     snippet,
     content: summary,
     pageText,
+    rerank_score: row?.rerank_score,
+    authority: row?.authority,
     media: String(row?.media || row?.site_name || ''),
     publish_date: published,
     published_at: published,
@@ -209,7 +214,7 @@ function searchFailureReason(error) {
  * 公开网页搜索。完整地址、协议和钥匙都来自配置，文本模型换服务商时不必改这里。
  * 只返回搜索结果里的链接，不采用模型自己写出的网址。
  */
-export async function searchPublicWeb(query, count = 5) {
+export async function searchPublicWeb(query, count = 5, options = {}) {
   const cfg = aiConfig();
   const key = cfg.searchKey || String(process.env.AI_API_KEY || '').trim();
   if (!cfg.searchUrl) return { skipped: true, reason: '未配置搜索接口', results: [] };
@@ -223,7 +228,7 @@ export async function searchPublicWeb(query, count = 5) {
     const data = await request(cfg.searchUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify(protocol.body(searchQuery, limit)),
+      body: JSON.stringify(protocol.body(searchQuery, limit, options)),
     });
     const rows = protocol.rows(data);
     const results = (Array.isArray(rows) ? rows : []).map(row => asPublicSearchResult(row, cfg.searchFormat)).filter(row => row.url);

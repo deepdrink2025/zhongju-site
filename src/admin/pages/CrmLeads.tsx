@@ -1,3 +1,4 @@
+import { OpportunityFilter, OpportunityTag } from '../crm/Opportunity';
 import { useEffect, useState } from 'react';
 import { useLeadPage } from '../crm/useLeadPage';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -30,7 +31,8 @@ export default function CrmLeads() {
   const [status, setStatus] = useState(params.get('status') || '');
   const [overdue, setOverdue] = useState(params.get('overdue') === '1');
 
-  const { leads, error, pager } = useLeadPage('/leads', { q: q.trim(), owner, status, overdue: overdue ? '1' : '' });
+  const [group, setGroup] = useState('');
+  const { leads, error, pager } = useLeadPage('/leads', { group, q: q.trim(), owner, status, overdue: overdue ? '1' : '' });
 
   useEffect(() => {
     crmApi<{ users: { id: number; name: string }[] }>('/assignees')
@@ -51,6 +53,7 @@ export default function CrmLeads() {
           value={q}
           onChange={(e) => setQ(e.target.value)}
         />
+        <OpportunityFilter value={group} onChange={setGroup} />
         <select className="select max-w-[10rem]" value={owner} onChange={(e) => setOwner(e.target.value)}>
           <option value="">全部认领人</option>
           <option value="none">未认领</option>
@@ -102,6 +105,7 @@ export default function CrmLeads() {
                   <Link to={`/admin/crm/leads/${lead.id}`} className="font-medium hover:underline">
                     {lead.company}
                   </Link>
+                  <OpportunityTag lead={lead} />
                   <p className="max-w-xs text-xs text-slate-500">{lead.summary}</p>
                 </td>
                 <td className="px-4 py-3">{lead.owner_name || '—'}</td>
