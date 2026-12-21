@@ -17,6 +17,7 @@ import {
   validateFollowup,
 } from '../src/crm/rules.js';
 import {
+  checkLeadEvidence,
   fetchPublicPage,
   htmlToText,
   isPrivateAddress,
@@ -153,9 +154,9 @@ test('空白检索提示词回落到默认说明，管理员改过的提示词�
 });
 
 test('只有本次打开过的页面才能作为检索来源入库', () => {
-  const opened = ['https://example.com/job'];
+  const opened = new Map([['https://example.com/job', { text: '甲公司劳务派遣服务采购公告' }]]);
   const accepted = acceptRetrievedLeads(
-    [{ company: '甲公司', summary: '招工 20 人', source_url: 'https://example.com/job', confidence: 0.8 }],
+    [{ company: '甲公司', summary: '劳务派遣采购', source_url: 'https://example.com/job/#top', confidence: 0.8 }],
     opened
   );
   assert.equal(accepted.leads.length, 1);
@@ -172,6 +173,154 @@ test('只有本次打开过的页面才能作为检索来源入库', () => {
   assert.equal(client.leads.length, 0);
   assert.match(client.rejected[0], /客户公司/);
   assert.equal(isClientCompany('临邑中聚人力资源有限公司'), true);
+});
+
+const detail = 'https://example.com/notice/20261221.html';
+const announcement = '甲公司劳务派遣服务采购公告';
+function screen(text, fields = {}, url = detail) {
+  const row = { company: '甲公司', summary: '公开采购劳务派遣服务', excerpt: announcement, confidence: 1, ...fields, source_url: url };
+  return acceptRetrievedLeads([row], new Map([[urlKey(url), { text }]]));
+}
+
+test('详情正文必须有需求单位和对外寻找承办方的证据，不能靠模型改写补足', () => {
+  for (const text of [
+    '乙公司劳务派遣服务采购公告',
+    '甲公司扩产，直招 200 人，提供食宿。',
+    '甲公司公开招聘劳务派遣人员20人，面向社会报名。',
+    '甲公司正在招聘采购专员，负责服务采购及招标文件编制。',
+    '甲公司招标公告，采购办公用品。\n相关公告\n乙公司派遣服务招标公告',
+    '甲公司拟招募客服人员，工作内容为对接外包服务商。',
+    '甲公司招募外包服务商客服岗位。',
+  ]) assert.equal(screen(text).leads.length, 0, text);
+
+  for (const text of [
+    announcement,
+    '甲公司正在寻找生产线外包承办方，尚未委托任何公司。',
+    '甲公司公开征集劳务派遣供应商，投标人须为有资质的人力资源公司。',
+    '甲公司拟委托一家人力资源公司代理招聘，现面向社会遴选服务机构。',
+    '甲公司通过公开招标选择一家人力资源公司负责招聘。',
+    '甲公司劳务派遣服务采购公告，派遣单位须为具有独立法人资格的劳务派遣公司。',
+    '甲公司未委托任何人力资源公司招聘，现面向社会公开征集招聘服务商。',
+    '甲公司公开招标劳务派遣服务。中标（成交）公告发布后领取通知书。',
+    '甲公司人事托管项目竞争性磋商公告。成交供应商应负责本项目的人员管理。',
+    '乙项目管理有限公司受甲公司委托，就甲公司劳务外包项目进行公开招标。',
+    '甲公司已委托乙招标代理有限公司组织采购。现公开招标招聘外包服务。',
+    '甲公司招聘外包服务采购公告。中标人须与派遣人员签订劳动合同。',
+    '甲公司劳务派遣服务项目采购，预算300万元。',
+    '甲公司劳务外包项目。现公开招标，欢迎投标。',
+    '甲公司遴选具有资质的人力资源服务公司提供劳务派遣服务。',
+    announcement + '\n返回公告列表',
+    announcement + '\n上一篇：乙公司劳务派遣中标结果公告',
+  ]) assert.equal(screen(text).leads.length, 1, text);
+  const agency = '乙项目管理公司受甲公司委托，就劳务外包项目进行公开招标。';
+  assert.equal(screen(agency, { company: '乙项目管理公司' }).leads.length, 0);
+  assert.equal(screen(agency).leads.length, 1);
+});
+
+test('明确受托、派遣、招聘单位或已有结果时即使有招标字样也不进待审或共域', () => {
+  for (const fact of [
+    '本次招聘已定向委托给乙人力资源有限公司。',
+    '本项目拟委托山东乙人力资源有限公司开展招聘。',
+    '受托单位：山东乙人力资源管理有限公司。',
+    '受甲公司委托，乙人力资源服务有限公司面向社会招聘。',
+    '由乙人力资源有限公司负责此次招聘工作。',
+    '劳 务 派 遣 单 位 ： 乙 劳 务 派 遣 有 限 公 司。',
+    '招 聘 单 位\n乙呼叫中心服务外包有限公司',
+    '录用后与乙人力资源服务有限公司签订劳动合同，派遣至甲公司。',
+    '已与乙人力资源管理有限公司签订劳务派遣服务协议。',
+    '由乙人力资源服务有限公司进行劳务派遣。',
+    '乙劳务派遣有限公司为此次招聘的派遣单位。',
+    '中标（成交）供应商：乙人力公司。',
+    '本项目由乙外包公司负责。',
+    '承办方已确定为乙服务有限公司。',
+    '中标（成交）结果公告',
+    '成交供应商名称：乙公司。',
+    '本项目报名已截止。',
+  ]) {
+    const result = screen(announcement + '。\n' + fact, { confidence: 0.1 });
+    assert.equal(result.leads.length, 0, fact);
+    assert.match(result.rejected[0], /指定|结束/, fact);
+  }
+  for (const field of ['summary', 'excerpt', 'demand_type']) {
+    assert.equal(screen(announcement, { [field]: '派遣单位为乙劳务有限公司' }).leads.length, 0, field);
+  }
+});
+
+test('同行自己招人和以用工单位名义提交的同行招聘广告都排除', () => {
+  for (const company of ['乙人力资源有限公司', '乙劳务公司', '乙呼叫中心外包公司', '乙服务外包股份有限公司']) {
+    const text = company + '诚聘客服50名，派驻甲公司，原项目为劳务外包服务采购。';
+    assert.equal(screen(text, { company }).leads.length, 0, company);
+    assert.equal(screen(text).leads.length, 0, company);
+  }
+});
+
+test('按地址与页面正文排除检索入口，保留有详情标识的单条公告', () => {
+  for (const path of ['/', '/index.html', '/notices', '/notice/list_2.shtml', '/noticeList.aspx', '/search/bid',
+    '/search.html?q=招标', '/s?wd=招聘', '/find?keyword=劳务', '/n?pageNo=3', '/index.php?action=list']) {
+    const result = screen(announcement, {}, 'https://example.com' + path);
+    assert.equal(result.leads.length, 0, path);
+    assert.match(result.rejected[0], /详情页/);
+  }
+  for (const body of ['公告列表', '招标检索结果，共找到32条', '上一页 1 2 下一页', '乙公司外包招标公告 2026-12-21']) {
+    assert.equal(screen(body + '\n' + announcement + ' 2026-12-20').leads.length, 0, body);
+  }
+  for (const path of ['/notice/123.html', '/index.php?articleId=23', '/content?id=3', '/s/Ab42']) {
+    assert.equal(screen(announcement, {}, 'https://example.com' + path).leads.length, 1, path);
+  }
+});
+
+test('必访列表只作入口，正文末尾的委托信息不可被模型省略，简报只推荐合格公告', async () => {
+  const list = 'https://example.com/list';
+  const assigned = 'https://example.com/notice/1';
+  const old = '乙公司公开招标劳务外包服务';
+  const pages = new Map([[list, announcement], [detail, announcement], [assigned, old + '。' + '资料'.repeat(4000) + '。受托单位：丙人力有限公司']]);
+  const result = await runRetrieval({ retrieve_prompt: '列出所有招聘单位' }, { urls: [...pages.keys()].map(url => ({ url })) }, {
+    open: async url => ({ url, text: pages.get(url) }),
+    async chat(messages) {
+      assert.match(messages[0].content, /公告详情页/);
+      assert.match(messages[0].content, /已委托/);
+      return { content: JSON.stringify({ briefing: '请优先联系乙公司', leads: [
+        { company: '甲公司', summary: '公开采购', excerpt: announcement, source_url: list, confidence: 1 },
+        { company: '乙公司', summary: '劳务外包', excerpt: old, source_url: assigned, confidence: 1 },
+        { company: '甲公司', summary: '公开采购', excerpt: announcement, source_url: detail, confidence: 1 },
+      ] }) };
+    },
+  });
+  assert.equal(result.failed, undefined, result.reason);
+  assert.deepEqual(result.leads.map(l => l.source_url), [detail]);
+  assert.equal(shouldAutoPublish(result.leads[0]), true);
+  assert.equal(result.filtered, 2);
+  assert.match(result.briefing, /甲公司/);
+  assert.match(result.briefing, /排除/);
+  assert.doesNotMatch(result.briefing, /乙公司/);
+});
+
+test('搜索接口正文同样筛选，全部排除是正常空结果，未打开来源仍失败', async () => {
+  const run = (source_url, title = '', pageText = announcement + '。招聘单位：乙人力资源有限公司') => {
+    let turn = 0;
+    return runRetrieval({}, {}, {
+      lookup: async () => [{ address: '8.8.8.8' }],
+      search: async () => ({ results: [{ url: detail, title, pageText }] }),
+      async chat() {
+        turn++;
+        if (turn === 1) return { toolCalls: [{ id: '1', name: 'search_web', arguments: { query: '派遣' } }] };
+        if (turn === 2) return { toolCalls: [{ id: '2', name: 'open_page', arguments: { url: detail } }] };
+        return { content: JSON.stringify({ briefing: '请联系甲公司', leads: [
+          { company: '甲公司', summary: '采购派遣服务', source_url, confidence: 1 },
+        ] }) };
+      },
+    });
+  };
+  const result = await run(detail);
+  assert.equal(result.failed, undefined, result.reason);
+  assert.equal(result.fetched, 1);
+  assert.deepEqual(result.leads, []);
+  assert.match(result.briefing, /今日无新增/);
+  assert.doesNotMatch(result.briefing, /请联系/);
+  assert.equal((await run(detail, '甲公司劳务派遣成交结果公告', announcement)).filtered, 1);
+  assert.equal((await run(detail, '招标公告列表', announcement)).filtered, 1);
+  assert.equal((await run(detail, announcement, '甲公司正在招工')).filtered, 1);
+  assert.equal((await run(detail + '?unopened=1')).failed, true);
 });
 
 test('检索只把已保存的提示词交给模型', async () => {
@@ -287,7 +436,7 @@ test('检索对话会先打开页面，再接收核对后的线索', async () =>
         return {
           content: JSON.stringify({
             briefing: '核对完成',
-            leads: [{ company: '甲公司', summary: '招工 20 人', source_url: 'https://example.com/job', confidence: 0.9 }],
+            leads: [{ company: '甲公司', summary: '招募派遣服务商', source_url: 'https://example.com/job', confidence: 0.9 }],
           }),
         };
       },
@@ -295,7 +444,7 @@ test('检索对话会先打开页面，再接收核对后的线索', async () =>
         return { results: [] };
       },
       async open(url) {
-        return { url, text: '甲公司招聘 20 人' };
+        return { url, text: '甲公司公开招募派遣服务商，派遣 20 人' };
       },
       async findExisting() {
         return [];
@@ -307,34 +456,28 @@ test('检索对话会先打开页面，再接收核对后的线索', async () =>
   assert.match(result.briefing, /核对完成/);
 });
 
-test('单位、摘录与联系方式必须属于同一条信息，拒绝跨段、跨行和拼接数字', async () => {
+test('单位、摘录与联系方式必须属于同一条信息，拒绝跨段、跨行和拼接数字', () => {
   const url = 'https://example.com/jobs';
   const a = { company: '甲公司', summary: '招聘焊工', excerpt: '招聘焊工', phone: '13812345678',
     source_url: url, confidence: 0.96 };
   const rows = htmlToText('<table><tr>\n<td><p>甲公司</p></td>\n  <td>招聘焊工</td>\n<td>138-1234-5678</td></tr>' +
     '<tr><td>乙公司</td><td>招聘电工</td><td>13912345678 李先生 wxB</td></tr></table>');
   assert.equal(rows.split('\n').length, 2);
-  const verify = async (text, lead) => {
-    const result = await runRetrieval({}, { urls: [{ url }] }, {
-      open: async () => ({ url, text }),
-      chat: async () => ({ content: JSON.stringify({ leads: [lead] }) }),
-    });
-    return shouldAutoPublish(result.leads[0]);
-  };
-  assert.equal(await verify(rows, a), true);
-  assert.equal(await verify(rows, { ...a, phone: '13912345678' }), false);
-  assert.equal(await verify(rows, { ...a, wechat: 'wxB' }), false);
-  assert.equal(await verify(rows, { ...a, contact_name: '李先生' }), false);
-  assert.equal(await verify(rows, { ...a, excerpt: '招聘电工' }), false);
-  assert.equal(await verify(htmlToText('<p>甲公司招聘焊工</p><p>乙公司 13812345678</p>'), a), false);
-  assert.equal(await verify('甲公司招聘焊工。乙公司招聘电工 13812345678', a), false);
-  assert.equal(await verify('甲公司招聘焊工 13812345678；乙公司招聘电工 13912345678', a), true);
-  assert.equal(await verify('甲公司招聘焊工 13812345678 微信 wxA9', { ...a, wechat: 'wxA' }), false);
-  assert.equal(await verify('甲公司招聘焊工 13812345678 微信 wxA9', { ...a, wechat: 'wxA9' }), true);
-  assert.equal(await verify('甲公司招聘焊工 138 人，编号 12345678', a), false);
-  assert.equal(await verify('甲公司招聘焊工 913812345678', a), false);
-  assert.equal(await verify('甲公司招聘焊工 138 1234 5678', a), true);
-  assert.equal(await verify('甲公司招聘焊工 （0534）1234567', { ...a, phone: '0534-1234567' }), true);
+  const verify = (text, lead) => shouldAutoPublish(checkLeadEvidence(normalizeExtracted(lead, url), text));
+  assert.equal(verify(rows, a), true);
+  assert.equal(verify(rows, { ...a, phone: '13912345678' }), false);
+  assert.equal(verify(rows, { ...a, wechat: 'wxB' }), false);
+  assert.equal(verify(rows, { ...a, contact_name: '李先生' }), false);
+  assert.equal(verify(rows, { ...a, excerpt: '招聘电工' }), false);
+  assert.equal(verify(htmlToText('<p>甲公司招聘焊工</p><p>乙公司 13812345678</p>'), a), false);
+  assert.equal(verify('甲公司招聘焊工。乙公司招聘电工 13812345678', a), false);
+  assert.equal(verify('甲公司招聘焊工 13812345678；乙公司招聘电工 13912345678', a), true);
+  assert.equal(verify('甲公司招聘焊工 13812345678 微信 wxA9', { ...a, wechat: 'wxA' }), false);
+  assert.equal(verify('甲公司招聘焊工 13812345678 微信 wxA9', { ...a, wechat: 'wxA9' }), true);
+  assert.equal(verify('甲公司招聘焊工 138 人，编号 12345678', a), false);
+  assert.equal(verify('甲公司招聘焊工 913812345678', a), false);
+  assert.equal(verify('甲公司招聘焊工 138 1234 5678', a), true);
+  assert.equal(verify('甲公司招聘焊工 （0534）1234567', { ...a, phone: '0534-1234567' }), true);
 });
 
 test('联网搜索不可用时，本次检索记为失败，不把空结果当成完成', async () => {
@@ -557,7 +700,7 @@ test('优先核对搜索正文，仅有摘要时直接读取网页，拒绝非�
 
 test('长网页只在首次阅读时发送完整内容，后续保留关键原句，入库仍核对原文', async () => {
   const url = 'https://example.org/job';
-  const evidence = '甲公司招聘20人，联系电话13800000000';
+  const evidence = '甲公司公开招标劳务派遣20人，联系电话13800000000';
   const text = '公告内容'.repeat(1200) + '\n' + evidence;
   const progress = [];
   const lengths = [];
@@ -573,7 +716,7 @@ test('长网页只在首次阅读时发送完整内容，后续保留关键原�
         return { toolCalls: [{ id: 'lookup', name: 'find_existing', arguments: { company: '甲公司' } }] };
       }
       return { content: JSON.stringify({ leads: [{
-        company: '甲公司', summary: '招聘20人', excerpt: evidence, source_url: url, confidence: 0.9,
+        company: '甲公司', summary: '公开招标劳务派遣20人', excerpt: evidence, source_url: url, confidence: 0.9,
       }] }) };
     },
   });
@@ -590,13 +733,13 @@ test('失败页面不重复抓取，连续重复时强制汇总已打开的来�
   const result = await runRetrieval({}, { urls: [{ url: good }] }, {
     async open(url) {
       attempted.push(url);
-      if (url === good) return { url, text: '甲公司招聘人员' };
+      if (url === good) return { url, text: '甲公司寻找外包承办方' };
       throw new Error('socket hang up');
     },
     async chat(messages, { toolChoice }) {
       turns++;
       if (toolChoice === 'none') {
-        return { content: JSON.stringify({ leads: [{ company: '甲公司', source_url: good, summary: '招聘人员', excerpt: '甲公司招聘人员' }] }) };
+        return { content: JSON.stringify({ leads: [{ company: '甲公司', source_url: good, summary: '外包', excerpt: '甲公司寻找外包承办方' }] }) };
       }
       const url = turns === 1 ? 'https://www.example.com/job' : 'http://example.com/job';
       return { toolCalls: [{ id: String(turns), name: 'open_page', arguments: { url } }] };
@@ -651,9 +794,9 @@ test('不能将缺失证据、空页面、无检索或不合法的结果登记�
   const blank = await runRetrieval({}, { urls: [{ url }] }, { open: async () => ({ url, text: '' }), chat: answer });
   assert.deepEqual([blank.failed, blank.attempted, blank.fetched], [true, 1, 0]);
   const review = await runRetrieval({}, { urls: [{ url }] }, {
-    open: async () => ({ url, text: '甲公司招工' }),
+    open: async () => ({ url, text: '甲公司代理招聘服务招标公告' }),
     chat: async () => ({ content: JSON.stringify({ leads: [
-      { company: '甲公司', source_url: url, excerpt: '页面没有这段话', summary: '招聘', confidence: 1 },
+      { company: '甲公司', source_url: url, excerpt: '页面没有这段话', summary: '代理招聘招标', confidence: 1 },
     ] }) }),
   });
   assert.equal(shouldAutoPublish(review.leads[0]), false);

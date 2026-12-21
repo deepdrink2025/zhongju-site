@@ -237,7 +237,7 @@ test('签约按上海日期归属首次登记人，团队和明细一致，重�
   assert.equal(both.total, current.total + 3);
 });
 
-const source = 'https://example.com/list';
+const source = 'https://example.com/notice/123.html';
 async function profile(name, enabled = false) {
   const data = await api(admin, 'crm/profiles', {
     name: tag + name, request_text: '查公开信息', retrieve_prompt: '核对招聘单位',
@@ -249,7 +249,7 @@ async function profile(name, enabled = false) {
 
 function fixture(names, options = {}) {
   const leads = names.map((name, i) => ({
-    company: tag + name, summary: '招工', source_url: source, excerpt: tag + name + '招工',
+    company: tag + name, summary: '劳务外包招标', source_url: source, excerpt: tag + name + '公开招标劳务外包服务',
     confidence: 0.89, published_at: options.dates?.[i],
   }));
   return {
@@ -303,16 +303,36 @@ test('手动提交立即返回，定时与手动互斥，慢任务不会被另�
   assert.equal((await processNextRun(pool, fixture([]))).id, queued.id);
 });
 
+test('筛掉已委托公告后不写待审、共域、来源或重复计次，任务正常完成', async () => {
+  const id = await profile('筛选');
+  const existing = await lead('已有单位', { summary: '劳务外包招标' });
+  const deps = fixture(['已有单位', '新单位']);
+  await runProfile(pool, id);
+  const run = await processNextRun(pool, {
+    ...deps,
+    async open(url) {
+      const page = await deps.open(url);
+      return { ...page, text: page.text + '。受托单位：乙人力资源服务有限公司。' };
+    },
+  });
+  assert.deepEqual([run.status, run.inserted, run.review_count, run.skipped], ['done', 0, 0, 2]);
+  assert.match(run.briefing, /排除 2 条/);
+  const [rows] = await pool.query('SELECT id, seen_count FROM crm_leads WHERE id=? OR company=?', [existing, tag + '新单位']);
+  assert.deepEqual(rows, [{ id: existing, seen_count: 1 }]);
+  const [sources] = await pool.query('SELECT * FROM crm_lead_sources WHERE lead_id=?', [existing]);
+  assert.equal(sources.length, 0);
+});
+
 test('同页电话错配进入待审，核对通过的另一家正常发布', async () => {
   const id = await profile('核对电话');
   const a = tag + '机械公司', b = tag + '电子公司';
   const leads = [a, b].map(company => ({
-    company, summary: '招聘', excerpt: company + '招聘', source_url: source, phone: '13912345678', confidence: 0.96,
+    company, summary: '招聘外包', excerpt: company + '公开招标招聘外包服务', source_url: source, phone: '13912345678', confidence: 0.96,
   }));
   await runProfile(pool, id);
   const run = await processNextRun(pool, {
     ...fixture([]),
-    async open(url) { return { url, text: a + '招聘 13812345678\n' + b + '招聘 139-1234-5678' }; },
+    async open(url) { return { url, text: leads[0].excerpt + ' 13812345678\n' + leads[1].excerpt + ' 139-1234-5678' }; },
     async chat() { return { content: JSON.stringify({ leads }) }; },
   });
   assert.deepEqual([run.status, run.inserted, run.review_count], ['done', 1, 1]);

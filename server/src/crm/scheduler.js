@@ -144,6 +144,7 @@ export async function processNextRun(pool, deps) {
     deps ??= retrievalDeps(pool, shanghaiParts().day);
     let profile;
     let leads = [];
+    let filtered = 0;
     if (run.profile_id === 0) {
       const input = typeof run.prompt_input === 'string' ? JSON.parse(run.prompt_input) : run.prompt_input;
       briefing = await optimizeRetrievePrompt(input.request_text, { ...input, chatFn: metered(deps.promptChat || chat) });
@@ -158,12 +159,13 @@ export async function processNextRun(pool, deps) {
       briefing = result.briefing;
       if (result.failed || result.skipped) throw new Error(result.reason || '检索失败');
       leads = result.leads;
+      filtered = result.filtered;
       await onProgress({ stage: '正在保存商机', attempted: stats.attempted, fetched: stats.fetched, searches: result.searches });
     }
     await withTransaction(pool, async db => {
       const [[current]] = await db.query('SELECT status FROM crm_fetch_runs WHERE id=? FOR UPDATE', [run.id]);
       if (current?.status !== 'running') return;
-      const counts = { inserted: 0, review_count: 0, skipped: 0 };
+      const counts = { inserted: 0, review_count: 0, skipped: filtered };
       const seen = new Set();
       for (const lead of leads) counts[await saveLead(db, lead, profile, seen)]++;
       await db.query(

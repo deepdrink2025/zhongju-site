@@ -7,6 +7,7 @@ import net from 'node:net';
 import http from 'node:http';
 import https from 'node:https';
 import { chat, parseJson, searchPublicWeb } from '../activities/ai.js';
+import { OPPORTUNITY_RULES, opportunityRejection } from './opportunity.js';
 import { normalizeCompany, normalizePhone } from './rules.js';
 
 const MAX_BYTES = 1_500_000;
@@ -361,7 +362,7 @@ export async function extractLeads({ pageUrl, text, profile }) {
       {
         role: 'system',
         content:
-          '你从公开网页正文中抽取企业用工或人力服务需求。只输出 JSON 对象，不要编造页面上没有的电话或单位。没有需求时 leads 为空数组。',
+          '你从公开网页正文中抽取企业用工或人力服务需求。只输出 JSON 对象，不要编造页面上没有的电话或单位。没有需求时 leads 为空数组。' + OPPORTUNITY_RULES,
       },
       {
         role: 'user',
@@ -381,7 +382,9 @@ export async function extractLeads({ pageUrl, text, profile }) {
   if (result.skipped) return { skipped: true, reason: result.reason, leads: [] };
   const parsed = parseJson(result.content);
   const rows = Array.isArray(parsed?.leads) ? parsed.leads : [];
-  const leads = rows.map(row => normalizeExtracted(row, pageUrl));
+  const key = urlKey(pageUrl);
+  const leads = rows.map(row => normalizeExtracted(row, pageUrl)).filter(lead =>
+    key && lead.source_url_key === key && lead.company_key && lead.summary && text && !opportunityRejection(lead, { text }));
   const companies = leads.map(lead => lead.company);
   return { skipped: false, leads: leads.map(lead => checkLeadEvidence(lead, text, companies)) };
 }

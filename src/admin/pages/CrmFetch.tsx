@@ -506,7 +506,7 @@ export default function CrmFetch() {
                 value={form.retrieve_prompt}
                 onChange={(e) => setForm({ ...form, retrieve_prompt: e.target.value })}
               />
-              <p className="mt-1 text-xs text-slate-400">生成结果按每日商机简报的六步格式整理。核对并按需修改后保存，下一次自动检索或立即检索都只使用这份提示词。</p>
+              <p className="mt-1 text-xs text-slate-400">手动和定时检索都只收录仍在寻找承办方的公告详情。已委托项目和同行招聘广告会被排除，列表页和搜索页只能用来查找公告。</p>
             </div>
             <div>
               <label className="label">每日执行时间</label>
