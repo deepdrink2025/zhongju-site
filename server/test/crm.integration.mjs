@@ -277,7 +277,10 @@ test('手动提交立即返回，定时与手动互斥，慢任务不会被另�
   });
   try {
     await Promise.race([started.promise, active.then(row => { throw new Error(row?.error || '未领取'); })]);
-    assert.equal((await api(admin, 'crm/fetch/runs/' + run.id)).run.status, 'running');
+    const progress = (await api(admin, 'crm/fetch/runs/' + run.id)).run;
+    assert.equal(progress.status, 'running');
+    assert.equal(progress.fetched, 1);
+    assert.match(progress.briefing, /正在提取商机/);
     assert.equal(await releaseInterruptedRuns(pool), 0);
     assert.equal(await processNextRun(pool, deps), null);
     assert.equal((await submit()).http, 409);

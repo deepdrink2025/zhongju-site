@@ -12,7 +12,7 @@ const queueLock = db => db.query('SELECT id FROM crm_rules WHERE id=1 FOR UPDATE
 
 export async function releaseInterruptedRuns(db) {
   const [result] = await db.query(
-    `UPDATE crm_fetch_runs SET status='failed', error='任务心跳中断，请重新提交', finished_at=NOW(), prompt_input=NULL
+    `UPDATE crm_fetch_runs SET status='failed', error='任务心跳中断，请重新提交', finished_at=NOW(), prompt_input=NULL, briefing=NULL
      WHERE status='running' AND COALESCE(heartbeat_at, started_at) < DATE_SUB(NOW(), INTERVAL 5 MINUTE)`
   );
   return result.affectedRows;
@@ -125,6 +125,20 @@ export async function processNextRun(pool, deps) {
     return result;
   };
   let briefing = '';
+  // 运行中用 briefing 显示阶段，结束时由最终简报或错误说明覆盖。
+  let lastProgress = '';
+  async function onProgress({ stage, attempted, fetched, searches }) {
+    stats.attempted = attempted;
+    stats.fetched = fetched;
+    const label = `${stage} · 已搜索 ${searches} 次`;
+    const key = [label, attempted, fetched, stats.tokens].join('/');
+    if (key === lastProgress) return;
+    const [update] = await pool.query(
+      "UPDATE crm_fetch_runs SET ?, briefing=?, heartbeat_at=NOW() WHERE id=? AND status='running'",
+      [stats, label, run.id]);
+    if (!update.affectedRows) throw new Error('检索任务已结束');
+    lastProgress = key;
+  }
   try {
     if (!deps && !aiConfig().text) throw new Error('未配置文本模型，检索未执行');
     deps ??= retrievalDeps(pool, shanghaiParts().day);
@@ -136,12 +150,15 @@ export async function processNextRun(pool, deps) {
     } else {
       [[profile]] = await pool.query('SELECT * FROM crm_profiles WHERE id=?', [run.profile_id]);
       if (!profile) throw new Error('检索方案已删除');
-      const result = await runRetrieval(profile, readStoredSources(profile.sources_json), { ...deps, chat: metered(deps.chat) });
+      const result = await runRetrieval(profile, readStoredSources(profile.sources_json), {
+        ...deps, chat: metered(deps.chat), onProgress,
+      });
       stats.fetched = result.fetched;
       stats.attempted = result.attempted;
       briefing = result.briefing;
       if (result.failed || result.skipped) throw new Error(result.reason || '检索失败');
       leads = result.leads;
+      await onProgress({ stage: '正在保存商机', attempted: stats.attempted, fetched: stats.fetched, searches: result.searches });
     }
     await withTransaction(pool, async db => {
       const [[current]] = await db.query('SELECT status FROM crm_fetch_runs WHERE id=? FOR UPDATE', [run.id]);

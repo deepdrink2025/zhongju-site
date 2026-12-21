@@ -26,6 +26,17 @@ type FetchRun = {
   finished_at?: string | null;
 };
 
+function progressText(run: FetchRun) {
+  if (run.status === 'queued') return '等待后台领取任务';
+  if (run.status !== 'running') return '';
+  const fetched = run.fetched || 0;
+  const failed = (run.attempted || 0) - fetched;
+  const counts = [`已核对 ${fetched} 页`];
+  if (failed > 0) counts.push(`${failed} 页未能打开`);
+  if (run.tokens) counts.push(`${run.tokens.toLocaleString()} Token`);
+  return [run.briefing || '正在准备检索', ...counts].join(' · ');
+}
+
 function runClock(value?: string | null) {
   const d = value ? new Date(value) : null;
   if (!d || Number.isNaN(d.getTime())) return { date: '—', time: '—' };
@@ -281,6 +292,7 @@ export default function CrmFetch() {
           <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
             {profiles.map((profile) => {
               const latest = runs.find((run) => Number(run.profile_id) === profile.id);
+              const current = pending(profile.id);
               const latestClock = latest ? runClock(latest.started_at) : null;
               const latestStatus = latest ? RUN_STATUS[String(latest.status)] || String(latest.status || '') : '';
               const selected = profile.id === activeId;
@@ -314,6 +326,12 @@ export default function CrmFetch() {
                       <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition ${profile.enabled ? 'left-[22px]' : 'left-0.5'}`} />
                     </button>
                   </div>
+                  {current && (
+                    <p role="status" className="mt-3 flex items-start gap-2 text-sm font-medium tabular-nums text-blue-700">
+                      <span aria-hidden className="mt-1 h-3 w-3 shrink-0 rounded-full border-2 border-current border-r-transparent motion-safe:animate-spin" />
+                      {progressText(current)}
+                    </p>
+                  )}
                   <div className="mt-3 flex flex-wrap gap-2">
                     <button className="btn-plain" disabled={Boolean(pending(profile.id))} onClick={() => startEdit(profile)}>
                       编辑
@@ -351,7 +369,7 @@ export default function CrmFetch() {
             {visibleRuns.map((run) => {
               const clock = runClock(run.started_at);
               const status = RUN_STATUS[String(run.status)] || String(run.status || '');
-              const preview = String(run.error || run.briefing || '没有当日说明').replace(/\s+/g, ' ').trim();
+              const preview = String(progressText(run) || run.error || run.briefing || '没有当日说明').replace(/\s+/g, ' ').trim();
               return (
                 <li key={run.id} className="flex items-center gap-2 px-2 py-2 hover:bg-slate-50">
                   <button type="button" className="flex min-w-0 flex-1 items-center gap-4 px-2 py-1 text-left" onClick={() => setSelectedRun(run)}>
@@ -428,8 +446,8 @@ export default function CrmFetch() {
             </dl>
             {selectedRun.error ? <p className="text-red-600">{selectedRun.error}</p> : null}
             <div>
-              <h3 className="font-medium text-slate-900">当日说明</h3>
-              <p className="mt-2 whitespace-pre-wrap text-slate-600">{selectedRun.briefing || '没有当日说明'}</p>
+              <h3 className="font-medium text-slate-900">{progressText(selectedRun) ? '检索进度' : '当日说明'}</h3>
+              <p className="mt-2 whitespace-pre-wrap text-slate-600">{progressText(selectedRun) || selectedRun.briefing || '没有当日说明'}</p>
             </div>
             {canRemoveRun(selectedRun) && (
               <div className="flex justify-end">

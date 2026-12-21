@@ -555,6 +555,34 @@ test('优先核对搜索正文，仅有摘要时直接读取网页，拒绝非�
   assert.equal(result.fetched, 2);
 });
 
+test('长网页只在首次阅读时发送完整内容，后续保留关键原句，入库仍核对原文', async () => {
+  const url = 'https://example.org/job';
+  const evidence = '甲公司招聘20人，联系电话13800000000';
+  const text = '公告内容'.repeat(1200) + '\n' + evidence;
+  const progress = [];
+  const lengths = [];
+  const result = await runRetrieval({}, { urls: [{ url }] }, {
+    open: async () => ({ url, text }),
+    onProgress: p => progress.push(p),
+    findExisting: async () => ({ n: 0 }),
+    async chat(messages) {
+      const page = messages[2].content;
+      lengths.push(page.length);
+      assert.ok(page.includes(evidence));
+      if (lengths.length === 1) {
+        return { toolCalls: [{ id: 'lookup', name: 'find_existing', arguments: { company: '甲公司' } }] };
+      }
+      return { content: JSON.stringify({ leads: [{
+        company: '甲公司', summary: '招聘20人', excerpt: evidence, source_url: url, confidence: 0.9,
+      }] }) };
+    },
+  });
+  assert.equal(result.failed, undefined, result.reason);
+  assert.ok(lengths[1] < lengths[0] / 2);
+  assert.ok(progress.some(p => p.stage === '正在比对已有商机' && p.fetched === 1));
+  assert.equal(result.leads[0].needs_review, false);
+});
+
 test('失败页面不重复抓取，连续重复时强制汇总已打开的来源', async () => {
   const good = 'https://example.org/job';
   const attempted = [];
