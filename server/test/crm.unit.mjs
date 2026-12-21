@@ -30,6 +30,7 @@ import {
   urlKey,
 } from '../src/crm/fetch.js';
 import { DEFAULT_RETRIEVE_PROMPT, acceptRetrievedLeads, alignWorkbuddyPrompt, hasWorkbuddyPromptFormat, isClientCompany, optimizeRetrievePrompt, resolveRetrievePrompt, runRetrieval } from '../src/crm/retrieve.js';
+import { channelPolicy, channelQuery, rankSearchResults } from '../src/crm/channels.js';
 
 test('业务员角色可与合同、活动角色同时保存', () => {
   assert.equal(serializeRoles(['sales', 'contract_admin']), 'contract_admin,sales');
@@ -696,6 +697,102 @@ test('优先核对搜索正文，仅有摘要时直接读取网页，拒绝非�
   assert.deepEqual(direct, [urls[0]]);
   assert.equal(result.failed, undefined, result.reason);
   assert.equal(result.fetched, 2);
+});
+
+test('泛用工词补充征集方向，已有渠道、具体需求及联系方式查询原样保留', () => {
+  assert.equal(channelQuery('济南 生产外包', 0), '济南 生产外包 供应商招募');
+  assert.notEqual(channelQuery('济南 生产外包', 1), channelQuery('济南 生产外包', 0));
+  for (const query of ['甲劳务公司 联系电话', 'site:mp.weixin.qq.com 德州 派遣', '保定 装卸外包 服务商征集', '企业新闻']) {
+    assert.equal(channelQuery(query, 1), query);
+  }
+});
+
+test('按方案排除采购及招标渠道，允许采购的方案仍能发现采购公告', () => {
+  const rows = [
+    { url: 'https://www.ccgp.gov.cn/a', title: announcement },
+    { url: 'https://sd.qianlima.com/b', title: announcement },
+    { url: 'https://sd.example.org/c', title: '劳动用工服务招标公告' },
+    { url: detail, title: '甲公司装卸外包供应商招募' },
+  ];
+  const excluded = channelPolicy('明确不检索、不收录：政府采购网、公共资源交易中心、招投标公告平台。', '2026-12-21');
+  assert.deepEqual(rankSearchResults(rows, excluded).map(x => x.row.url), [detail]);
+  for (const prompt of [DEFAULT_RETRIEVE_PROMPT, '检索政府采购、招投标，排除已委托项目。']) {
+    assert.equal(rankSearchResults(rows, channelPolicy(prompt, '2026-12-21')).length, 4);
+  }
+});
+
+test('优先近期征集，保留招聘网站上的对外合作，避免把职位、推荐链接和结果公告当成需求', () => {
+  const rows = [
+    { url: 'https://job.example.cn/1', title: '人力资源供应商管理专员', pageText: '岗位职责：人才招募。负责供应商管理。' },
+    { url: 'https://hr.example.cn/2', title: '用工信息', pageText: '五险一金\n相关推荐：外包供应商招募' },
+    { url: 'https://example.cn/3', title: '甲公司劳务派遣中标结果公告' },
+    { url: 'https://mp.weixin.qq.com/s/1', title: announcement, publish_date: '2026-11-01' },
+    { url: 'https://mp.weixin.qq.com/s/2', title: announcement },
+    { url: 'https://www.zhaopin.com/4', title: '甲公司生产外包供应商招募', publish_date: '2026-12-20' },
+  ];
+  const picks = rankSearchResults(rows, channelPolicy('近5天', '2026-12-21'));
+  assert.deepEqual(picks.map(p => p.row), [rows[5], rows[4], rows[3]]);
+  assert.ok(picks.every(p => p.signal === '征集'));
+});
+
+test('搜索考察前 24 条并压缩为 6 条，后排企业征集优先，摘要没有资格代替正文', async () => {
+  const rows = Array.from({ length: 24 }, (_, i) => ({
+    url: 'https://local.example.com/' + i, title: i < 8 ? '普工招聘 月薪五千' : '工厂动态',
+  }));
+  rows[20] = { url: detail, content: '导航'.repeat(70) + '现征集生产外包服务商', pageText: '甲公司正在自行招聘员工。' };
+  rows[21] = { url: 'https://industry.example.org/1', title: '企业合作信息' };
+  let turn = 0;
+  const result = await runRetrieval({}, {}, {
+    today: '2026-12-21',
+    lookup: async () => [{ address: '8.8.8.8' }],
+    async search(query, count) {
+      assert.equal(count, 24);
+      assert.match(query, /供应商招募/);
+      return { results: rows.slice(0, count) };
+    },
+    async chat(messages) {
+      turn++;
+      if (turn === 1) return { toolCalls: [{ id: '1', name: 'search_web', arguments: { query: '济南 生产外包' } }] };
+      if (turn === 2) {
+        const { results } = JSON.parse(messages.at(-1).content);
+        assert.equal(results.length, 6);
+        assert.equal(results[0].signal, '征集');
+        assert.match(results[0].snippet, /现征集生产外包服务商/);
+        assert.ok(results.some(r => r.site === 'industry.example.org'));
+        assert.ok(!results.some(r => r.title.includes('普工招聘')));
+        return { toolCalls: [{ id: '2', name: 'open_page', arguments: { url: results[0].ref } }] };
+      }
+      assert.equal(JSON.parse(messages.at(-1).content).url, detail);
+      return { content: JSON.stringify({ leads: [{ company: '甲公司', source_url: detail, summary: '征集生产外包服务商' }] }) };
+    },
+  });
+  assert.equal(result.failed, undefined, result.reason);
+  assert.equal(result.filtered, 1);
+  assert.deepEqual(result.leads, []);
+  assert.match(result.briefing, /24 个去重链接，初筛选出 6 个供核对，其中 1 个含征集信号/);
+});
+
+test('首批只有招聘广告时提示换渠道，预算紧张时直接汇总，避免无效开页', async () => {
+  for (const tight of [false, true]) {
+    let turn = 0;
+    const result = await runRetrieval({}, {}, {
+      search: async () => ({ results: [{ url: detail, title: '外包公司招聘简章' }] }),
+      async chat(messages, options) {
+        turn++;
+        if (turn === 1) return { tokens: tight ? 41000 : 1000, toolCalls: [1, 2, 3].map(i =>
+          ({ id: String(i), name: 'search_web', arguments: { query: '岗位外包' + i } })) };
+        if (turn === 2 && !tight) assert.match(JSON.parse(messages.at(-1).content).hint, /换渠道/);
+        if (turn === 2 && tight) assert.equal(options.toolChoice, 'none');
+        if (turn === 3) {
+          assert.match(messages.at(-1).content, /补搜/);
+          return { toolCalls: [{ id: '4', name: 'search_web', arguments: { query: '工厂劳务外包服务商征集' } }] };
+        }
+        return { content: '{"leads":[]}' };
+      },
+    });
+    assert.equal(result.failed, undefined, result.reason);
+    assert.deepEqual([result.searches, result.attempted, turn], tight ? [3, 0, 2] : [4, 0, 4]);
+  }
 });
 
 test('搜索结果压缩后保留稳定编号，重复网址可补回正文，仍须打开真实详情页', async () => {
