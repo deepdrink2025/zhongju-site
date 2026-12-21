@@ -269,10 +269,9 @@ export async function chatWithTools(messages, { tools = [], toolChoice = 'auto',
     tool_choice: toolChoice,
   };
   if (cfg.thinking) body.thinking = { type: cfg.thinking };
-  if (toolChoice === 'none') {
-    body.response_format = { type: 'json_object' };
-    if (new URL(urlBase).hostname === 'api.siliconflow.cn' && !cfg.thinking) body.enable_thinking = false;
-  }
+  // 商机检索的工具轮也使用非思考模式。保留显式配置，不改变其他供应商或普通对话请求。
+  else if (new URL(urlBase).hostname === 'api.siliconflow.cn') body.enable_thinking = false;
+  if (toolChoice === 'none') body.response_format = { type: 'json_object' };
   const data = await request(`${urlBase}/chat/completions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },

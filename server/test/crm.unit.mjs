@@ -698,6 +698,135 @@ test('优先核对搜索正文，仅有摘要时直接读取网页，拒绝非�
   assert.equal(result.fetched, 2);
 });
 
+test('搜索结果压缩后保留稳定编号，重复网址可补回正文，仍须打开真实详情页', async () => {
+  let turn = 0;
+  const result = await runRetrieval({}, {}, {
+    lookup: async () => [{ address: '8.8.8.8' }],
+    search: async query => ({ results: query === '第一批'
+      ? [{ url: detail, title: announcement, content: '导航'.repeat(180) + '征集劳务派遣服务商' }]
+      : [{ url: detail + '#top', pageText: announcement }, { url: 'http://127.0.0.1/1', pageText: '不允许' }] }),
+    async chat(messages) {
+      turn++;
+      if (turn === 1) return { toolCalls: [{ id: 'a', name: 'search_web', arguments: { query: '第一批' } }] };
+      const tool = id => JSON.parse(messages.find(m => m.tool_call_id === id).content);
+      if (turn === 2) {
+        const first = tool('a').results[0];
+        assert.equal(first.ref, 'S1');
+        assert.ok(first.snippet.length <= 120);
+        assert.match(first.snippet, /征集劳务派遣服务商/);
+        return { toolCalls: [{ id: 'b', name: 'search_web', arguments: { query: '补充' } }] };
+      }
+      if (turn === 3) {
+        assert.deepEqual(tool('a').results, [['S1', announcement]]);
+        assert.deepEqual(tool('b').results.map(r => r.ref), ['S2']);
+        return { toolCalls: ['S1', 'S2', 'S3'].map(url => ({ id: url, name: 'open_page', arguments: { url } })) };
+      }
+      assert.equal(tool('S1').url, detail);
+      assert.equal(tool('S1').text, announcement);
+      assert.match(tool('S2').error, /非公开/);
+      assert.ok(tool('S3').error);
+      return { content: JSON.stringify({ leads: [
+        { company: '甲公司', summary: '派遣采购', source_url: detail, excerpt: announcement, confidence: 1 },
+      ] }) };
+    },
+  });
+  assert.equal(result.failed, undefined, result.reason);
+  assert.equal(result.fetched, 1);
+  assert.equal(shouldAutoPublish(result.leads[0]), true);
+});
+
+test('批量搜索达到上限后收回搜索工具，仍能核对早前编号并查库', async () => {
+  let turn = 0, searches = 0;
+  const result = await runRetrieval({}, {}, {
+    async search() { return { results: [{ url: detail + '?n=' + ++searches, title: announcement }] }; },
+    open: async url => ({ url, text: announcement }),
+    findExisting: async () => ({ n: 1, seen_count: 3 }),
+    async chat(messages, { tools }) {
+      turn++;
+      const names = tools.map(t => t.function.name);
+      if (turn === 1) {
+        assert.ok(names.includes('search_web'));
+        return { toolCalls: Array.from({ length: 11 }, (_, i) =>
+          ({ id: String(i), name: 'search_web', arguments: { query: '查询' + i } })) };
+      }
+      assert.deepEqual(names, ['open_page', 'find_existing']);
+      if (turn === 2) {
+        assert.equal(JSON.parse(messages.at(-2).content).remaining, 0);
+        assert.match(messages.at(-1).content, /次数已用完/);
+        return { toolCalls: [{ id: 'open', name: 'open_page', arguments: { url: 'S1' } }] };
+      }
+      if (turn === 3) {
+        assert.equal(JSON.parse(messages.at(-1).content).url, detail + '?n=1');
+        return { toolCalls: [{ id: 'check', name: 'find_existing', arguments: { company: '甲公司' } }] };
+      }
+      assert.equal(JSON.parse(messages.at(-1).content).seen_count, 3);
+      return { content: '{"leads":[]}' };
+    },
+  });
+  assert.equal(result.failed, undefined, result.reason);
+  assert.deepEqual([searches, result.searches, result.fetched, turn], [10, 10, 1, 4]);
+});
+
+test('接近预算时优先完成正文核对，汇总不重发搜索候选和长网页', async () => {
+  const text = '导航'.repeat(2700) + '\n' + announcement + '\n' + '其他信息'.repeat(800) + '。受托单位：乙人力资源有限公司。';
+  let turn = 0;
+  const result = await runRetrieval({}, {}, {
+    search: async () => ({ results: [{ url: detail, title: '仅搜索里出现的标题' }] }),
+    open: async url => ({ url, text }),
+    async chat(messages, { tools, toolChoice }) {
+      turn++;
+      if (turn === 1) return { tokens: 42000, toolCalls: [{ id: 'a', name: 'search_web', arguments: { query: '派遣' } }] };
+      assert.equal(tools.some(t => t.function.name === 'search_web'), false);
+      if (turn === 2) {
+        assert.equal(toolChoice, 'auto');
+        return { tokens: 30000, toolCalls: [{ id: 'b', name: 'open_page', arguments: { url: 'S1' } }] };
+      }
+      assert.equal(toolChoice, 'none');
+      assert.equal(JSON.stringify(messages).includes('仅搜索里出现的标题'), false);
+      return { content: JSON.stringify({ leads: [{ company: '甲公司', summary: '派遣', source_url: detail }] }) };
+    },
+  });
+  assert.equal(result.failed, undefined, result.reason);
+  assert.equal(turn, 3);
+  assert.equal(result.filtered, 1);
+});
+
+test('只有搜索结果就汇总时引导模型打开详情，不能用摘要代替正文', async () => {
+  let turn = 0;
+  const result = await runRetrieval({}, {}, {
+    search: async () => ({ results: [{ url: detail, content: announcement }] }),
+    open: async url => ({ url, text: announcement }),
+    async chat(messages) {
+      turn++;
+      if (turn === 1) return { toolCalls: [{ id: 'a', name: 'search_web', arguments: { query: '派遣' } }] };
+      if (turn === 3) {
+        assert.match(messages.at(-1).content, /仅有搜索摘要/);
+        return { toolCalls: [{ id: 'b', name: 'open_page', arguments: { url: 'S1' } }] };
+      }
+      return { content: '{"leads":[]}' };
+    },
+  });
+  assert.deepEqual([turn, result.fetched], [4, 1]);
+});
+
+test('18 个必访长页面同时到达也保留靠后的征集原文和委托信息', async () => {
+  const urls = Array.from({ length: 18 }, (_, i) => ({ url: detail + '?id=' + i }));
+  const result = await runRetrieval({}, { urls }, {
+    open: async url => ({ url, text: '前言'.repeat(4000) + '\n' + announcement + (url === urls[0].url ? '' : '。派遣单位：乙人力公司。') }),
+    async chat(messages, { toolChoice }) {
+      assert.equal(toolChoice, 'none');
+      assert.ok(JSON.stringify(messages).length < 36000);
+      for (const m of messages.slice(2, 20)) assert.ok(m.content.includes(announcement));
+      assert.match(messages[3].content, /派遣单位/);
+      return { content: JSON.stringify({ leads: urls.map(({ url }) =>
+        ({ company: '甲公司', summary: '派遣服务', excerpt: announcement, source_url: url, confidence: 1 })) }) };
+    },
+  });
+  assert.equal(result.failed, undefined, result.reason);
+  assert.deepEqual([result.fetched, result.filtered, result.leads.length], [18, 17, 1]);
+  assert.equal(shouldAutoPublish(result.leads[0]), true);
+});
+
 test('长网页只在首次阅读时发送完整内容，后续保留关键原句，入库仍核对原文', async () => {
   const url = 'https://example.org/job';
   const evidence = '甲公司公开招标劳务派遣20人，联系电话13800000000';

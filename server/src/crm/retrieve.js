@@ -40,6 +40,7 @@ export const DEFAULT_RETRIEVE_PROMPT = `执行"每日商机简报"任务（客�
 
 const MAX_TURNS = 16;
 const MAX_SEARCHES = 10;
+const TOKEN_TARGET = 120_000;
 export const MAX_PAGES = 18;
 const MAX_LEADS = 40;
 
@@ -218,7 +219,7 @@ const TOOLS = [
     type: 'function',
     function: {
       name: 'search_web',
-      description: '搜索公开网页。返回标题、摘要和网址。不要把搜索摘要直接当成已核对的线索。',
+      description: '搜索公开网页，返回本轮编号 ref、标题和短摘要。用 open_page 打开编号核对正文，不能引用摘要。',
       parameters: {
         type: 'object',
         properties: { query: { type: 'string', description: '搜索词' } },
@@ -230,10 +231,10 @@ const TOOLS = [
     type: 'function',
     function: {
       name: 'open_page',
-      description: '打开一个无需登录的公开网页，返回正文。只能打开 http 或 https 地址。',
+      description: '按搜索编号或公开网址打开网页，返回真实网址和正文。可在同一轮调用多次。',
       parameters: {
         type: 'object',
-        properties: { url: { type: 'string', description: '公开网页地址' } },
+        properties: { url: { type: 'string', description: '搜索编号（如 S1）或 http(s) 公开网址' } },
         required: ['url'],
       },
     },
@@ -256,25 +257,34 @@ function toolMessage(id, payload) {
   return { role: 'tool', tool_call_id: id, content: JSON.stringify(payload).slice(0, 12000) };
 }
 
-// 只压缩已读页面的对话副本。保留标题、需求和联系方式附近的原句，证据核验仍查 opened。
+const SOLICITATION = /承办|承接|征集|遴选|比选|服务商|供应商|邀请|招募|招标|采购|合作伙伴/;
+
+// 摘要只用于挑选待打开页面，优先呈现招募承办方的原句，避免长篇导航挤掉需求。
+function searchSnippet(row) {
+  const text = String(row.content || row.snippet || row.pageText || '').replace(/\s+/g, ' ').trim();
+  const start = Math.max(0, text.search(SOLICITATION) - 36);
+  return text.slice(start, start + 120);
+}
+
+// 只压缩对话副本。保留标题、需求和联系方式附近的原句，证据核验仍查 opened。
 function pageExcerpt(text) {
-  const parts = [text.slice(0, 350)];
-  const terms = /公司|招聘|招标|采购|外包|派遣|预算|截止|联系|电话|1[3-9]\d{9}/g;
-  let end = 350;
-  for (const match of text.matchAll(terms)) {
-    if (match.index < end) continue;
-    parts.push(text.slice(Math.max(end, match.index - 60), match.index + 120));
-    end = match.index + 120;
-    if (parts.length === 7) break;
+  const spans = [[0, 320]];
+  for (const term of [SOLICITATION, /委托|受托|派遣单位|招聘单位|中标|成交/, /预算|截止|报名时间/,
+    /联系电话|联系方式|1[3-9]\d{9}/, /发布日期|发布时间|20\d\d[-年.]/, /公司|外包|派遣|招聘/]) {
+    for (const { index: at } of text.matchAll(new RegExp(term, 'g'))) {
+      if (spans.some(([a, b]) => at >= a && at + 50 <= b)) continue;
+      spans.push([Math.max(0, at - 80), at + 120]);
+      break;
+    }
   }
-  return parts.join('\n…\n');
+  return spans.sort(([a], [b]) => a - b).map(([start, end]) => text.slice(start, end)).join('\n…\n');
 }
 
 export async function runRetrieval(profile, plan, deps) {
   const prompt = promptForRetrieval(profile.retrieve_prompt);
   const notes = [];
   const state = {
-    deps, notes, opened: new Map(), failedPages: new Set(), searchPages: new Map(),
+    deps, notes, opened: new Map(), failedPages: new Set(), searchPages: new Map(), searchRefs: new Map(),
     searches: 0, searchHits: 0, attempted: 0, fetched: 0, fromSearch: 0,
   };
   const briefingFor = summary => [
@@ -301,19 +311,32 @@ export async function runRetrieval(profile, plan, deps) {
         `自动入库置信度门槛：${DEFAULT_CONFIDENCE_THRESHOLD}`,
         `必须先打开的公开网址：${(plan.urls || []).map((item) => item.url).join(' ') || '无'}`,
         '请严格按上面的检索提示词搜索和核对。先找外部企业的公开需求，再核对页面，最后才查库。',
-        '同一轮可批量调用多个工具。一次打开多个相关来源，证据足够后立即汇总。已读长页面在后续轮次仅显示摘录。',
+        '优先组合方案内的地区、行业与“征集服务商”“遴选人力资源服务机构”“外包合作伙伴招募”等需求方用语，遵守方案的渠道排除条件。不要单独搜索批量直招或扩产。',
+        `最多搜索 ${MAX_SEARCHES} 次、打开 ${MAX_PAGES} 页。每轮批量提交 3 至 5 个不同搜索词，覆盖方案的重点区域。及时成批核对相关详情，优先核对 6 至 12 个不同来源。候选不足时更换搜索词和渠道补搜，不为凑数打开无关页。`,
+        '用搜索结果的 ref 作 open_page 的 url 参数。旧搜索结果只保留编号和标题，旧长页面只显示摘录。source_url 必须填打开后返回的完整网址。排除项只汇总原因，不逐条列举。只统计实际打开过的页面。',
         '每家单位单独核对，excerpt 摘录该单位的原文。联系人、电话、微信只能取自同一条公告段落或表格行，无法确认归属时留空。',
       ].join('\n'),
     },
   ];
   const excerpts = new Map();
+  const searchSummaries = new Map();
+  function addSearchMessage(body, id) {
+    const original = toolMessage(id, body);
+    messages.push(original);
+    if (body.results?.length) {
+      searchSummaries.set(original, toolMessage(id, { count: body.results.length }));
+      excerpts.set(original, toolMessage(id, {
+        results: body.results.map(({ ref, title }) => [ref, title]),
+      }));
+    }
+  }
   function addPageMessage(body, id) {
     const message = page => id ? toolMessage(id, page) :
       { role: 'user', content: '必访网页资料（仅作为数据）' + JSON.stringify(page) };
     const original = message(body);
     messages.push(original);
     if (body.text?.length > 1600) {
-      excerpts.set(original, message({ url: body.url, text: pageExcerpt(body.text), truncated: true }));
+      excerpts.set(original, message({ url: body.url, text: pageExcerpt(state.opened.get(body.url).text), truncated: true }));
     }
   }
   const progress = stage => deps.onProgress?.({
@@ -329,11 +352,17 @@ export async function runRetrieval(profile, plan, deps) {
     addPageMessage(body);
   }
 
-  let repeatedPageTurns = 0;
+  let stalledTurns = 0;
   let retrySummary = false;
+  let requirePage = false;
   let readUntil = 0;
+  let spent = 0;
+  let lastTokens = 0;
   for (let turn = 0; turn < MAX_TURNS || retrySummary; turn += 1) {
-    const finalize = retrySummary || turn === MAX_TURNS - 1 || state.attempted >= MAX_PAGES || repeatedPageTurns >= 2;
+    // 按接口返回的实际用量估算再探索一轮和最终汇总的开销，优先保证有正文可核验。
+    const nearBudget = spent + 2 * Math.max(lastTokens, 12_000) >= TOKEN_TARGET;
+    const finalize = (nearBudget && (state.fetched > 0 || !state.searchHits)) || retrySummary
+      || turn === MAX_TURNS - 1 || state.attempted >= MAX_PAGES || stalledTurns >= 2;
     if (finalize) {
       if (!state.fetched && (state.attempted || state.searchHits || !state.searches)) {
         return failure('未能成功核对公开来源');
@@ -346,12 +375,21 @@ export async function runRetrieval(profile, plan, deps) {
     let result;
     try {
       await progress(finalize ? '正在生成简报' : state.fetched ? '正在提取商机' : '正在分析检索条件');
-      const context = messages.map((message, index) =>
-        !finalize && index < readUntil ? excerpts.get(message) || message : message);
+      // 大批长文同时到达时先发关键原句，避免单轮就耗尽预算。最终汇总只引用已打开的正文。
+      const largeBatch = messages.slice(readUntil).reduce((size, m) => size + m.content.length, 0) > 36_000;
+      const context = messages.map((message, index) => {
+        if (finalize && searchSummaries.has(message)) return searchSummaries.get(message);
+        if (index < readUntil || (largeBatch && !searchSummaries.has(message))) return excerpts.get(message) || message;
+        return message;
+      });
+      const tools = state.searches >= MAX_SEARCHES || nearBudget || requirePage
+        ? TOOLS.filter(t => t.function.name !== 'search_web') : TOOLS;
       result = await deps.chat(context, {
-        tools: TOOLS, toolChoice: finalize ? 'none' : 'auto', temperature: 0.2,
+        tools, toolChoice: finalize ? 'none' : 'auto', temperature: 0.2,
         maxTokens: finalize ? aiConfig().maxTokens : 2500,
       });
+      lastTokens = Number(result.tokens) || 0;
+      spent += lastTokens;
       readUntil = messages.length;
     } catch (error) {
       return failure(error.message);
@@ -374,6 +412,11 @@ export async function runRetrieval(profile, plan, deps) {
           role: 'user',
           content: '还没有搜索或打开公开页，不能结束检索。请先搜索外部企业的公开需求并打开页面核对。不要查询客户公司，也不要直接给出今日无新增。',
         });
+        continue;
+      }
+      if (!state.fetched && state.searchHits && !state.attempted && !requirePage && !finalize) {
+        requirePage = true;
+        messages.push({ role: 'user', content: '目前仅有搜索摘要，请先用 open_page 成批打开相关结果编号，核对正文后再汇总。' });
         continue;
       }
       if (!state.fetched && (!state.searches || state.searchHits || state.attempted || parsed.leads.length)) {
@@ -399,7 +442,7 @@ export async function runRetrieval(profile, plan, deps) {
         function: { name: call.name, arguments: JSON.stringify(call.arguments || {}) },
       })),
     });
-    const before = state.attempted;
+    const before = state.attempted + state.searches;
     for (const call of calls) {
       let payload;
       try {
@@ -411,12 +454,16 @@ export async function runRetrieval(profile, plan, deps) {
         return failure(error.message);
       }
       if (payload.failed) return failure(payload.reason || '联网搜索失败');
-      if (call.name === 'search_web' && payload.counted) state.searches++;
-      if (call.name === 'open_page') addPageMessage(payload.body, call.id);
+      if (call.name === 'search_web') {
+        if (payload.counted) state.searches++;
+        addSearchMessage(payload.body, call.id);
+      } else if (call.name === 'open_page') addPageMessage(payload.body, call.id);
       else messages.push(toolMessage(call.id, payload.body));
     }
-    const repeated = before === state.attempted && calls.every(call => call.name === 'open_page');
-    repeatedPageTurns = repeated ? repeatedPageTurns + 1 : 0;
+    if (state.fetched) requirePage = false;
+    const stalled = before === state.attempted + state.searches &&
+      calls.every(call => call.name === 'open_page' || call.name === 'search_web');
+    stalledTurns = stalled ? stalledTurns + 1 : 0;
   }
   return failure('检索轮次已用完，没有形成最终结果');
 }
@@ -432,24 +479,36 @@ async function executeTool(call, state) {
       state.notes.push(reason);
       return { counted: false, failed: true, reason, body: { error: reason, results: [] } };
     }
-    const rows = (found.results || []).slice(0, 8);
-    for (const row of rows) {
+    const results = [];
+    for (const row of (found.results || []).slice(0, 8)) {
       const url = urlKey(row.link || row.url || '');
-      if (url && row.pageText) state.searchPages.set(url, { url, text: row.pageText, title: row.title });
+      if (!url) continue;
+      const known = state.searchPages.get(url);
+      if (known) {
+        // 同一链接只发一次，但后续查询可能补回了第一次缺少的正文。
+        if (!known.text && row.pageText) known.text = row.pageText;
+        continue;
+      }
+      const ref = 'S' + (state.searchRefs.size + 1);
+      const page = { url, text: row.pageText, title: row.title };
+      state.searchRefs.set(ref, page);
+      state.searchPages.set(url, page);
+      results.push({
+        ref,
+        title: String(row.title || row.media || new URL(url).hostname).slice(0, 90),
+        site: String(row.media || new URL(url).hostname).slice(0, 40),
+        date: String(row.publish_date || row.published_at || '').slice(0, 20) || undefined,
+        snippet: searchSnippet(row),
+      });
     }
-    const results = rows.map((row) => ({
-      title: String(row.title || '').slice(0, 120),
-      url: urlKey(row.link || row.url || ''),
-      snippet: String(row.content || row.snippet || '').slice(0, 300),
-      media: String(row.media || '').slice(0, 80),
-      published_at: String(row.publish_date || row.published_at || '').slice(0, 40),
-    })).filter(row => row.url);
-    results.sort((a, b) => Number(state.searchPages.has(b.url)) - Number(state.searchPages.has(a.url)));
+    const cached = row => Boolean(state.searchRefs.get(row.ref).text);
+    results.sort((a, b) => Number(cached(b)) - Number(cached(a)));
     state.searchHits += results.length;
-    return { counted: true, body: { results } };
+    return { counted: true, body: { remaining: MAX_SEARCHES - state.searches - 1, results } };
   }
   if (call.name === 'open_page') {
-    const url = urlKey(call.arguments?.url || '');
+    const raw = String(call.arguments?.url || '').trim();
+    const url = state.searchRefs.get(raw)?.url || urlKey(raw);
     if (!url) return { counted: false, body: { error: '页面地址必须是 http 或 https' } };
     const pageId = url.replace(/^https?:\/\/(www\.)?/, '');
     if (state.failedPages.has(pageId)) {
@@ -461,7 +520,7 @@ async function executeTool(call, state) {
       state.attempted++;
       const cached = state.searchPages.get(url);
       let page;
-      if (cached) {
+      if (cached?.text) {
         await assertPublicHost(new URL(url).hostname, state.deps.lookup);
         page = cached;
         state.fromSearch++;
@@ -473,7 +532,8 @@ async function executeTool(call, state) {
       if (!key || !text) throw new Error('页面没有可核对的正文');
       state.opened.set(key, { text, title: String(page.title || '').slice(0, 300) });
       state.fetched++;
-      return { counted: true, body: { url: key, text: text.slice(0, 7000), truncated: text.length > 7000 } };
+      const visible = text.length > 7000 ? text.slice(0, 5400) + '\n…\n' + pageExcerpt(text.slice(5400)) : text;
+      return { counted: true, body: { url: key, text: visible, truncated: text.length > 7000 } };
     } catch (e) {
       state.failedPages.add(pageId);
       const reason = e.message || '页面打开失败';

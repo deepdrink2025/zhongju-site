@@ -16,7 +16,7 @@ import {
   parseBudgetItems,
   parsePlanBudget,
 } from '../src/activities/util.js';
-import { parseJson, normalizeSummary, fallbackSummary, buildMaterialContext, normalizeTimelineSummaries, normalizeTimelinePlan, asrFormFields, asrRequestMode, cleanAsrText, resolveModelAuth, aiConfig, aiCapabilities, chat, searchPublicWeb } from '../src/activities/ai.js';
+import { parseJson, normalizeSummary, fallbackSummary, buildMaterialContext, normalizeTimelineSummaries, normalizeTimelinePlan, asrFormFields, asrRequestMode, cleanAsrText, resolveModelAuth, aiConfig, aiCapabilities, chat, chatWithTools, searchPublicWeb } from '../src/activities/ai.js';
 import { applyTimelinePlan, applyTimelineSummaries, buildTimelinePageData, prependDayHighlights, renderArticleHtml, renderTimelineHtml, renderGovReportHtml, renderMediaSummaryHtml } from '../src/activities/render.js';
 import { sanitizeDesignCss } from '../src/activities/design.js';
 import { canPlayOriginal } from '../src/activities/ims.js';
@@ -672,7 +672,7 @@ test('语音钥匙：转写地址不同时不借用文本钥匙', () => {
 });
 
 function withSearchEnv(t, values) {
-  const keys = ['AI_BASE_URL', 'AI_API_KEY', 'AI_SEARCH_URL', 'AI_SEARCH_KEY', 'AI_SEARCH_FORMAT'];
+  const keys = ['AI_BASE_URL', 'AI_API_KEY', 'AI_SEARCH_URL', 'AI_SEARCH_KEY', 'AI_SEARCH_FORMAT', 'AI_THINKING'];
   const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   const originalFetch = globalThis.fetch;
   t.after(() => {
@@ -685,6 +685,31 @@ function withSearchEnv(t, values) {
   for (const key of keys) delete process.env[key];
   Object.assign(process.env, values);
 }
+
+test('检索工具与汇总默认关闭硅基流动的思考模式，不覆盖显式设置和普通对话', async t => {
+  withSearchEnv(t, { AI_BASE_URL: 'https://api.siliconflow.cn/v1', AI_API_KEY: 'test' });
+  let body;
+  globalThis.fetch = async (_, options) => {
+    body = JSON.parse(options.body);
+    return Response.json({ choices: [{ message: { content: '{}' } }], usage: { total_tokens: 123 } });
+  };
+  assert.equal((await chatWithTools([])).tokens, 123);
+  assert.equal(body.enable_thinking, false);
+  assert.equal(body.response_format, undefined);
+  await chatWithTools([], { toolChoice: 'none' });
+  assert.equal(body.enable_thinking, false);
+  assert.equal(body.response_format.type, 'json_object');
+  await chat([]);
+  assert.equal(body.enable_thinking, undefined);
+  process.env.AI_THINKING = 'enabled';
+  await chatWithTools([]);
+  assert.equal(body.thinking.type, 'enabled');
+  assert.equal(body.enable_thinking, undefined);
+  delete process.env.AI_THINKING;
+  process.env.AI_BASE_URL = 'https://example.org/v1';
+  await chatWithTools([]);
+  assert.equal(body.enable_thinking, undefined);
+});
 
 test('搜索地址按配置发送，不跟随文本模型的域名', async (t) => {
   withSearchEnv(t, {
