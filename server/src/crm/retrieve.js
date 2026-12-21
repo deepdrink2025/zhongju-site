@@ -303,7 +303,7 @@ function toolMessage(id, payload) {
   return { role: 'tool', tool_call_id: id, content: JSON.stringify(payload).slice(0, 12000) };
 }
 
-const SOLICITATION = /承办|承接|征集|遴选|比选|服务商|供应商|邀请|招募|招标|采购|合作伙伴/;
+const SOLICITATION = /承办|承接|征集|遴选|比选|服务商|供应商|邀请|诚邀|招募|招标|采购|合作伙伴|寻源|劳务合作|用工合作|合作单位|供需对接/;
 const EXCLUSIONS = ['超过时效', '发布日期不明', '区域不符', '渠道不符', '已确定承办方', '同行广告', '非批量招聘', '缺少合作或用工证据'];
 
 // 只压缩对话副本。保留标题、需求和联系方式附近的原句，证据核验仍查 opened。
@@ -339,10 +339,19 @@ export async function runRetrieval(profile, plan, deps) {
     policy: channelPolicy(prompt, deps.today), searches: 0, priorityHits: 0, hiringHits: 0, attempted: 0, fetched: 0, fromSearch: 0,
     get searchHits() { return this.searchRefs.size; },
   };
+  function channelCoverage() {
+    if (!state.searchLog?.length) return '';
+    const a = state.searchLog.filter(s => s.group === 'A');
+    const counts = new Map();
+    for (const { channel } of a) counts.set(channel, (counts.get(channel) || 0) + 1);
+    const channels = [...counts].map(([label, n]) => label + ' ' + n + ' 次').join('、');
+    const checked = [...state.opened.values()].filter(page => page.group === 'A' && page.processed).length;
+    return `A组检索 ${a.length} 次${channels ? '（' + channels + '）' : ''}，已核对 A 组候选 ${checked} 页。B组检索 ${state.searchLog.length - a.length} 次。`;
+  }
   const briefingFor = summary => [
     state.searches ? `实际搜索 ${state.searches} 次，得到 ${state.searchPages.size} 个去重链接，初筛选出 ${state.searchHits} 个供核对，其中 ${state.priorityHits} 个含征集信号，${state.hiringHits} 个含批量招聘或扩产信号。` : '',
     state.searches ? `已核对 ${state.fetched} 个页面，其中 ${state.fromSearch} 个使用搜索接口返回的正文。` : '',
-    summary, ...notes,
+    channelCoverage(), state.stopReason, summary, ...notes,
   ].filter(Boolean).join('\n').slice(0, 14000);
   const failure = reason => ({
     failed: true, reason, briefing: briefingFor(''), leads: [], rejected: [], candidates: candidateReport(state),
@@ -560,7 +569,8 @@ async function executeTool(call, state) {
     if (state.searches >= state.limits.searches) return { counted: false, body: { error: '本次搜索次数已用完' } };
     const query = String(call.arguments?.query || '').trim().slice(0, 300);
     if (!query) return { counted: false, body: { error: '搜索词不能为空' } };
-    const found = await state.deps.search(channelQuery(query, state.searches), SEARCH_DEPTH, searchOptions(query, state.policy));
+    const found = await state.deps.search(channelQuery(query, state.searches), SEARCH_DEPTH,
+      searchOptions(query, state.policy, call.group, call.channel));
     if (found.skipped) {
       const reason = found.reason || '联网搜索失败';
       state.notes.push(reason);
@@ -611,7 +621,7 @@ async function executeTool(call, state) {
       return { body: { url, error: '该页面已访问失败，请改用其他来源或汇总已有结果' } };
     }
     if (state.opened.has(url)) return { body: { url, message: '已读取该页，请使用前面的正文' } };
-    if (state.attempted >= state.limits.pages) return { counted: false, body: { error: '本次打开页面的次数已用完' } };
+    if (state.limits.pages != null && state.attempted >= state.limits.pages) return { counted: false, body: { error: '本次打开页面的次数已用完' } };
     try {
       state.attempted++;
       const cached = state.searchPages.get(url);

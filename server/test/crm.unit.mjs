@@ -30,7 +30,7 @@ import {
   urlKey,
 } from '../src/crm/fetch.js';
 import { DEFAULT_RETRIEVE_PROMPT, acceptRetrievedLeads, alignWorkbuddyPrompt, hasWorkbuddyPromptFormat, isClientCompany, optimizeRetrievePrompt, resolveRetrievePrompt, runRetrieval } from '../src/crm/retrieve.js';
-import { channelPolicy, channelQuery, rankSearchResults, searchOptions } from '../src/crm/channels.js';
+import { channelPolicy, channelQuery, cooperationChannels, rankSearchResults, searchOptions } from '../src/crm/channels.js';
 
 test('业务员角色可与合同、活动角色同时保存', () => {
   assert.equal(serializeRoles(['sales', 'contract_admin']), 'contract_admin,sales');
@@ -1188,7 +1188,7 @@ const batchDeps = {
 };
 const resultJson = (body, tokens = 1000) => ({ content: JSON.stringify(body), tokens });
 
-test('分批核对两组互补，每词最多12页、总核对45页，不重复发送历史页面', async () => {
+test('低用量时两组互补核对全部候选，每词最多12页，无固定45页截断且不重发历史页面', async () => {
   const seen = new Set(), queries = [], batches = [];
   const result = await runRetrieval(groupProfile, {}, {
     ...batchDeps,
@@ -1220,10 +1220,11 @@ test('分批核对两组互补，每词最多12页、总核对45页，不重复�
     },
   });
   assert.equal(result.failed, undefined, result.reason);
-  assert.deepEqual([queries.length, seen.size, result.fetched, result.candidates.shortlisted], [16,45,45,192]);
-  assert.equal(batches.flat().filter(p => p.text.includes('外包')).length, 18);
-  assert.equal(result.candidates.items.filter(r => r.stage === 'model' && r.reason === '区域不符').length, 45);
-  assert.equal(result.candidates.items.filter(r => r.stage === 'reserve').length, 147);
+  assert.deepEqual([queries.length, seen.size, result.fetched, result.candidates.shortlisted], [16,192,192,192]);
+  assert.equal(batches[0].filter(p => p.text.includes('外包')).length, 4);
+  assert.equal(batches.flat().filter(p => p.text.includes('外包')).length, 72);
+  assert.equal(result.candidates.items.filter(r => r.stage === 'model' && r.reason === '区域不符').length, 192);
+  assert.equal(result.candidates.items.filter(r => r.stage === 'reserve').length, 0);
   assert.equal(result.candidates.items.filter(r => r.stage === 'screen').length, 64);
 });
 
@@ -1319,4 +1320,96 @@ test('主职位唯一且企业署名明确时，公司介绍内的泛称不挤�
     heading + job + '公司介绍\n乙集团主营机械制造。',
     job.replace('10人','9人') + bio + tail, job + job + bio, job + tail + bio,
   ]) assert.equal(screen(page,fields).leads.length,0,page);
+});
+
+test('A 组渠道使用方案中的地域、渠道与检索时效，限制单站或排除渠道时不补该类搜索', () => {
+  const plan = '山东、河北近5天内发布，查企业官网、公众号、商会、协会的劳务外包和生产线合作。';
+  const channels = extra => cooperationChannels(plan + extra, channelPolicy(plan + extra, '2026-12-21'), ['济南', '南京']);
+  const all = channels('');
+  assert.deepEqual([all.primary.length,all.fallback.length],[6,4]);
+  assert.ok([...all.primary,...all.fallback].every(([,q])=>/山东|河北/.test(q) && !/南京/.test(q)));
+  assert.deepEqual(channels('仅检索企业官网。'), {primary:[],fallback:[]});
+  const skip = channels('不检索微信和行业协会。');
+  assert.ok([...skip.primary,...skip.fallback].every(([k])=>k==='企业公告'));
+  assert.match(searchOptions('生产线外包 合作伙伴',channelPolicy(plan,'2026-12-21'),'A').intent,/需求方/);
+});
+
+test('A 组扩展官网、公众号和商协会，低命中补搜，高命中提前结束，B 组 10 次独立保留', async () => {
+  for (const enough of [false,true]) {
+    const queries = [];
+    const result = await runRetrieval({ retrieve_prompt: groupProfile.retrieve_prompt + ' 优先企业官网、微信公众号和商会。' }, {}, {
+      ...batchDeps,
+      async chat(messages) {
+        if (!queries.length) return resultJson({
+          A:['政府采购 劳务外包','山东 招投标','园区招商',...Array.from({length:6},(_,i)=>'企业招聘外包合作'+i)],
+          B:Array.from({length:10},(_,i)=>'生产线 招工'+i),
+        });
+        const pages=JSON.parse(messages.at(-1).content);
+        return resultJson({leads: pages.filter(p=>p.text.includes('合作机构')).map(p=>({
+          ref:p.ref,company:'甲公司',summary:'劳务派遣机构征集',excerpt:p.text,
+        }))});
+      },
+      async search(q, count, options) {
+        assert.doesNotMatch(q,/政府采购|招投标|招商/);
+        if (q.includes('site:mp.weixin.qq.com')) assert.match(options.intent,/公众号/);
+        if (q.includes('商会')) assert.match(options.intent,/会员企业/);
+        if (q.includes('有限公司')) assert.match(options.intent,/企业官网/);
+        assert.match(options.operators,/after:2026-12-15 before:2026-12-22/);
+        assert.match(options.operators,/-site:ccgp/);
+        queries.push(q);
+        if (!enough || queries.length>6) return {results:[]};
+        return {results:[{url:detail+'?id='+queries.length,title:'合作邀请',publish_date:'2026-12-20',
+          pageText:'甲公司公开征集劳务派遣合作机构。'}]};
+      },
+    });
+    assert.equal(result.failed,undefined,result.reason);
+    assert.equal(queries.length,enough?22:26);
+    assert.equal(queries.filter(q=>q.startsWith('生产线 招工')).length,10);
+    assert.ok(queries.some(q=>q.includes('site:mp.weixin.qq.com')));
+    assert.ok(queries.some(q=>q.includes('商会')));
+    assert.ok(queries.some(q=>q.includes('有限公司')));
+    assert.match(result.briefing,/企业公告.*公众号.*商协会/);
+    assert.equal(result.candidates.A,enough?6:0);
+  }
+});
+
+test('服务商入库与用工合作只认开放需求，明确委托、同行代招、截止及列表页仍排除', () => {
+  for (const text of ['甲公司诚寻长期劳务合作伙伴。','甲公司本月有用工需求，欢迎人力资源机构对接。','甲公司招聘外包供应商入库报名。']) {
+    assert.equal(screen(text).leads[0]?.opportunity_group,'A',text);
+    for (const veto of ['已委托乙人力公司负责招聘','招聘单位：乙人力资源公司','乙劳务公司代招','已确定承办方','报名已截止']) {
+      assert.equal(screen(text+veto).leads.length,0,veto);
+    }
+    assert.equal(screen(text,{},'https://example.org/list.html').leads.length,0);
+  }
+  for (const text of ['甲公司向客户提供人力资源服务。','甲公司不再征集人力资源合作机构。','甲公司举行供需对接会，欢迎人力资源机构对接。']) {
+    assert.equal(screen(text).leads.length,0,text);
+  }
+});
+
+test('按每批实耗自动收缩核对页数，长正文优先保留预算，剩余候选有可追溯原因', async () => {
+  for (const size of [80,2300]) {
+    let spent=0;
+    const run=await runRetrieval(groupProfile, {}, {
+      ...batchDeps,
+      async search(q) {
+        return {results:Array.from({length:12},(_,i)=>({url:detail+'?id='+encodeURIComponent(q)+i,
+          title:'某厂用工',pageText:'甲公司招工20人。'+'文'.repeat(size),publish_date:'2026-12-20'}))};
+      },
+      async chat(messages,{maxTokens}) {
+        if (!spent) {
+          spent=1500;
+          return resultJson({A:[],B:Array.from({length:10},(_,i)=>'招工'+i)},spent);
+        }
+        const pages=JSON.parse(messages.at(-1).content);
+        const cost=2400+pages.length*(size===80?900:1800);
+        spent+=cost;
+        assert.ok(spent<=120000 && maxTokens<=5200);
+        return resultJson({leads:[]},cost);
+      },
+    });
+    assert.equal(run.failed,undefined,run.reason);
+    assert.ok(run.fetched>45 && run.fetched<120,run.fetched);
+    assert.ok(size===80?run.fetched>=80:run.fetched<65,run.fetched);
+    assert.equal(run.candidates.items.filter(i=>i.stage==='reserve' && i.reason.includes('Token')).length,120-run.fetched);
+  }
 });
