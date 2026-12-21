@@ -28,7 +28,7 @@ import {
   splitSourceBrief,
   urlKey,
 } from '../src/crm/fetch.js';
-import { DEFAULT_RETRIEVE_PROMPT, acceptRetrievedLeads, alignWorkbuddyPrompt, hasWorkbuddyPromptFormat, optimizeRetrievePrompt, resolveRetrievePrompt, runRetrieval } from '../src/crm/retrieve.js';
+import { DEFAULT_RETRIEVE_PROMPT, acceptRetrievedLeads, alignWorkbuddyPrompt, hasWorkbuddyPromptFormat, isClientCompany, optimizeRetrievePrompt, resolveRetrievePrompt, runRetrieval } from '../src/crm/retrieve.js';
 
 test('业务员角色可与合同、活动角色同时保存', () => {
   assert.equal(serializeRoles(['sales', 'contract_admin']), 'contract_admin,sales');
@@ -145,6 +145,8 @@ test('空白检索提示词回落到默认说明，管理员改过的提示词�
   assert.equal(resolveRetrievePrompt(''), DEFAULT_RETRIEVE_PROMPT);
   assert.equal(resolveRetrievePrompt('  只查德州公开招聘  '), '只查德州公开招聘');
   assert.equal(hasWorkbuddyPromptFormat(DEFAULT_RETRIEVE_PROMPT), true);
+  assert.match(DEFAULT_RETRIEVE_PROMPT, /客户公司只说明服务对象，不是检索对象/);
+  assert.equal(DEFAULT_RETRIEVE_PROMPT.includes('核对已有线索时，按单位名称查询库里是否已有记录'), false);
   const aligned = alignWorkbuddyPrompt('执行"每日德州劳务派遣招标检索"任务（客户：管理员）。步骤如下：\n\n【第1步：读取规则与档案】\n核对库内线索。');
   assert.match(aligned, /客户：临邑中聚人力资源有限公司/);
   assert.match(aligned, /每日德州劳务派遣招标检索/);
@@ -163,6 +165,13 @@ test('只有本次打开过的页面才能作为检索来源入库', () => {
   );
   assert.equal(rejected.leads.length, 0);
   assert.match(rejected.rejected[0], /本次打开过的页面/);
+  const client = acceptRetrievedLeads(
+    [{ company: '临邑中聚人力资源有限公司', summary: '内部需求', source_url: 'https://example.com/job', confidence: 0.9 }],
+    opened
+  );
+  assert.equal(client.leads.length, 0);
+  assert.match(client.rejected[0], /客户公司/);
+  assert.equal(isClientCompany('临邑中聚人力资源有限公司'), true);
 });
 
 test('检索只把已保存的提示词交给模型', async () => {
@@ -389,16 +398,98 @@ test('模型查重只得到数值摘要，无法从工具回复取得客户资�
   let tool;
   const url = 'https://example.com/job';
   const result = await runRetrieval({}, { urls: [{ url }] }, {
-    async open() { return { url, text: '今日公告' }; },
+    async open() { return { url, text: '甲公司今日公告' }; },
     async findExisting() { return { n: 1, seen_count: 3, phone: '1234567', source_url: '内部', status: 'claimed' }; },
     async chat(messages) {
       tool = messages.find(m => m.role === 'tool');
-      if (!tool) return { toolCalls: [{ id: '1', name: 'find_existing', arguments: { company: '公司' } }] };
+      if (!tool) return { toolCalls: [{ id: '1', name: 'find_existing', arguments: { company: '甲公司' } }] };
       return { content: '{"leads":[]}' };
     },
   });
   assert.equal(result.fetched, 1);
   assert.deepEqual(JSON.parse(tool.content), { exists: true, seen_count: 3 });
+});
+
+test('检索开始时不能先查客户公司，也不能在未打开页面前查库', async () => {
+  const lookups = [];
+  let turns = 0;
+  const result = await runRetrieval(
+    { name: '测试', retrieve_prompt: '只查公开页' },
+    { urls: [] },
+    {
+      today: '2026-12-21',
+      async chat(messages) {
+        turns += 1;
+        const tool = [...messages].reverse().find((item) => item.role === 'tool');
+        if (turns === 1) {
+          return { toolCalls: [{ id: '1', name: 'find_existing', arguments: { company: '临邑中聚人力资源有限公司' } }] };
+        }
+        if (turns === 2) {
+          lookups.push(JSON.parse(tool.content));
+          return { toolCalls: [{ id: '2', name: 'find_existing', arguments: { company: '甲公司' } }] };
+        }
+        if (turns === 3) {
+          lookups.push(JSON.parse(tool.content));
+          return { toolCalls: [{ id: '3', name: 'search_web', arguments: { query: '济南 人事托管' } }] };
+        }
+        if (turns === 4) {
+          return { toolCalls: [{ id: '4', name: 'open_page', arguments: { url: 'https://example.com/job' } }] };
+        }
+        if (turns === 5) {
+          return { toolCalls: [{ id: '5', name: 'find_existing', arguments: { company: '甲公司' } }] };
+        }
+        lookups.push(JSON.parse(tool.content));
+        return { content: JSON.stringify({ briefing: '核对完成', leads: [] }) };
+      },
+      async search() {
+        return { results: [{ title: '甲公司托管', link: 'https://example.com/job' }] };
+      },
+      async open(url) {
+        return { url, text: '甲公司需要人事托管' };
+      },
+      async findExisting(company) {
+        lookups.push(company);
+        return { n: 0, seen_count: 0 };
+      },
+    }
+  );
+  assert.equal(result.failed, undefined);
+  assert.match(lookups[0].error, /客户公司/);
+  assert.match(lookups[1].error, /先搜索并打开公开页/);
+  assert.equal(lookups[2], '甲公司');
+  assert.deepEqual(lookups[3], { exists: false, seen_count: 0 });
+});
+
+test('还没有搜索或打开页面时，不能直接结束为今日无新增', async () => {
+  let turns = 0;
+  const result = await runRetrieval(
+    { name: '测试', retrieve_prompt: '只查公开页' },
+    { urls: [] },
+    {
+      today: '2026-12-21',
+      async chat(messages) {
+        turns += 1;
+        if (turns === 1) return { content: JSON.stringify({ briefing: '今日无新增线索。', leads: [] }) };
+        if (turns === 2) {
+          assert.match(messages.at(-1).content, /还没有搜索或打开公开页/);
+          return { toolCalls: [{ id: '1', name: 'search_web', arguments: { query: '济南 人事托管' } }] };
+        }
+        return { content: JSON.stringify({ briefing: '今日无新增', leads: [] }) };
+      },
+      async search() {
+        return { results: [] };
+      },
+      async open() {
+        return { url: '', text: '' };
+      },
+      async findExisting() {
+        return { n: 0, seen_count: 0 };
+      },
+    }
+  );
+  assert.equal(turns, 3);
+  assert.equal(result.failed, undefined);
+  assert.match(result.briefing, /今日无新增/);
 });
 
 test('不能将缺失证据、空页面、无检索或不合法的结果登记为已核对', async () => {
