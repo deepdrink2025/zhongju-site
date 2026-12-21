@@ -1298,3 +1298,25 @@ test('单一企业署名在后，核实原文后可待审，否定句、无关�
     assert.equal(screen(text,fields).leads.length,0,text);
   }
 });
+
+test('主职位唯一且企业署名明确时，公司介绍内的泛称不挤掉直招，委托与第二雇主仍拦截', () => {
+  const fields = {company:'甲金属科技有限公司',summary:'直招操作工',excerpt:'招聘人数 10人'};
+  const heading = '操作工-甲金属科技有限公司招聘信息_本地人才网\n';
+  const job = '招聘职位\n普工/技工\n学历要求\n不限\n招聘人数\n10人\n工作经验\n不限\n公司地址\n工业园区\n';
+  const bio = '公司介绍\n甲金属科技有限公司主营零件。公司产品销往全国。公司依托加工设备，与多家咨询公司合作。';
+  const tail = '\n公司其他职位\n乙公司招聘人数 50人\n相似职位\n丙公司直招20人';
+  for (const page of [job + bio, job + bio + tail, heading + job + '公司介绍\n目前，公司旗下的物流业务扩大，与多家咨询公司合作。' + tail]) {
+    const result = screen(page,fields);
+    assert.equal(result.leads[0]?.opportunity_group,'B',page);
+    assert.equal(result.leads[0].needs_review,true);
+  }
+  for (const page of [
+    job + bio + '\n本次招聘已委托乙人力资源公司。',
+    job + bio + '\n派遣单位：乙劳务公司。',
+    job + bio + '\n发布单位：乙人力资源公司。',
+    '乙公司直招\n' + job + bio,
+    job + '公司介绍\n乙公司主营机械制造，客户为甲金属科技有限公司。',
+    heading + job + '公司介绍\n乙集团主营机械制造。',
+    job.replace('10人','9人') + bio + tail, job + job + bio, job + tail + bio,
+  ]) assert.equal(screen(page,fields).leads.length,0,page);
+});

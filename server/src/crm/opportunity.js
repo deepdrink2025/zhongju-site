@@ -142,6 +142,32 @@ export function employmentSignal(raw) {
   return total >= 10 ? '批量直招' : '';
 }
 
+const OTHER_EMPLOYER = /公司|集团|学校|医院|合作社|事务所|研究院|[\u4e00-\u9fa5]{2,}(?:食品厂|加工厂|制造厂|机械厂|电子厂|服装厂|包装厂)|其他职位|相似职位/;
+
+function containsOtherEmployer(text, company) {
+  const rest = compact(text.normalize('NFKC')
+    .replace(/(?<![\p{L}\d])公司(?:直招|地址|介绍|名称|信息|简介|规模|福利|详情|主页|环境|性质|认证|相册|位置|概况|电话)/gu, ''))
+    .replaceAll(company, '').replace(/本公司|我公司/g, '');
+  return OTHER_EMPLOYER.test(rest);
+}
+
+// 将单岗表格和企业介绍分开。单位必须在岗位标题中署名，或出现在介绍开头。
+// 介绍里的“公司产品”“咨询公司”等不能代替招聘单位，委托、代招仍由整篇原文否决。
+function signedJob(article, company) {
+  const heading = /\n[ \t#*\-]*(?:公司|企业)(?:介绍|简介|概况)[ \t#*：:]*(?:\r?\n|$)/.exec(article);
+  if (!heading) return false;
+  const job = article.slice(0, heading.index);
+  const posting = compact(job);
+  if (!/招聘职位|职位类别|招聘岗位/.test(posting) || !/工作经验|学历要求|公司地址/.test(posting)
+      || !posting.match(JOB_COUNT) || containsOtherEmployer(job, company)) return false;
+  const head = compact(job.split(/\r?\n/, 1)[0]);
+  const signed = ['-', '—', '_', '丨'].some(separator => head.includes(separator + company + '招聘'));
+  const intro = compact(article.slice(heading.index + heading[0].length));
+  const named = intro.startsWith(company) || intro.startsWith('公司名称:' + company);
+  if (!named && /^(?:公司名称:)?[\u4e00-\u9fa5a-zA-Z0-9()]{1,40}(?:公司|集团)/.test(intro)) return false;
+  return signed || named;
+}
+
 // 公司和用工证据必须在同一条信息中。大型招聘合辑不能把别家的扩产或岗位算到本企业。
 function companyDemand(article, company, excerpt) {
   const lines = article.split(/[\r\n。；]+/).map(compact).filter(Boolean);
@@ -164,11 +190,9 @@ function companyDemand(article, company, excerpt) {
   const page = compact(article);
   const at = page.indexOf(company);
   if (at < 0) return '';
-  const rest = compact(article.normalize('NFKC')
-    .replace(/(?<![\p{L}\d])公司(?:直招|地址|介绍|名称|信息|简介|规模|福利|详情|主页|环境|性质|认证|相册|位置|概况|电话)/gu, ''))
-    .replaceAll(company, '').replace(/本公司|我公司/g, '');
-  if (other.test(rest) || /[\u4e00-\u9fa5]{2,}(?:食品厂|加工厂|制造厂|机械厂|电子厂|服装厂|包装厂)|其他职位|相似职位/.test(rest)) return '';
   const counts = [...page.matchAll(JOB_COUNT)];
+  if (counts.length === 1 && Number(counts[0][1]) >= 10 && signedJob(article, company)) return 'structured';
+  if (containsOtherEmployer(article, company)) return '';
   if (counts.length === 1 && Number(counts[0][1]) >= 10 && Math.abs(at - counts[0].index) <= 1200) return 'structured';
 
   // 投产新闻或直招简章可能先写需求再署名。只用单一雇主、同段的完整原句，防止摘掉否定词。
