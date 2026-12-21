@@ -183,6 +183,7 @@ const STATUS_COLORS: Record<string, string> = {
   following: '#6aab78',
   intention: '#d4a24a',
   appointed: '#8b84c7',
+  signed: '#0e7c66',
   overdue: '#dc2626',
   closed: '#8b97a3',
 };
@@ -324,6 +325,14 @@ export function StatIcon({ name }: { name: string }) {
       <svg className={common} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
         <circle cx="12" cy="12" r="8" />
         <path d="M12 8v5l3 2" />
+      </svg>
+    );
+  }
+  if (name === 'signed') {
+    return (
+      <svg className={common} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+        <path d="M7 4h10v16H7z" />
+        <path d="M9 12l2 2 4-4" />
       </svg>
     );
   }

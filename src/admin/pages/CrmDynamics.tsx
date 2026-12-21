@@ -13,6 +13,7 @@ interface Person {
   followups: number;
   manuals: number;
   intentions: number;
+  signed: number;
   invalids: number;
   overdue: number;
 }
@@ -64,7 +65,7 @@ export default function CrmDynamics() {
       <input className="input max-w-[12rem]" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
       {error && <p className="text-sm text-red-600">{error}</p>}
       <div className="overflow-x-auto rounded-xl bg-white shadow-sm">
-        <table className="w-full min-w-[860px] text-sm">
+        <table className="w-full min-w-[960px] text-sm">
           <thead>
             <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
               <th className="px-3 py-3">人员</th>
@@ -74,6 +75,7 @@ export default function CrmDynamics() {
               <th className="px-3 py-3">跟进</th>
               <th className="px-3 py-3">线下新增</th>
               <th className="px-3 py-3">有意向</th>
+              <th className="px-3 py-3">已签订合同</th>
               <th className="px-3 py-3">无效</th>
               <th className="px-3 py-3">当前逾期</th>
             </tr>
@@ -88,13 +90,14 @@ export default function CrmDynamics() {
                 <td className="px-3 py-3">{person.followups}</td>
                 <td className="px-3 py-3">{person.manuals}</td>
                 <td className="px-3 py-3">{person.intentions}</td>
+                <td className="px-3 py-3">{person.signed}</td>
                 <td className="px-3 py-3">{person.invalids}</td>
                 <td className="px-3 py-3">{person.overdue}</td>
               </tr>
             ))}
             {!people.length && (
               <tr>
-                <td className="px-3 py-8 text-center text-slate-400" colSpan={9}>
+                <td className="px-3 py-8 text-center text-slate-400" colSpan={10}>
                   还没有业务员账号。请在用户管理里授予业务员。
                 </td>
               </tr>

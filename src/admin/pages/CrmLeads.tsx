@@ -17,6 +17,7 @@ const STATUS_FILTERS = [
   ['paused', '暂缓'],
   ['unreachable', '未接通'],
   ['closed', '已结束'],
+  ['signed', '已签订合同'],
   ['no_need', '无需求'],
   ['invalid', '无效'],
 ] as const;

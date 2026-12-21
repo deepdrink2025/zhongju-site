@@ -13,6 +13,7 @@ import {
   parseLeadListQuery,
   recentFetchSince,
   shanghaiParts,
+  statusFromResult,
   validateFollowup,
 } from '../src/crm/rules.js';
 import {
@@ -63,6 +64,8 @@ test('联系结果校验与电话打码', () => {
   assert.equal(validateFollowup({ result: '有意向' }), '请填写下次跟进时间');
   assert.equal(validateFollowup({ result: '无效信息' }), '无效信息必须填写原因');
   assert.equal(validateFollowup({ result: '已接通无需求' }), null);
+  assert.equal(validateFollowup({ result: '已签订合同' }), null);
+  assert.equal(statusFromResult('已签订合同'), 'signed');
   assert.equal(maskPhone('13812345678'), '138****5678');
   assert.equal(normalizeCompany(' 中聚（人力） '), '中聚人力');
 });
@@ -108,6 +111,7 @@ test('客户追踪筛选：搜索、认领人、状态和逾期', () => {
     overdue: true,
   });
   assert.equal(parseLeadListQuery({ owner: '8' }).owner, 8);
+  assert.equal(parseLeadListQuery({ status: 'signed' }).status, 'signed');
   assert.equal(parseLeadListQuery({ status: 'discarded' }).error, '状态筛选不正确');
   assert.equal(parseLeadListQuery({ owner: '0' }).error, '认领人不正确');
 });

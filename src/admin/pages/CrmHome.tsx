@@ -23,6 +23,7 @@ interface Person {
   followups: number;
   manuals: number;
   intentions: number;
+  signed: number;
   invalids: number;
   overdue: number;
 }
@@ -45,6 +46,7 @@ interface AdminDash {
     review: number;
     claims: number;
     pending_first: number;
+    signed: number;
     overdue: number;
     on_time_rate: number | null;
     claim_rate: number | null;
@@ -168,6 +170,7 @@ export default function CrmHome() {
           ['review', '待审', String(data.summary.review), data.summary.review > 0],
           ['claims', ranged ? '区间认领' : '当日认领', String(data.summary.claims), false],
           ['pending', '待首联', String(data.summary.pending_first), data.summary.pending_first > 0],
+          ['signed', '已签订合同', String(data.summary.signed), false],
           ['overdue', '已逾期', String(data.summary.overdue), data.summary.overdue > 0],
         ]
       : [];
@@ -273,7 +276,7 @@ export default function CrmHome() {
           </div>
           <section className="overflow-x-auto rounded-xl bg-white shadow-sm">
             <h2 className="border-b border-slate-100 px-4 py-3 font-semibold">人员明细</h2>
-            <table className="w-full min-w-[860px] text-sm">
+            <table className="w-full min-w-[960px] text-sm">
               <thead>
                 <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
                   <th className="px-3 py-3">人员</th>
@@ -283,6 +286,7 @@ export default function CrmHome() {
                   <th className="px-3 py-3">跟进</th>
                   <th className="px-3 py-3">线下新增</th>
                   <th className="px-3 py-3">有意向</th>
+                  <th className="px-3 py-3">已签订合同</th>
                   <th className="px-3 py-3">无效</th>
                   <th className="px-3 py-3">当前逾期</th>
                 </tr>
@@ -297,13 +301,14 @@ export default function CrmHome() {
                     <td className="px-3 py-3">{person.followups}</td>
                     <td className="px-3 py-3">{person.manuals}</td>
                     <td className="px-3 py-3">{person.intentions}</td>
+                    <td className="px-3 py-3">{person.signed}</td>
                     <td className="px-3 py-3">{person.invalids}</td>
                     <td className="px-3 py-3">{person.overdue}</td>
                   </tr>
                 ))}
                 {!people.length && (
                   <tr>
-                    <td className="px-3 py-8 text-center text-slate-400" colSpan={9}>
+                    <td className="px-3 py-8 text-center text-slate-400" colSpan={10}>
                       还没有业务员账号。请在用户管理里授予业务员。
                     </td>
                   </tr>

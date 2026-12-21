@@ -14,10 +14,10 @@ export const DEFAULT_RULES = {
   work_end: '18:00',
 };
 
-export const RESULTS = ['未接通', '已接通无需求', '有意向', '已约访', '暂缓', '无效信息'];
+export const RESULTS = ['未接通', '已接通无需求', '有意向', '已约访', '暂缓', '已签订合同', '无效信息'];
 export const NEED_NEXT = new Set(['未接通', '有意向', '已约访', '暂缓']);
 export const ACTIVE_STATUSES = ['claimed', 'following', 'intention', 'appointed', 'paused', 'unreachable'];
-export const CLOSED_STATUSES = ['no_need', 'invalid'];
+export const CLOSED_STATUSES = ['no_need', 'invalid', 'signed'];
 export const MANUAL_SOURCES = ['转介绍', '展会', '陌拜', '老客户', '其他'];
 
 export const STATUS_LABELS = {
@@ -32,6 +32,7 @@ export const STATUS_LABELS = {
   unreachable: '未接通',
   no_need: '无需求',
   invalid: '无效',
+  signed: '已签订合同',
 };
 
 const RESULT_STATUS = {
@@ -40,6 +41,7 @@ const RESULT_STATUS = {
   有意向: 'intention',
   已约访: 'appointed',
   暂缓: 'paused',
+  已签订合同: 'signed',
   无效信息: 'invalid',
 };
 
@@ -272,6 +274,7 @@ const LIST_STATUSES = new Set([
   'unreachable',
   'no_need',
   'invalid',
+  'signed',
   'active',
   'closed',
 ]);

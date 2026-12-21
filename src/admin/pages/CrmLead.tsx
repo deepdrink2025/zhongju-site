@@ -4,7 +4,7 @@ import { crmApi } from '../api';
 import CrmNav from '../crm/CrmNav';
 import FollowForm from '../crm/FollowForm';
 import Modal from '../components/Modal';
-import { CRM_STATUS, fmtTime, type CrmClaimLog, type CrmFollowup, type CrmLead } from '../crmTypes';
+import { CLOSED_STATUSES, CRM_STATUS, fmtTime, type CrmClaimLog, type CrmFollowup, type CrmLead } from '../crmTypes';
 import { rolesOf } from '../types';
 import { useAuth } from '../auth';
 
@@ -82,7 +82,8 @@ export default function CrmLeadPage() {
   }, [admin]);
 
   const mine = Boolean(lead && lead.owner_user_id != null && user?.id != null && Number(lead.owner_user_id) === Number(user.id));
-  const canFollow = Boolean(mine && lead && !['pool', 'review', 'no_need', 'invalid'].includes(lead.status));
+  const closed = Boolean(lead && CLOSED_STATUSES.has(lead.status));
+  const canFollow = Boolean(mine && lead && !['pool', 'review'].includes(lead.status) && !closed);
   const firstContact = Boolean(canFollow && lead?.status === 'claimed');
   const canReturn = Boolean(mine && lead?.status === 'claimed');
   const returnLogs = logs.filter((item) => ['sales_return', 'timeout_release', 'overdue_release', 'admin_recall'].includes(item.action));
@@ -167,7 +168,7 @@ export default function CrmLeadPage() {
                   退回共域
                 </button>
               )}
-              {admin && lead.owner_user_id && !['no_need', 'invalid', 'review'].includes(lead.status) && (
+              {admin && lead.owner_user_id && lead.status !== 'review' && !closed && (
                 <button
                   className="btn-danger"
                   onClick={async () => {
@@ -184,7 +185,7 @@ export default function CrmLeadPage() {
                 </button>
               )}
             </div>
-            {admin && !['no_need', 'invalid', 'review'].includes(lead.status) && (
+            {admin && lead.status !== 'review' && !closed && (
               <div className="flex flex-wrap items-end gap-2">
                 <div>
                   <label className="label">改派给</label>
@@ -258,7 +259,7 @@ export default function CrmLeadPage() {
                 ))}
               </ol>
             )}
-            {!canFollow && admin && lead.owner_user_id && !mine && (
+            {!canFollow && admin && lead.owner_user_id && !mine && !closed && (
               <p className="text-sm text-slate-500">这条线索由 {lead.owner_name || '其他同事'} 认领。要更新对接状态，请先改派给自己。</p>
             )}
             {returnLogs.length > 0 && (

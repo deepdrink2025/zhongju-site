@@ -607,6 +607,7 @@ export function createCrmRouter(pool) {
         review: statusCount.review || 0,
         claims: claimN,
         pending_first: statusCount.claimed || 0,
+        signed: statusCount.signed || 0,
         overdue: Number(overdue.n),
         on_time_rate: claimN ? Math.round((Number(claims.on_time) / claimN) * 100) : null,
         claim_rate: poolN + claimN ? Math.round((claimN / (poolN + claimN)) * 100) : null,
@@ -617,6 +618,7 @@ export function createCrmRouter(pool) {
         { key: 'following', label: '跟进中', value: following },
         { key: 'intention', label: '有意向', value: statusCount.intention || 0 },
         { key: 'appointed', label: '已约访', value: statusCount.appointed || 0 },
+        { key: 'signed', label: '已签订合同', value: statusCount.signed || 0 },
         { key: 'overdue', label: '逾期', value: Number(overdue.n) },
         { key: 'closed', label: range.from === range.to ? '当日结束' : '区间结束', value: Number(closed.n) },
       ],
@@ -669,10 +671,12 @@ export function createCrmRouter(pool) {
     const onTimeMap = countMap(onTime);
     const followMap = new Map();
     const intentionMap = new Map();
+    const signedMap = new Map();
     const invalidMap = new Map();
     for (const row of follows) {
       followMap.set(row.user_id, (followMap.get(row.user_id) || 0) + Number(row.n));
       if (row.result === '有意向') intentionMap.set(row.user_id, Number(row.n));
+      if (row.result === '已签订合同') signedMap.set(row.user_id, Number(row.n));
       if (row.result === '无效信息') invalidMap.set(row.user_id, Number(row.n));
     }
     const overdueMap = countMap(overdue);
@@ -689,6 +693,7 @@ export function createCrmRouter(pool) {
         followups: followMap.get(user.id) || 0,
         manuals: manualMap.get(user.id) || 0,
         intentions: intentionMap.get(user.id) || 0,
+        signed: signedMap.get(user.id) || 0,
         invalids: invalidMap.get(user.id) || 0,
         overdue: overdueMap.get(user.id) || 0,
       })),

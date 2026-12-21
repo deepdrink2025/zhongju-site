@@ -1,5 +1,6 @@
-export const CRM_RESULTS = ['未接通', '已接通无需求', '有意向', '已约访', '暂缓', '无效信息'] as const;
+export const CRM_RESULTS = ['未接通', '已接通无需求', '有意向', '已约访', '暂缓', '已签订合同', '无效信息'] as const;
 export const NEED_NEXT = new Set(['未接通', '有意向', '已约访', '暂缓']);
+export const CLOSED_STATUSES = new Set(['no_need', 'invalid', 'signed']);
 export const MANUAL_SOURCES = ['转介绍', '展会', '陌拜', '老客户', '其他'];
 
 export const CRM_STATUS: Record<string, string> = {
@@ -13,6 +14,7 @@ export const CRM_STATUS: Record<string, string> = {
   unreachable: '未接通',
   no_need: '无需求',
   invalid: '无效',
+  signed: '已签订合同',
 };
 
 export interface CrmLead {
