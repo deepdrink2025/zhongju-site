@@ -241,10 +241,14 @@ const source = 'https://example.com/notice/123.html';
 async function profile(name, enabled = false) {
   const data = await api(admin, 'crm/profiles', {
     name: tag + name, request_text: '查公开信息', retrieve_prompt: '核对招聘单位',
-    urls_text: source, enabled, run_time: '00:00',
+    enabled, run_time: '00:00',
   });
   assert.equal(data.http, 200, data.error);
   return data.profile.id;
+}
+
+function openDetails(messages, urls = [source]) {
+  if (messages?.length === 2) return { toolCalls: urls.map((url, i) => ({ id: String(i), name: 'open_page', arguments: { url } })) };
 }
 
 function fixture(names, options = {}) {
@@ -255,7 +259,7 @@ function fixture(names, options = {}) {
   return {
     today: '2026-12-16',
     async open(url) { return { url, text: leads.map(l => l.excerpt).join('。') || '今日无公告' }; },
-    async chat() { return { content: JSON.stringify({ leads }), tokens: 120, cost: 0.1 }; },
+    async chat(messages) { return openDetails(messages) || { content: JSON.stringify({ leads }), tokens: 120, cost: 0.1 }; },
   };
 }
 
@@ -273,7 +277,7 @@ test('手动提交立即返回，定时与手动互斥，慢任务不会被另�
   const gate = Promise.withResolvers(), started = Promise.withResolvers();
   const deps = fixture([]);
   const active = processNextRun(pool, {
-    ...deps, async chat() { started.resolve(); await gate.promise; return deps.chat(); },
+    ...deps, async chat(messages) { if (messages.length === 2) return openDetails(messages); started.resolve(); await gate.promise; return deps.chat(); },
   });
   try {
     await Promise.race([started.promise, active.then(row => { throw new Error(row?.error || '未领取'); })]);
@@ -333,14 +337,14 @@ test('同页电话错配进入待审，核对通过的另一家正常发布', as
   const run = await processNextRun(pool, {
     ...fixture([]),
     async open(url) { return { url, text: leads[0].excerpt + ' 13812345678\n' + leads[1].excerpt + ' 139-1234-5678' }; },
-    async chat() { return { content: JSON.stringify({ leads }) }; },
+    async chat(messages) { return openDetails(messages) || { content: JSON.stringify({ leads }) }; },
   });
   assert.deepEqual([run.status, run.inserted, run.review_count], ['done', 1, 1]);
   const [rows] = await pool.query('SELECT company,status FROM crm_leads WHERE source_name=? ORDER BY id', [tag + '核对电话']);
   assert.deepEqual(rows, [{ company: a, status: 'review' }, { company: b, status: 'pool' }]);
 });
 
-test('检索按原文分 A/B 两组，中介转发仅入待审，已委托与同行广告均不落库，重复检索只计次', async () => {
+test('检索按原文统一核对，中介转发仅入待审，已委托与同行广告均不落库，重复检索只计次', async () => {
   const samples = [
     ['食品厂', '生产线外包服务商招募公告，欢迎企业报名。', '生产外包'],
     ['食品厂', '招聘包装工25名。', '批量直招'],
@@ -355,7 +359,7 @@ test('检索按原文分 A/B 两组，中介转发仅入待审，已委托与同
   const name = tag + '分类';
   const created = await api(admin, 'crm/profiles', {
     name, request_text: '查企业需求', retrieve_prompt: '企业招聘或外包', run_time: '00:00',
-    urls_text: leads.map(l => l.source_url).join('\n'), enabled: false,
+    enabled: false,
   });
   assert.equal(created.http, 200, created.error);
   const runOnce = async () => {
@@ -366,40 +370,41 @@ test('检索按原文分 A/B 两组，中介转发仅入待审，已委托与同
         const lead = leads.find(l => l.source_url === url);
         return { url, text: (lead === leads[2] ? '中介转发。' : '') + lead.excerpt };
       },
-      async chat() { return { content: JSON.stringify({ leads, briefing:'假冒简报' }), tokens: 279 }; },
+      async chat(messages) { return openDetails(messages, leads.map(l => l.source_url)) || { content: JSON.stringify({ leads, briefing:'假冒简报' }), tokens: 279 }; },
     });
   };
   const first = await runOnce();
   assert.deepEqual([first.status, first.inserted, first.review_count, first.skipped], ['done', 2, 1, 2], first.error);
-  assert.match(first.briefing, /A组 · 明确合作需求 1 条，B组 · 企业用工缺口 2 条，中介观察 1 条/);
-  assert.doesNotMatch(first.briefing, /假冒简报|乙劳务公司|纺织厂/);
+  assert.match(first.briefing, /中介观察 1 条/);
+  assert.doesNotMatch(first.briefing, /假冒简报|乙劳务公司|纺织厂|[AB]组/);
   const again = await runOnce();
   assert.deepEqual([again.inserted, again.review_count, again.skipped], [0, 0, 5]);
   const detailsPath = 'crm/fetch/runs/' + again.id;
   const { candidate_details: details } = (await api(admin, detailsPath)).run;
-  assert.deepEqual([details.A, details.B, details.submitted, details.qualified], [1, 2, 5, 3]);
+  assert.deepEqual([details.submitted, details.qualified], [5, 3]);
+  assert.ok(!('A' in details) && !('B' in details));
+  assert.equal(details.usage.conversation.tokens, 279);
   assert.deepEqual(details.items.map(i => i.stage), ['rule', 'rule', 'duplicate', 'duplicate', 'duplicate']);
   assert.match(details.items[0].excerpt, /委托/);
   assert.equal((await api(await actor(), detailsPath)).http, 403);
   const listed = (await api(admin, 'crm/fetch/runs')).runs.find(row => row.id === again.id);
   assert.ok(listed && !('candidate_details' in listed));
+  assert.ok(Number.isInteger(listed.duration_seconds));
   assert.equal((await api(admin, detailsPath, null, 'DELETE')).http, 200);
   const [[hidden]] = await pool.query('SELECT candidate_details FROM crm_fetch_runs WHERE id=?',[again.id]);
   assert.equal(hidden.candidate_details, null);
   const [rows] = await pool.query('SELECT opportunity_group g, intermediary flag, status, seen_count n FROM crm_leads WHERE source_name=? ORDER BY id', [name]);
-  assert.deepEqual(rows.map(r => [r.g, r.flag, r.status, r.n]), [['A',0,'pool',2],['B',0,'pool',2],['B',1,'review',2]]);
-  for (const group of ['A','B']) {
-    const page = await api(admin, 'crm/pool?group=' + group + '&source=' + encodeURIComponent(name));
-    assert.equal(page.pagination.total, 1);
-    assert.equal(page.leads[0].opportunity_group, group);
-  }
-  const observations = await api(admin, 'crm/review?group=observation');
-  assert.ok(observations.leads.some(l => l.company === leads[2].company && l.intermediary && l.opportunity_group === 'B'));
-  const all = await api(admin, 'crm/leads?group=B&q=' + encodeURIComponent(tag + '食品厂'));
-  assert.equal(all.pagination.total, 1);
+  assert.deepEqual(rows.map(r => [r.g, r.flag, r.status, r.n]), [[null,0,'pool',2],[null,0,'pool',2],[null,1,'review',2]]);
+  const page = await api(admin, 'crm/pool?source=' + encodeURIComponent(name));
+  assert.equal(page.pagination.total, 2);
+  assert.ok(page.leads.every(l => !('opportunity_group' in l)));
+  const observations = await api(admin, 'crm/review?observation=1');
+  assert.ok(observations.leads.some(l => l.company === leads[2].company && l.intermediary));
+  const all = await api(admin, 'crm/leads?q=' + encodeURIComponent(tag + '食品厂'));
+  assert.equal(all.pagination.total, 2);
 });
 
-test('单岗人数和企业名称分栏时按 B 组入待审，忽略其他职位的人数和公司', async () => {
+test('单岗人数和企业名称分栏时入待审，忽略其他职位的人数和公司', async () => {
   const id = await profile('分栏直招');
   const company = tag + '物流有限公司';
   const excerpt = company + '直招分拣员';
@@ -407,14 +412,14 @@ test('单岗人数和企业名称分栏时按 B 组入待审，忽略其他职�
   await runProfile(pool, id);
   const run = await processNextRun(pool, {
     today: '2026-12-21',
-    async chat() { return { content: JSON.stringify({ leads: [lead] }) }; },
+    async chat(messages) { return openDetails(messages) || { content: JSON.stringify({ leads: [lead] }) }; },
     async open(url) {
       return { url, text: '- 招聘人数 20人\n本地 公司直招\n公司简介\n' + excerpt + '\n相似职位\n乙公司直招50人' };
     },
   });
   assert.deepEqual([run.status, run.inserted, run.review_count], ['done', 0, 1], run.error);
   const [rows] = await pool.query('SELECT opportunity_group, status FROM crm_leads WHERE company=?', [company]);
-  assert.deepEqual(rows, [{ opportunity_group: 'B', status: 'review' }]);
+  assert.deepEqual(rows, [{ opportunity_group: null, status: 'review' }]);
 });
 
 test('删除检索记录不重置当日调度、失败冷却、消耗和全局配额，次日仍可运行', async () => {
@@ -495,7 +500,7 @@ test('同页多家单位分别落库，非法日期转待审，同批重复只�
   const otherUrl = 'https://example.com/another';
   const repeated = await run({
     ...second, open: () => second.open(otherUrl),
-    async chat() { return { content: (await second.chat()).content.replaceAll(source, otherUrl) }; },
+    async chat(messages) { return openDetails(messages) || { content: (await second.chat()).content.replaceAll(source, otherUrl) }; },
   });
   assert.equal(repeated.skipped, 2);
   assert.equal((await list())[0].seen_count, 2);
@@ -530,7 +535,7 @@ test('同页多家单位分别落库，非法日期转待审，同批重复只�
   } finally {
     conn.release();
   }
-  const failed = await run({ ...fixture([]), async open() { throw new Error('必访不可用'); } });
+  const failed = await run({ ...fixture([]), async open() { throw new Error('详情不可用'); } });
   assert.deepEqual([failed.status, failed.attempted, failed.fetched], ['failed', 1, 0]);
 });
 
@@ -695,9 +700,9 @@ test('不同需求允许共用公告和电话，定时与手动并发只排一�
   assert.equal(await runProfile(pool, id, 'schedule'), null);
 });
 
-test('检索开关和配额覆盖手动与提示词任务，部分无效的必访网址拒绝保存', async () => {
+test('检索开关和配额覆盖手动与提示词任务，旧版必访网址不再接受', async () => {
   const request = { request_text: '找公告', retrieve_prompt: '检索公告', name: '检索' };
-  const bad = await api(admin, 'crm/profiles', { ...request, urls_text: source + '\n缺少协议' });
+  const bad = await api(admin, 'crm/profiles', { ...request, urls_text: source });
   assert.equal(bad.http, 400);
   const id = await profile('限额');
   try {

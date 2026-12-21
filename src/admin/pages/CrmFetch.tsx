@@ -25,6 +25,7 @@ type FetchRun = {
   briefing?: string | null;
   started_at?: string;
   finished_at?: string | null;
+  duration_seconds?: number | null;
 };
 
 function progressText(run: FetchRun) {
@@ -32,7 +33,7 @@ function progressText(run: FetchRun) {
   if (run.status !== 'running') return '';
   const fetched = run.fetched || 0;
   const failed = (run.attempted || 0) - fetched;
-  const counts = [`已核对 ${fetched} 页`];
+  const counts = [`已读取 ${fetched} 页`];
   if (failed > 0) counts.push(`${failed} 页未能打开`);
   if (run.tokens) counts.push(`${run.tokens.toLocaleString()} Token`);
   return [run.briefing || '正在准备检索', ...counts].join(' · ');
@@ -66,7 +67,6 @@ function recentSince() {
 const empty = {
   name: '',
   request_text: '',
-  urls_text: '',
   run_time: '07:30',
   enabled: true,
   retrieve_prompt: '',
@@ -135,7 +135,6 @@ export default function CrmFetch() {
         ? {
             name: profile.name,
             request_text: profile.request_text || '',
-            urls_text: profile.urls_text || profile.sources.map((s) => s.url).join('\n'),
             run_time: profile.run_time,
             enabled: profile.enabled,
             retrieve_prompt: profile.retrieve_prompt || '',
@@ -156,7 +155,6 @@ export default function CrmFetch() {
         method: 'POST',
         body: JSON.stringify({
           request_text: form.request_text,
-          urls_text: form.urls_text,
           current_prompt: form.retrieve_prompt,
         }),
       });
@@ -182,7 +180,6 @@ export default function CrmFetch() {
       const body = {
         name: form.name,
         request_text: form.request_text,
-        urls_text: form.urls_text,
         run_time: form.run_time,
         enabled: form.enabled,
         retrieve_prompt: form.retrieve_prompt,
@@ -383,6 +380,9 @@ export default function CrmFetch() {
                         {status}
                         <span className="ml-2 text-xs font-normal text-slate-400">{RUN_TRIGGER[String(run.trigger_type)] || ''}</span>
                       </p>
+                      {run.duration_seconds != null && <p className="mt-1 text-xs tabular-nums text-slate-600">
+                        {(run.tokens || 0).toLocaleString()} Token · {run.duration_seconds} 秒
+                      </p>}
                       <p className="mt-1 truncate text-sm text-slate-500">{preview}</p>
                     </div>
                     <p className="hidden shrink-0 text-sm text-slate-500 sm:block">
@@ -426,6 +426,7 @@ export default function CrmFetch() {
             <p className="text-slate-500">
               {RUN_TRIGGER[String(selectedRun.trigger_type)] || '检索'}
               <span className="mx-1 text-slate-300">·</span>
+              {selectedRun.duration_seconds != null && <span>总耗时 {selectedRun.duration_seconds} 秒（含排队） · </span>}
               <span className={selectedRun.status === 'failed' ? 'text-red-600' : ''}>{RUN_STATUS[String(selectedRun.status)] || selectedRun.status}</span>
             </p>
             <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -433,7 +434,7 @@ export default function CrmFetch() {
                 ['尝试打开', selectedRun.attempted || 0],
                 ['成功打开', selectedRun.fetched || 0],
                 ['打开失败', Math.max(0, (selectedRun.attempted || 0) - (selectedRun.fetched || 0))],
-                ['模型用量（Token）', selectedRun.tokens || 0],
+                ['模型用量（Token）', (selectedRun.tokens || 0).toLocaleString()],
                 ['估算费用（元）', selectedRun.cost ?? '—'],
                 ['入库', selectedRun.inserted || 0],
                 ['待审', selectedRun.review_count || 0],
@@ -478,22 +479,11 @@ export default function CrmFetch() {
               <textarea
                 disabled={generating}
                 className="input min-h-28"
-                placeholder="例如：每天找德州、济南近 10 天还没截止的劳务派遣和外包招标，尽量补全电话。"
+                placeholder="例如，每天找德州、济南近 5 天的批量招聘、扩产投产和企业用工需求。"
                 value={form.request_text}
                 onChange={(e) => setForm({ ...form, request_text: e.target.value })}
               />
-              <p className="mt-1 text-xs text-slate-400">用自己的话写清要找什么。生成后还可以继续改提示词。</p>
-            </div>
-            <div>
-              <label className="label">必须先打开的公开网址</label>
-              <textarea
-                disabled={generating}
-                className="input min-h-20"
-                placeholder="可选。每行一个无需登录就能打开的网址。"
-                value={form.urls_text}
-                onChange={(e) => setForm({ ...form, urls_text: e.target.value })}
-              />
-              <p className="mt-1 text-xs text-slate-400">最多 18 个公开网址，每行一个。必访页无法核对时，任务会标记失败。</p>
+              <p className="mt-1 text-xs text-slate-400">写明地域、时间、需求和排除条件。搜索引擎自动选择公开来源，旧方案中的指定网站和必访网址不再生效。</p>
             </div>
             <div>
               <div className="mb-1 flex items-center justify-between gap-3">
@@ -508,7 +498,7 @@ export default function CrmFetch() {
                 value={form.retrieve_prompt}
                 onChange={(e) => setForm({ ...form, retrieve_prompt: e.target.value })}
               />
-              <p className="mt-1 text-xs text-slate-400">A 组收录明确合作需求，B 组收录企业单次直招至少 10 人、扩产投产或新增产线等用工需求。两组都核对详情页，排除已委托项目和同行招聘广告。中介转发的企业需求进入待审。</p>
+              <p className="mt-1 text-xs text-slate-400">统一核对企业用工合作、单次直招至少 10 人、业务扩展和新增产线等需求。排除已委托项目、同行招聘广告、列表和搜索页。未承接招聘的中介转发进入待审。</p>
             </div>
             <div>
               <label className="label">每日执行时间</label>

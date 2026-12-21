@@ -25,8 +25,8 @@ import {
   statusFromResult,
   validateFollowup,
 } from './rules.js';
-import { DEFAULT_CONFIDENCE_THRESHOLD, packSourceBrief, readStoredSources, splitSourceBrief, urlKey } from './fetch.js';
-import { DEFAULT_RETRIEVE_PROMPT, MAX_PAGES, resolveRetrievePrompt } from './retrieve.js';
+import { DEFAULT_CONFIDENCE_THRESHOLD, packSourceBrief, readStoredSources, urlKey } from './fetch.js';
+import { DEFAULT_RETRIEVE_PROMPT, promptForRetrieval, resolveRetrievePrompt } from './retrieve.js';
 import { assignLead, duplicateDemand, loadRules, lockCompany, lockOwner, logClaim, releaseIfExpired } from './leads.js';
 export { sweepExpired } from './leads.js';
 import { queuePrompt, runProfile } from './scheduler.js';
@@ -57,7 +57,6 @@ function presentLead(lead, user, ownerName) {
     company: plain ? lead.company : publicText(lead.company, lead),
     summary: plain ? lead.summary : publicText(lead.summary, lead),
     region: plain ? lead.region : publicText(lead.region, lead),
-    opportunity_group: lead.opportunity_group || null,
     intermediary: Boolean(lead.intermediary),
     demand_type: plain ? lead.demand_type : publicText(lead.demand_type, lead),
     contact_name: plain ? lead.contact_name : lead.contact_name ? `${String(lead.contact_name).slice(0, 1)}*` : '',
@@ -112,11 +111,7 @@ async function ownerNames(pool, ids) {
 }
 
 async function leadPage(pool, sql, params, order, query) {
-  if (query.group === 'A' || query.group === 'B') {
-    sql += ' AND opportunity_group = ?';
-    params.push(query.group);
-  }
-  if (query.group === 'observation') sql += ' AND intermediary = 1';
+  if (query.observation === '1' || query.group === 'observation') sql += ' AND intermediary = 1';
   const page = Math.min(int(query.page) || 1, 1000000);
   const limit = Math.min(int(query.limit) || 50, 200);
   const [[count]] = await pool.query(sql.replace('SELECT *', 'SELECT COUNT(*) AS n'), params);
@@ -798,11 +793,10 @@ export function createCrmRouter(pool) {
   }));
 
   router.post('/profiles/optimize-prompt', adminOnly, wrap(async (req, res) => {
-    const urls = profileUrls(str(req.body?.urls_text));
     const request = str(req.body?.request_text);
     if (!request || request.length > 2000) throw err(400, '请填写 2000 字以内的检索需求');
     const run = await queuePrompt(pool, req.user.id, {
-      request_text: request, urls, currentPrompt: str(req.body?.current_prompt).slice(0, 8000),
+      request_text: request, currentPrompt: str(req.body?.current_prompt).slice(0, 8000),
     });
     res.status(202).json({ run });
   }));
@@ -832,8 +826,8 @@ export function createCrmRouter(pool) {
     await withTransaction(pool, async db => {
       await lockIdleProfile(db, id);
       await db.query(
-        `UPDATE crm_profiles SET name = ?, sources_json = ?, run_time = ?, confidence_threshold = ?, enabled = ?, retrieve_prompt = ?, request_text = ? WHERE id = ?`,
-        [profile.name, profile.sources_json, profile.run_time, DEFAULT_CONFIDENCE_THRESHOLD, profile.enabled, profile.retrieve_prompt, profile.request_text, id]
+        `UPDATE crm_profiles SET name = ?, run_time = ?, confidence_threshold = ?, enabled = ?, retrieve_prompt = ?, request_text = ? WHERE id = ?`,
+        [profile.name, profile.run_time, DEFAULT_CONFIDENCE_THRESHOLD, profile.enabled, profile.retrieve_prompt, profile.request_text, id]
       );
     });
     const [rows] = await pool.query('SELECT * FROM crm_profiles WHERE id = ?', [id]);
@@ -874,7 +868,7 @@ export function createCrmRouter(pool) {
     const limit = all ? 200 : 50;
     const [rows] = await pool.query(
       `SELECT r.id, r.profile_id, r.trigger_type, r.status, r.attempted, r.fetched, r.inserted, r.review_count,
-              r.skipped, r.error, r.started_at, r.finished_at, r.tokens, r.cost, r.briefing, p.name AS profile_name
+              r.skipped, r.error, r.started_at, r.finished_at, TIMESTAMPDIFF(SECOND, r.started_at, r.finished_at) AS duration_seconds, r.tokens, r.cost, r.briefing, p.name AS profile_name
        FROM crm_fetch_runs r
        LEFT JOIN crm_profiles p ON p.id = r.profile_id
        WHERE r.profile_id > 0 AND r.hidden_at IS NULL AND (? = 1 OR r.started_at >= ?)
@@ -893,7 +887,7 @@ export function createCrmRouter(pool) {
 
   router.get('/fetch/runs/:id', adminOnly, wrap(async (req, res) => {
     const [[run]] = await pool.query(
-      `SELECT id, status, briefing, error, attempted, fetched, tokens, cost, candidate_details FROM crm_fetch_runs
+      `SELECT id, status, briefing, error, attempted, fetched, tokens, cost, TIMESTAMPDIFF(SECOND, started_at, finished_at) AS duration_seconds, candidate_details FROM crm_fetch_runs
        WHERE id=? AND hidden_at IS NULL AND (profile_id>0 OR requested_by=?)`, [int(req.params.id), req.user.id]);
     if (!run) throw err(404, '任务不存在');
     res.json({ run });
@@ -938,23 +932,10 @@ function presentProfile(row) {
     id: row.id,
     name: row.name,
     request_text: String(row.request_text || '').trim() || legacyRequest,
-    urls_text: plan.urls.map((item) => item.url).join('\n'),
-    sources: plan.urls,
     run_time: row.run_time,
     enabled: Boolean(row.enabled),
-    retrieve_prompt: resolveRetrievePrompt(row.retrieve_prompt),
+    retrieve_prompt: promptForRetrieval(row.retrieve_prompt),
   };
-}
-
-function profileUrls(text) {
-  const { urls } = splitSourceBrief(text);
-  // 拒绝整份输入中的无效地址，不能只执行其中一部分必访页。
-  const keys = new Set(urls.map(item => item.url));
-  if (text.length > 2000 || urls.length > MAX_PAGES ||
-      text.split(/\s+/).some(raw => raw && (!keys.has(urlKey(raw)) || urlKey(raw).length > 500))) {
-    throw err(400, '请逐行填写有效的公开网址，最多 ' + MAX_PAGES + ' 个，每个不超过 500 字');
-  }
-  return urls;
 }
 
 function readProfile(body = {}) {
@@ -964,15 +945,14 @@ function readProfile(body = {}) {
   if (!requestText) throw err(400, '请填写想要检索的信息');
   const prompt = str(body.retrieve_prompt);
   if (!prompt) throw err(400, '请先生成或填写检索提示词');
-  const urlsText = str(body.urls_text);
-  profileUrls(urlsText);
+  if (str(body.urls_text)) throw err(400, '检索改为自动发现来源，请移除必访网址后保存');
   if (str(body.request_text).length > 2000 || prompt.length > 8000) throw err(400, '检索需求或提示词超长');
   const runTime = str(body.run_time) || '07:30';
   if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(runTime)) throw err(400, '请设置正确的检索时间');
   return {
     name,
     request_text: requestText,
-    sources_json: JSON.stringify(packSourceBrief(urlsText)),
+    sources_json: JSON.stringify(packSourceBrief('')),
     run_time: runTime,
     enabled: body.enabled === false || body.enabled === 0 ? 0 : 1,
     retrieve_prompt: resolveRetrievePrompt(prompt),

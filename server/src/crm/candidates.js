@@ -31,9 +31,8 @@ function evidence(page, lead, reason) {
 }
 
 export function candidateItem(stage, reason, page = {}, lead) {
-  const group = lead?.opportunity_group || page.group;
   return {
-    stage, reason: clean(reason, 80), group, company: clean(lead?.company, 100),
+    stage, reason: clean(reason, 80), company: clean(lead?.company, 100),
     title: clean(page.title, 120), url: sourceLink(page.url || lead?.source_url),
     query: clean(page.query, 90), signal: page.signal, date: String(page.date || '').match(/^20\d{2}[-./年]\d{1,2}[-./月]\d{1,2}/)?.[0],
     excerpt: evidence(page, lead, reason),
@@ -50,13 +49,13 @@ export function candidateReport(state, leads = []) {
   for (const [url, page] of state.searchPages) {
     if (state.opened.has(page.finalUrl || url)) continue;
     if (page.openError) items.push(candidateItem('open', page.openError, page));
-    else if (page.ref) items.push(candidateItem('reserve', state.stopReason || '本轮未选中核对', page));
+    else if (page.ref) items.push(candidateItem('reserve', page.reserveReason || '本轮未选中核对', page));
     else items.push(candidateItem('screen', page.screenReason || '同一搜索词下排序靠后', page));
   }
   return {
-    searches: state.searches, links: state.searchPages.size, shortlisted: state.searchHits, checked: state.fetched,
+    searches: state.searches, links: state.searchPages.size, shortlisted: state.searchHits, checked: state.checked ?? state.fetched,
     submitted: state.submitted, qualified: leads.length,
-    A: leads.filter(l => l.opportunity_group === 'A').length, B: leads.filter(l => l.opportunity_group === 'B').length,
+    usage: state.usage,
     items,
   };
 }

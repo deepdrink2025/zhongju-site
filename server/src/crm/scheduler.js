@@ -1,7 +1,7 @@
 /** API 只提交任务。定时触发、消费和清扫均在 worker 中运行。 */
 import { withTransaction } from '../activities/access.js';
 import { aiConfig, chat } from '../activities/ai.js';
-import { readStoredSources, shouldAutoPublish } from './fetch.js';
+import { shouldAutoPublish } from './fetch.js';
 import { duplicateDemand, lockCompany, sweepExpired } from './leads.js';
 import { optimizeRetrievePrompt, retrievalDeps, runRetrieval } from './retrieve.js';
 import { candidateItem } from './candidates.js';
@@ -94,12 +94,12 @@ async function saveLead(db, lead, profile, seen) {
     const [ins] = await db.query(
       `INSERT INTO crm_leads
        (company, company_key, summary, region, demand_type, contact_name, phone, phone_key, wechat, source_type,
-        source_name, source_url, source_url_key, excerpt, confidence, published_at, status, opportunity_group, intermediary)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ai', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        source_name, source_url, source_url_key, excerpt, confidence, published_at, status, intermediary)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ai', ?, ?, ?, ?, ?, ?, ?, ?)`,
       [lead.company, lead.company_key, lead.summary, lead.region || profile.region, lead.demand_type,
         lead.contact_name, lead.phone, lead.phone_key, lead.wechat, profile.name, lead.source_url,
         lead.source_url_key, lead.excerpt, lead.confidence, lead.published_at, publish ? 'pool' : 'review',
-        lead.opportunity_group, lead.intermediary ? 1 : 0]);
+        lead.intermediary ? 1 : 0]);
     id = ins.insertId;
     outcome = publish ? 'inserted' : 'review_count';
   }
@@ -154,7 +154,7 @@ export async function processNextRun(pool, deps) {
     } else {
       [[profile]] = await pool.query('SELECT * FROM crm_profiles WHERE id=?', [run.profile_id]);
       if (!profile) throw new Error('检索方案已删除');
-      const result = await runRetrieval(profile, readStoredSources(profile.sources_json), {
+      const result = await runRetrieval(profile, {
         ...deps, chat: metered(deps.chat), onProgress,
       });
       stats.fetched = result.fetched;

@@ -31,8 +31,8 @@ export default function CrmLeads() {
   const [status, setStatus] = useState(params.get('status') || '');
   const [overdue, setOverdue] = useState(params.get('overdue') === '1');
 
-  const [group, setGroup] = useState('');
-  const { leads, error, pager } = useLeadPage('/leads', { group, q: q.trim(), owner, status, overdue: overdue ? '1' : '' });
+  const [observation, setObservation] = useState('');
+  const { leads, error, pager } = useLeadPage('/leads', { observation, q: q.trim(), owner, status, overdue: overdue ? '1' : '' });
 
   useEffect(() => {
     crmApi<{ users: { id: number; name: string }[] }>('/assignees')
@@ -53,7 +53,7 @@ export default function CrmLeads() {
           value={q}
           onChange={(e) => setQ(e.target.value)}
         />
-        <OpportunityFilter value={group} onChange={setGroup} />
+        <OpportunityFilter value={observation} onChange={setObservation} />
         <select className="select max-w-[10rem]" value={owner} onChange={(e) => setOwner(e.target.value)}>
           <option value="">全部认领人</option>
           <option value="none">未认领</option>

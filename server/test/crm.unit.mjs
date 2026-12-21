@@ -30,7 +30,7 @@ import {
   urlKey,
 } from '../src/crm/fetch.js';
 import { DEFAULT_RETRIEVE_PROMPT, acceptRetrievedLeads, alignWorkbuddyPrompt, hasWorkbuddyPromptFormat, isClientCompany, optimizeRetrievePrompt, resolveRetrievePrompt, runRetrieval } from '../src/crm/retrieve.js';
-import { channelPolicy, channelQuery, cooperationChannels, rankSearchResults, searchOptions } from '../src/crm/channels.js';
+import { channelPolicy, channelQuery, rankSearchResults, searchOptions } from '../src/crm/channels.js';
 
 test('业务员角色可与合同、活动角色同时保存', () => {
   assert.equal(serializeRoles(['sales', 'contract_admin']), 'contract_admin,sales');
@@ -269,12 +269,23 @@ test('按地址与页面正文排除检索入口，保留有详情标识的单�
   }
 });
 
-test('必访列表只作入口，正文末尾的委托信息不可被模型省略，简报只推荐合格公告', async () => {
+// 模拟模型在工具对话的首轮主动打开详情，不依赖方案中的固定入口。
+function runWithPages(profile, { urls }, deps) {
+  return runRetrieval(profile, {
+    ...deps,
+    chat(messages, options) {
+      if (messages.length === 2) return { toolCalls: urls.map(({url}, i) => ({ id: 'page' + i, name: 'open_page', arguments: {url} })) };
+      return deps.chat(messages, options);
+    },
+  });
+}
+
+test('列表只作入口，正文末尾的委托信息不可被模型省略，简报只推荐合格公告', async () => {
   const list = 'https://example.com/list';
   const assigned = 'https://example.com/notice/1';
   const old = '乙公司公开招标劳务外包服务';
   const pages = new Map([[list, announcement], [detail, announcement], [assigned, old + '。' + '资料'.repeat(4000) + '。受托单位：丙人力有限公司']]);
-  const result = await runRetrieval({ retrieve_prompt: '列出所有招聘单位' }, { urls: [...pages.keys()].map(url => ({ url })) }, {
+  const result = await runWithPages({ retrieve_prompt: '列出所有招聘单位' }, { urls: [...pages.keys()].map(url => ({ url })) }, {
     open: async url => ({ url, text: pages.get(url) }),
     async chat(messages) {
       assert.match(messages[0].content, /公告详情页/);
@@ -298,7 +309,7 @@ test('必访列表只作入口，正文末尾的委托信息不可被模型省�
 test('搜索接口正文同样筛选，全部排除是正常空结果，未打开来源仍失败', async () => {
   const run = (source_url, title = '', pageText = announcement + '。招聘单位：乙人力资源有限公司') => {
     let turn = 0;
-    return runRetrieval({}, {}, {
+    return runRetrieval({}, {
       lookup: async () => [{ address: '8.8.8.8' }],
       search: async () => ({ results: [{ url: detail, title, pageText }] }),
       async chat() {
@@ -326,8 +337,7 @@ test('搜索接口正文同样筛选，全部排除是正常空结果，未打�
 test('检索只把已保存的提示词交给模型', async () => {
   let user = '';
   await runRetrieval(
-    { name: '测试', keywords: '派遣', region: '德州', demand_types: '外包', confidence_threshold: 0.7, retrieve_prompt: '只查济南招标' },
-    { brief: '旧来源说明', urls: [{ url: 'https://example.com/list' }] },
+    { name: '测试', sources_json: JSON.stringify({ brief: '旧来源说明', urls: [{ url: 'https://example.com/list' }] }), keywords: '派遣', region: '德州', demand_types: '外包', confidence_threshold: 0.7, retrieve_prompt: '只查济南招标' },
     {
       today: '2026-12-14',
       async chat(messages) {
@@ -346,7 +356,7 @@ test('检索只把已保存的提示词交给模型', async () => {
     }
   );
   assert.match(user, /只查济南招标/);
-  assert.match(user, /https:\/\/example.com\/list/);
+  assert.doesNotMatch(user, /https:\/\/example.com\/list/);
   assert.equal(user.includes('关键词'), false);
   assert.equal(user.includes('旧来源说明'), false);
   assert.equal(user.includes('德州'), false);
@@ -358,17 +368,17 @@ test('管理员写下的需求可以整理成检索提示词', async () => {
     currentPrompt: '',
     async chatFn(messages) {
       assert.match(messages[0].content, /【第1步：读取规则与档案】/);
-      assert.equal(messages[0].content.includes('A组·明确合作需求'), true);
-      assert.equal(messages[0].content.includes('B组·企业用工缺口'), true);
+      assert.equal(messages[0].content.includes('已委托'), true);
+      assert.equal(messages[0].content.includes('无需明确寻找承办方'), true);
       assert.match(messages[1].content, /德州近 10 天的劳务派遣招标/);
-      assert.match(messages[1].content, /https:\/\/example.com\/list/);
+      assert.doesNotMatch(messages[1].content, /https:\/\/example.com\/list/);
       return { content: DEFAULT_RETRIEVE_PROMPT };
     },
   });
   assert.equal(hasWorkbuddyPromptFormat(prompt), true);
   assert.match(prompt, /【第6步：生成并推送简报】/);
-  assert.equal(prompt.includes('A组·明确合作需求'), true);
-  assert.equal(prompt.includes('B组·企业用工缺口'), true);
+  assert.equal(prompt.includes('已委托'), true);
+  assert.equal(prompt.includes('无需明确寻找承办方'), true);
 });
 
 test('第6步没有 A 组 B 组时，六步格式仍然可用', async () => {
@@ -427,7 +437,6 @@ test('检索对话会先打开页面，再接收核对后的线索', async () =>
   let turns = 0;
   const result = await runRetrieval(
     { name: '测试', confidence_threshold: 0.7, retrieve_prompt: '只查公开页' },
-    { brief: '', urls: [] },
     {
       today: '2026-12-14',
       async chat() {
@@ -453,7 +462,7 @@ test('检索对话会先打开页面，再接收核对后的线索', async () =>
   );
   assert.equal(result.leads.length, 1);
   assert.equal(result.leads[0].company, '甲公司');
-  assert.match(result.briefing, /A组 · 明确合作需求 1 条，B组 · 企业用工缺口 0 条/);
+  assert.match(result.briefing, /符合条件的线索共 1 条/);
 });
 
 test('单位、摘录与联系方式必须属于同一条信息，拒绝跨段、跨行和拼接数字', () => {
@@ -484,7 +493,6 @@ test('联网搜索不可用时，本次检索记为失败，不把空结果当�
   let turns = 0;
   const result = await runRetrieval(
     { name: '测试', confidence_threshold: 0.7, retrieve_prompt: '只查公开页' },
-    { brief: '', urls: [] },
     {
       today: '2026-12-14',
       async chat() {
@@ -570,11 +578,11 @@ test('采集拒绝混合解析、跳转循环、过大页面与禁止访问的�
 test('模型查重只得到数值摘要，无法从工具回复取得客户资料', async () => {
   let tool;
   const url = 'https://example.com/job';
-  const result = await runRetrieval({}, { urls: [{ url }] }, {
+  const result = await runWithPages({}, { urls: [{ url }] }, {
     async open() { return { url, text: '甲公司今日公告' }; },
     async findExisting() { return { n: 1, seen_count: 3, phone: '1234567', source_url: '内部', status: 'claimed' }; },
     async chat(messages) {
-      tool = messages.find(m => m.role === 'tool');
+      tool = messages.find(m => m.role === 'tool' && m.tool_call_id === '1');
       if (!tool) return { toolCalls: [{ id: '1', name: 'find_existing', arguments: { company: '甲公司' } }] };
       return { content: '{"leads":[]}' };
     },
@@ -588,7 +596,6 @@ test('检索开始时不能先查客户公司，也不能在未打开页面前�
   let turns = 0;
   const result = await runRetrieval(
     { name: '测试', retrieve_prompt: '只查公开页' },
-    { urls: [] },
     {
       today: '2026-12-21',
       async chat(messages) {
@@ -637,7 +644,6 @@ test('还没有搜索或打开页面时，不能直接结束为今日无新增',
   let turns = 0;
   const result = await runRetrieval(
     { name: '测试', retrieve_prompt: '只查公开页' },
-    { urls: [] },
     {
       today: '2026-12-21',
       async chat(messages) {
@@ -669,7 +675,7 @@ test('优先核对搜索正文，仅有摘要时直接读取网页，拒绝非�
   const urls = ['https://example.org/a', 'https://example.org/b', 'http://127.0.0.1/private'];
   const direct = [];
   let turn = 0;
-  const result = await runRetrieval({}, {}, {
+  const result = await runRetrieval({}, {
     lookup: async () => [{ address: '8.8.8.8' }],
     async search() {
       return { results: [
@@ -698,11 +704,12 @@ test('优先核对搜索正文，仅有摘要时直接读取网页，拒绝非�
   assert.equal(result.fetched, 2);
 });
 
-test('泛用工词补充征集方向，已有渠道、具体需求及联系方式查询原样保留', () => {
-  assert.equal(channelQuery('济南 生产外包', 0), '济南 生产外包 供应商招募');
-  assert.notEqual(channelQuery('济南 生产外包', 1), channelQuery('济南 生产外包', 0));
-  for (const query of ['甲劳务公司 联系电话', 'site:mp.weixin.qq.com 德州 派遣', '保定 装卸外包 服务商征集', '企业新闻']) {
-    assert.equal(channelQuery(query, 1), query);
+test('自由检索不附加征集条件，不允许模型指定网站或日期', () => {
+  assert.equal(channelQuery('济南 生产外包'), '济南 生产外包');
+  assert.equal(channelQuery('site:mp.weixin.qq.com 德州 派遣'), '德州 派遣');
+  assert.equal(channelQuery('济南 官网 SITE：example.org 招工 after:2020-01-01'), '济南 招工');
+  for (const query of ['甲劳务公司 联系电话', '保定 装卸外包 服务商征集', '企业新闻']) {
+    assert.equal(channelQuery(query), query);
   }
 });
 
@@ -744,7 +751,7 @@ test('按上海日期和明确的发布窗口剔除旧公告，正文优先，�
 
 test('空结果简报采用真实搜索和核对次数，忽略编造的库状态', async () => {
   let turn = 0;
-  const result = await runRetrieval({}, {}, {
+  const result = await runRetrieval({}, {
     search: async () => ({ results: [{ url: detail, title: announcement }] }),
     open: async url => ({ url, text: '某人力公司往年服务广告' }),
     async chat() {
@@ -754,7 +761,7 @@ test('空结果简报采用真实搜索和核对次数，忽略编造的库状�
     },
   });
   assert.match(result.briefing, /实际搜索 1 次/);
-  assert.match(result.briefing, /已核对 1 个页面/);
+  assert.match(result.briefing, /已读取 1 个页面/);
   assert.match(result.briefing, /超过时效、同行广告/);
   assert.doesNotMatch(result.briefing, /10次|18页|商机库不可用/);
 });
@@ -780,12 +787,12 @@ test('搜索考察前 40 条并压缩为 6 条，后排企业征集优先，摘�
   rows[20] = { url: detail, content: '导航'.repeat(70) + '现征集生产外包服务商', pageText: '甲公司正在自行招聘员工。' };
   rows[21] = { url: 'https://industry.example.org/1', title: '企业合作信息' };
   let turn = 0;
-  const result = await runRetrieval({}, {}, {
+  const result = await runRetrieval({}, {
     today: '2026-12-21',
     lookup: async () => [{ address: '8.8.8.8' }],
     async search(query, count) {
       assert.equal(count, 40);
-      assert.match(query, /供应商招募/);
+      assert.equal(query, '济南 生产外包');
       return { results: rows.slice(0, count) };
     },
     async chat(messages) {
@@ -810,16 +817,16 @@ test('搜索考察前 40 条并压缩为 6 条，后排企业征集优先，摘�
   assert.match(result.briefing, /40 个去重链接，初筛选出 6 个供核对，其中 1 个含征集信号/);
 });
 
-test('首批只有招聘广告时提示换渠道，预算紧张时直接汇总，避免无效开页', async () => {
+test('首批只有招聘广告时提示换地区，预算紧张时直接汇总，避免无效开页', async () => {
   for (const tight of [false, true]) {
     let turn = 0;
-    const result = await runRetrieval({}, {}, {
+    const result = await runRetrieval({}, {
       search: async () => ({ results: [{ url: detail, title: '外包公司招聘简章' }] }),
       async chat(messages, options) {
         turn++;
         if (turn === 1) return { tokens: tight ? 41000 : 1000, toolCalls: [1, 2, 3].map(i =>
           ({ id: String(i), name: 'search_web', arguments: { query: '岗位外包' + i } })) };
-        if (turn === 2 && !tight) assert.match(JSON.parse(messages.at(-1).content).hint, /换渠道/);
+        if (turn === 2 && !tight) assert.match(JSON.parse(messages.at(-1).content).hint, /换地区/);
         if (turn === 2 && tight) assert.equal(options.toolChoice, 'none');
         if (turn === 3) {
           assert.match(messages.at(-1).content, /补搜/);
@@ -835,7 +842,7 @@ test('首批只有招聘广告时提示换渠道，预算紧张时直接汇总�
 
 test('搜索结果压缩后保留稳定编号，重复网址可补回正文，仍须打开真实详情页', async () => {
   let turn = 0;
-  const result = await runRetrieval({}, {}, {
+  const result = await runRetrieval({}, {
     lookup: async () => [{ address: '8.8.8.8' }],
     search: async query => ({ results: query === '第一批'
       ? [{ url: detail, title: announcement, content: '导航'.repeat(180) + '征集劳务派遣服务商' }]
@@ -872,7 +879,7 @@ test('搜索结果压缩后保留稳定编号，重复网址可补回正文，�
 
 test('批量搜索达到上限后收回搜索工具，仍能核对早前编号并查库', async () => {
   let turn = 0, searches = 0;
-  const result = await runRetrieval({}, {}, {
+  const result = await runRetrieval({}, {
     async search() { return { results: [{ url: detail + '?n=' + ++searches, title: announcement }] }; },
     open: async url => ({ url, text: announcement }),
     findExisting: async () => ({ n: 1, seen_count: 3 }),
@@ -905,7 +912,7 @@ test('批量搜索达到上限后收回搜索工具，仍能核对早前编号�
 test('接近预算时优先完成正文核对，汇总不重发搜索候选和长网页', async () => {
   const text = '导航'.repeat(2700) + '\n' + announcement + '\n' + '其他信息'.repeat(800) + '。受托单位：乙人力资源有限公司。';
   let turn = 0;
-  const result = await runRetrieval({}, {}, {
+  const result = await runRetrieval({}, {
     search: async () => ({ results: [{ url: detail, title: '仅搜索里出现的标题' }] }),
     open: async url => ({ url, text }),
     async chat(messages, { tools, toolChoice }) {
@@ -928,7 +935,7 @@ test('接近预算时优先完成正文核对，汇总不重发搜索候选和�
 
 test('只有搜索结果就汇总时引导模型打开详情，不能用摘要代替正文', async () => {
   let turn = 0;
-  const result = await runRetrieval({}, {}, {
+  const result = await runRetrieval({}, {
     search: async () => ({ results: [{ url: detail, content: announcement }] }),
     open: async url => ({ url, text: announcement }),
     async chat(messages) {
@@ -944,15 +951,15 @@ test('只有搜索结果就汇总时引导模型打开详情，不能用摘要�
   assert.deepEqual([turn, result.fetched], [4, 1]);
 });
 
-test('18 个必访长页面同时到达也保留靠后的征集原文和委托信息', async () => {
+test('18 个长页面同时到达也保留靠后的征集原文和委托信息', async () => {
   const urls = Array.from({ length: 18 }, (_, i) => ({ url: detail + '?id=' + i }));
-  const result = await runRetrieval({}, { urls }, {
+  const result = await runWithPages({}, { urls }, {
     open: async url => ({ url, text: '前言'.repeat(4000) + '\n' + announcement + (url === urls[0].url ? '' : '。派遣单位：乙人力公司。') }),
     async chat(messages, { toolChoice }) {
       assert.equal(toolChoice, 'none');
       assert.ok(JSON.stringify(messages).length < 36000);
-      for (const m of messages.slice(2, 20)) assert.ok(m.content.includes(announcement));
-      assert.match(messages[3].content, /派遣单位/);
+      for (const m of messages.slice(3, 21)) assert.ok(m.content.includes(announcement));
+      assert.match(messages[4].content, /派遣单位/);
       return { content: JSON.stringify({ leads: urls.map(({ url }) =>
         ({ company: '甲公司', summary: '派遣服务', excerpt: announcement, source_url: url, confidence: 1 })) }) };
     },
@@ -968,12 +975,12 @@ test('长网页只在首次阅读时发送完整内容，后续保留关键原�
   const text = '公告内容'.repeat(1200) + '\n' + evidence;
   const progress = [];
   const lengths = [];
-  const result = await runRetrieval({}, { urls: [{ url }] }, {
+  const result = await runWithPages({}, { urls: [{ url }] }, {
     open: async () => ({ url, text }),
     onProgress: p => progress.push(p),
     findExisting: async () => ({ n: 0 }),
     async chat(messages) {
-      const page = messages[2].content;
+      const page = messages[3].content;
       lengths.push(page.length);
       assert.ok(page.includes(evidence));
       if (lengths.length === 1) {
@@ -994,7 +1001,7 @@ test('失败页面不重复抓取，连续重复时强制汇总已打开的来�
   const good = 'https://example.org/job';
   const attempted = [];
   let turns = 0;
-  const result = await runRetrieval({}, { urls: [{ url: good }] }, {
+  const result = await runWithPages({}, { urls: [{ url: good }] }, {
     async open(url) {
       attempted.push(url);
       if (url === good) return { url, text: '甲公司寻找外包承办方' };
@@ -1018,7 +1025,7 @@ test('失败页面不重复抓取，连续重复时强制汇总已打开的来�
 test('汇总截断时只重做一次结构化汇总，不再检索', async () => {
   for (const valid of [true, false]) {
     const choices = [];
-    const result = await runRetrieval({}, { urls: [{ url: 'https://example.org/a' }] }, {
+    const result = await runWithPages({}, { urls: [{ url: 'https://example.org/a' }] }, {
       open: async () => ({ text: '公告已截止' }),
       async chat(messages, { toolChoice }) {
         choices.push(toolChoice);
@@ -1034,7 +1041,7 @@ test('汇总截断时只重做一次结构化汇总，不再检索', async () =>
 test('最后一轮只汇总，无法读取任何页面时仍报告核对失败', async () => {
   for (const readable of [true, false]) {
     let turns = 0;
-    const result = await runRetrieval({}, {}, {
+    const result = await runRetrieval({}, {
       async open(url) {
         if (!readable) throw new Error('页面返回 403');
         return { url, text: '公告已截止' };
@@ -1054,10 +1061,10 @@ test('最后一轮只汇总，无法读取任何页面时仍报告核对失败',
 test('不能将缺失证据、空页面、无检索或不合法的结果登记为已核对', async () => {
   const url = 'https://example.com/job';
   const answer = async () => ({ content: '{"leads":[]}' });
-  assert.equal((await runRetrieval({}, {}, { chat: answer })).failed, true);
-  const blank = await runRetrieval({}, { urls: [{ url }] }, { open: async () => ({ url, text: '' }), chat: answer });
+  assert.equal((await runRetrieval({}, { chat: answer })).failed, true);
+  const blank = await runWithPages({}, { urls: [{ url }] }, { open: async () => ({ url, text: '' }), chat: answer });
   assert.deepEqual([blank.failed, blank.attempted, blank.fetched], [true, 1, 0]);
-  const review = await runRetrieval({}, { urls: [{ url }] }, {
+  const review = await runWithPages({}, { urls: [{ url }] }, {
     open: async () => ({ url, text: '甲公司代理招聘服务招标公告' }),
     chat: async () => ({ content: JSON.stringify({ leads: [
       { company: '甲公司', source_url: url, excerpt: '页面没有这段话', summary: '代理招聘招标', confidence: 1 },
@@ -1070,20 +1077,22 @@ test('不能将缺失证据、空页面、无检索或不合法的结果登记�
   assert.equal(maskPhone('1234567'), '12****67');
 });
 
-test('A组识别服务商招募、寻源等不同语序，未来发布结果公告不会被误判为已中标', () => {
+test('识别服务商招募、寻源等不同语序，未来发布结果公告不会被误判为已中标', () => {
   for (const wording of ['公开招募服务商', '服务商招募公告', '服务商征集公告', '服务商寻源公告', '人力资源劳务外包服务寻源公告']) {
     const text = '甲公司生产线外包，' + wording + '，欢迎有资质的企业报名。项目评审后将发布中标结果公告。';
-    assert.equal(screen(text, { opportunity_group: 'B' }).leads[0]?.opportunity_group, 'A', text);
+    const { leads } = screen(text, { opportunity_group: 'B' });
+    assert.equal(leads.length, 1, text);
+    assert.ok(!('opportunity_group' in leads[0]));
   }
 });
 
-test('B组依据本企业原文识别批量直招、扩产和新增产线，不能用其他单位人数或模型字段补足', () => {
+test('依据本企业原文识别批量直招、扩产和新增产线，不能用其他单位人数或模型字段补足', () => {
   for (const text of [
     '甲公司扩产，直招 200 人，提供食宿。', '甲公司现招工10人。', '甲公司诚聘包装工十名。',
     '甲公司公开招聘劳务派遣人员20人，面向社会报名。', '甲公司急招操作工6人、包装工4人。',
     '甲公司扩大生产规模，欢迎应聘。', '甲公司因业务扩展，招聘技术员2人。',
     '甲公司新增产线。', '甲公司新建一条生产线。', '甲公司新增两条自动化生产线。', '甲公司新工厂正式投产。', '甲公司\n招聘简章\n一线操作工 100 名。',
-  ]) assert.equal(screen(text, { opportunity_group: 'A' }).leads[0]?.opportunity_group, 'B', text);
+  ]) assert.equal(screen(text, { opportunity_group: 'A' }).leads.length, 1, text);
   for (const text of [
     '甲公司招聘9人，月薪6000元。','甲公司招聘操作工5名，合计5名。', '甲公司招聘2人，现有员工200人。',
     '甲公司暂无扩产计划。', '甲公司没有扩产计划。','甲公司招聘3名，目前在职职工300人。', '甲公司招聘1人。乙公司扩产直招50人。','甲公司现有职工120名。',
@@ -1091,7 +1100,7 @@ test('B组依据本企业原文识别批量直招、扩产和新增产线，不�
   ]) assert.equal(screen(text,{ summary:'甲公司直招100人', excerpt:'甲公司扩产' }).leads.length, 0, text);
 });
 
-test('中介仅转发时两组均可降权观察，委托代招和同行招聘仍返回零条', () => {
+test('中介仅转发时可降权观察，委托代招和同行招聘仍返回零条', () => {
   for (const text of ['甲公司招工60人。', '甲公司外包服务商招募公告。']) {
     const post = '中介发布，仅转发企业需求。' + text;
     const lead = screen(post,{ excerpt:text }).leads[0];
@@ -1139,7 +1148,7 @@ test('具名单位与园区分列且详情只列一次招聘人数时可降权�
   const result = screen(text,{ company:'甲方快递（临城物流园）',summary:'分拣员直招',excerpt:'招聘人数 10人' });
   assert.equal(result.leads[0]?.company, '甲方快递');
   assert.equal(result.leads[0].region, '临城物流园');
-  assert.equal(result.leads[0].opportunity_group, 'B');
+  assert.ok(!('opportunity_group' in result.leads[0]));
   assert.equal(result.leads[0].needs_review, true);
   for (const company of ['甲方快递（其他园区）','甲方快递（乙人力公司）','北城甲方快递','另一家快递']) {
     assert.equal(screen(text,{company}).leads.length,0,company);
@@ -1155,7 +1164,7 @@ test('单岗详情人数在前时只认主职位，独立的公司直招标签�
   const post = '- 招聘人数 20人\n物流园 公司直招\n公司介绍\n甲公司直招分拣员';
   for (const footer of ['', '\n## 该公司其他职位（3）\n乙公司招聘人数 20人', '\n相似职位\n乙公司招聘人数 20人']) {
     const lead = screen(post + footer, fields).leads[0];
-    assert.equal(lead?.opportunity_group, 'B');
+    assert.ok(lead && !('opportunity_group' in lead));
     assert.equal(lead.needs_review, true);
     assert.equal(shouldAutoPublish(lead), false);
   }
@@ -1181,16 +1190,16 @@ test('初筛剔除列表和明确的同行招聘标题，保留具名企业详�
   assert.deepEqual(picks.map(p=>p.row),[rows[3],rows[2]]);
 });
 
-const groupProfile = { retrieve_prompt: '山东、河北近5天内发布，明确标注发布日期，查劳务外包合作、批量直招、扩产。排除政府采购、招投标、园区招商公告。' };
+const batchProfile = { retrieve_prompt: '山东、河北近5天内发布，明确标注发布日期，查劳务外包合作、批量直招、扩产。排除政府采购、招投标、园区招商公告。' };
 const batchDeps = {
   today: '2026-12-21', searchFormat: 'deepseek',
   lookup: async () => [{ address: '8.8.8.8' }],
 };
 const resultJson = (body, tokens = 1000) => ({ content: JSON.stringify(body), tokens });
 
-test('低用量时两组互补核对全部候选，每词最多12页，无固定45页截断且不重发历史页面', async () => {
+test('低用量时按证据核对全部候选，每词最多12页，无固定45页截断且不重发历史页面', async () => {
   const seen = new Set(), queries = [], batches = [];
-  const result = await runRetrieval(groupProfile, {}, {
+  const result = await runRetrieval(batchProfile, {
     ...batchDeps,
     async search(query, count, options) {
       queries.push(query);
@@ -1206,8 +1215,7 @@ test('低用量时两组互补核对全部候选，每词最多12页，无固定
     async chat(messages, options) {
       assert.equal(options.toolChoice, 'none');
       if (!queries.length) return resultJson({
-        A: Array.from({length:8}, (_,i)=>'德州劳务外包合作' + i),
-        B: Array.from({length:12}, (_,i)=>'济南普工直招' + i),
+        queries: Array.from({length:16}, (_,i)=>(i < 6 ? '德州劳务外包合作' : '济南普工直招') + i),
       });
       const pages = JSON.parse(messages.at(-1).content);
       assert.ok(pages.length <= 8);
@@ -1221,16 +1229,20 @@ test('低用量时两组互补核对全部候选，每词最多12页，无固定
   });
   assert.equal(result.failed, undefined, result.reason);
   assert.deepEqual([queries.length, seen.size, result.fetched, result.candidates.shortlisted], [16,192,192,192]);
-  assert.equal(batches[0].filter(p => p.text.includes('外包')).length, 4);
+  assert.equal(new Set(batches[0].map(p => p.text)).size, 1);
+  const { usage } = result.candidates;
+  assert.deepEqual([usage.plan.tokens, usage.review.tokens, usage.search.calls, usage.open.calls], [1000, 24000, 16, 192]);
+  assert.ok(Object.values(usage).every(stage => stage.ms >= 0));
+  assert.equal(usage.search.tokens, undefined);
   assert.equal(batches.flat().filter(p => p.text.includes('外包')).length, 72);
   assert.equal(result.candidates.items.filter(r => r.stage === 'model' && r.reason === '区域不符').length, 192);
   assert.equal(result.candidates.items.filter(r => r.stage === 'reserve').length, 0);
   assert.equal(result.candidates.items.filter(r => r.stage === 'screen').length, 64);
 });
 
-test('分组正文按实际用量提前收尾，预算不足的剩余候选标成未核对', async () => {
+test('正文按实际用量提前收尾，预算不足的剩余候选标成未核对', async () => {
   let calls = 0;
-  const result = await runRetrieval(groupProfile, {}, {
+  const result = await runRetrieval(batchProfile, {
     ...batchDeps,
     async search() {
       return { results: Array.from({length:12},(_,i)=>({
@@ -1238,7 +1250,7 @@ test('分组正文按实际用量提前收尾，预算不足的剩余候选标�
       })) };
     },
     async chat() {
-      if (++calls === 1) return resultJson({ A:['济南外包'], B:['德州直招'] });
+      if (++calls === 1) return resultJson({ queries:['济南外包','德州直招'] });
       return resultJson({leads:[]}, 110000);
     },
   });
@@ -1247,7 +1259,32 @@ test('分组正文按实际用量提前收尾，预算不足的剩余候选标�
   assert.equal(result.candidates.items.filter(r => r.stage === 'reserve' && r.reason.includes('Token')).length,4);
 });
 
-test('分组只用当前批次的正文和地址，留存脱敏的初筛、打开、模型及规则排除明细', async () => {
+test('尾批缩减输出预算，返回截断时保留已核对商机并注明原因', async () => {
+  let calls = 0;
+  const outputs = [];
+  const result = await runRetrieval(batchProfile, {
+    ...batchDeps,
+    async search() {
+      return { results: Array.from({length:9},(_,i)=>({
+        url:detail+'?id='+i, pageText:'甲公司直招10人', publish_date:'2026-12-20',
+      })) };
+    },
+    async chat(messages, { maxTokens }) {
+      if (++calls === 1) return resultJson({ queries:['德州直招'] });
+      outputs.push(maxTokens);
+      return calls === 2 ? resultJson({leads:[{ ref:'P1',company:'甲公司',summary:'直招10人' }]})
+        : { content: '{"leads":[', tokens: 1000 };
+    },
+  });
+  assert.equal(result.failed, undefined, result.reason);
+  assert.equal(result.leads.length, 1);
+  assert.equal(result.candidates.checked, 8);
+  assert.equal(result.candidates.usage.review.tokens, 3000);
+  assert.ok(outputs[0] > outputs[1]);
+  assert.equal(result.candidates.items.find(i => i.stage === 'reserve').reason, '本批核对结果不完整');
+});
+
+test('只用当前批次的正文和地址，留存脱敏的初筛、打开、模型及规则排除明细', async () => {
   let turn = 0;
   const rows = [
     ['征集', '甲公司劳务外包服务商征集公告。'],
@@ -1261,12 +1298,12 @@ test('分组只用当前批次的正文和地址，留存脱敏的初筛、打�
     ['早期信息', '己公司新增产线。'],
   ].map(([title, pageText],i)=>({ title, pageText, publish_date:i===8?'2026-12-01':'2026-12-20',
     url:i===4?'https://example.org/search?q=招聘':'https://example.org/doc/'+i+'?token=secret' }));
-  const result = await runRetrieval(groupProfile, {}, {
+  const result = await runRetrieval(batchProfile, {
     ...batchDeps,
     search: async () => ({results: rows}),
     open: async () => { throw new Error('页面返回 403'); },
     async chat(messages) {
-      if (++turn===1) return resultJson({ A:['德州外包'], B:['聊城直招'] });
+      if (++turn===1) return resultJson({ queries:['德州外包','聊城直招'] });
       const pages = JSON.parse(messages.at(-1).content);
       const ref = title => pages.find(p => p.title === title).ref;
       return resultJson({ leads: [
@@ -1279,7 +1316,7 @@ test('分组只用当前批次的正文和地址，留存脱敏的初筛、打�
     },
   });
   assert.equal(result.failed, undefined, result.reason);
-  assert.deepEqual(result.leads.map(l => l.opportunity_group),['A','B']);
+  assert.ok(result.leads.every(l => !('opportunity_group' in l)));
   assert.equal(result.leads[0].source_url,rows[0].url);
   assert.equal(result.leads[1].needs_review,true);
   const { items, submitted, qualified } = result.candidates;
@@ -1294,7 +1331,7 @@ test('单一企业署名在后，核实原文后可待审，否定句、无关�
   const fields={excerpt,summary:'新增产线'};
   const lead=screen(excerpt+'。\n甲公司',fields).leads[0];
   assert.equal(lead?.needs_review,true);
-  assert.equal(lead?.opportunity_group,'B');
+  assert.ok(!('opportunity_group' in lead));
   for (const text of ['取消'+excerpt+'。甲公司','乙公司'+excerpt+'。甲公司','甲公司公开征集办公用品供应商。','仅新增生产设备。甲公司']) {
     assert.equal(screen(text,fields).leads.length,0,text);
   }
@@ -1308,7 +1345,7 @@ test('主职位唯一且企业署名明确时，公司介绍内的泛称不挤�
   const tail = '\n公司其他职位\n乙公司招聘人数 50人\n相似职位\n丙公司直招20人';
   for (const page of [job + bio, job + bio + tail, heading + job + '公司介绍\n目前，公司旗下的物流业务扩大，与多家咨询公司合作。' + tail]) {
     const result = screen(page,fields);
-    assert.equal(result.leads[0]?.opportunity_group,'B',page);
+    assert.equal(result.leads.length,1,page);
     assert.equal(result.leads[0].needs_review,true);
   }
   for (const page of [
@@ -1322,60 +1359,46 @@ test('主职位唯一且企业署名明确时，公司介绍内的泛称不挤�
   ]) assert.equal(screen(page,fields).leads.length,0,page);
 });
 
-test('A 组渠道使用方案中的地域、渠道与检索时效，限制单站或排除渠道时不补该类搜索', () => {
-  const plan = '山东、河北近5天内发布，查企业官网、公众号、商会、协会的劳务外包和生产线合作。';
-  const channels = extra => cooperationChannels(plan + extra, channelPolicy(plan + extra, '2026-12-21'), ['济南', '南京']);
-  const all = channels('');
-  assert.deepEqual([all.primary.length,all.fallback.length],[6,4]);
-  assert.ok([...all.primary,...all.fallback].every(([,q])=>/山东|河北/.test(q) && !/南京/.test(q)));
-  assert.deepEqual(channels('仅检索企业官网。'), {primary:[],fallback:[]});
-  const skip = channels('不检索微信和行业协会。');
-  assert.ok([...skip.primary,...skip.fallback].every(([k])=>k==='企业公告'));
-  assert.match(searchOptions('生产线外包 合作伙伴',channelPolicy(plan,'2026-12-21'),'A').intent,/需求方/);
+test('旧方案的优先站点、必访入口与生成的域名不影响自由搜索，保留排除条件并合并同义检索词', async () => {
+  const queries = [];
+  const profile = { retrieve_prompt: batchProfile.retrieve_prompt + ' 优先渠道：企业官网、微信公众号和商会。BOSS直聘、58同城、智联等仅在搜索结果能免登录打开详情页时采用。' };
+  const result = await runRetrieval({ ...profile, sources_json: JSON.stringify({ urls: [{url: 'https://example.org/legacy'}] }) }, {
+    ...batchDeps,
+    async chat(messages) {
+      assert.doesNotMatch(JSON.stringify(messages), /优先渠道|公众号|BOSS直聘|example.org|[AB]\s*组/);
+      return resultJson({ queries: ['site:mp.weixin.qq.com 德州 直招','德州直招','济南 企业官网 扩产','河北 招投标','德州 产业园招商','国企采购','政府采购','临邑中聚'] });
+    },
+    async open() { throw new Error('不应读取旧入口'); },
+    async search(q, optionsCount, options) {
+      queries.push(q);
+      assert.match(options.operators, /-site:ccgp/);
+      assert.match(options.operators, /after:2026-12-15/);
+      assert.doesNotMatch(options.intent, /公众号|官网|商协会/);
+      return {results: []};
+    },
+  });
+  assert.equal(result.failed, undefined, result.reason);
+  assert.deepEqual(queries, ['德州 直招','济南 扩产']);
+  assert.equal(result.attempted, 0);
 });
 
-test('A 组扩展官网、公众号和商协会，低命中补搜，高命中提前结束，B 组 10 次独立保留', async () => {
-  for (const enough of [false,true]) {
-    const queries = [];
-    const result = await runRetrieval({ retrieve_prompt: groupProfile.retrieve_prompt + ' 优先企业官网、微信公众号和商会。' }, {}, {
-      ...batchDeps,
-      async chat(messages) {
-        if (!queries.length) return resultJson({
-          A:['政府采购 劳务外包','山东 招投标','园区招商',...Array.from({length:6},(_,i)=>'企业招聘外包合作'+i)],
-          B:Array.from({length:10},(_,i)=>'生产线 招工'+i),
-        });
-        const pages=JSON.parse(messages.at(-1).content);
-        return resultJson({leads: pages.filter(p=>p.text.includes('合作机构')).map(p=>({
-          ref:p.ref,company:'甲公司',summary:'劳务派遣机构征集',excerpt:p.text,
-        }))});
-      },
-      async search(q, count, options) {
-        assert.doesNotMatch(q,/政府采购|招投标|招商/);
-        if (q.includes('site:mp.weixin.qq.com')) assert.match(options.intent,/公众号/);
-        if (q.includes('商会')) assert.match(options.intent,/会员企业/);
-        if (q.includes('有限公司')) assert.match(options.intent,/企业官网/);
-        assert.match(options.operators,/after:2026-12-15 before:2026-12-22/);
-        assert.match(options.operators,/-site:ccgp/);
-        queries.push(q);
-        if (!enough || queries.length>6) return {results:[]};
-        return {results:[{url:detail+'?id='+queries.length,title:'合作邀请',publish_date:'2026-12-20',
-          pageText:'甲公司公开征集劳务派遣合作机构。'}]};
-      },
-    });
-    assert.equal(result.failed,undefined,result.reason);
-    assert.equal(queries.length,enough?22:26);
-    assert.equal(queries.filter(q=>q.startsWith('生产线 招工')).length,10);
-    assert.ok(queries.some(q=>q.includes('site:mp.weixin.qq.com')));
-    assert.ok(queries.some(q=>q.includes('商会')));
-    assert.ok(queries.some(q=>q.includes('有限公司')));
-    assert.match(result.briefing,/企业公告.*公众号.*商协会/);
-    assert.equal(result.candidates.A,enough?6:0);
-  }
+test('弱相关页不占正文预算，名录和无关公示在初筛说明原因', async () => {
+  const result = await runRetrieval(batchProfile, {
+    ...batchDeps,
+    async chat() { return resultJson({ queries: ['德州 招工'] }); },
+    async search() { return { results: ['包装印刷企业名录','Retainer packing defense','环境影响评价文件批复']
+      .map((title,i) => ({ title, url: detail+'?id='+i, pageText:title })) }; },
+  });
+  assert.equal(result.failed, undefined, result.reason);
+  assert.equal(result.fetched, 0);
+  assert.equal(result.candidates.items.filter(i => i.stage === 'screen').length, 2);
+  assert.equal(result.candidates.items.find(i => i.stage === 'reserve').reason, '缺少相关需求信号');
+  assert.equal(result.candidates.usage.review, undefined);
 });
 
 test('服务商入库与用工合作只认开放需求，明确委托、同行代招、截止及列表页仍排除', () => {
-  for (const text of ['甲公司诚寻长期劳务合作伙伴。','甲公司本月有用工需求，欢迎人力资源机构对接。','甲公司招聘外包供应商入库报名。']) {
-    assert.equal(screen(text).leads[0]?.opportunity_group,'A',text);
+  for (const text of ['甲公司现需劳务外包服务。','甲公司诚寻长期劳务合作伙伴。','甲公司本月有用工需求，欢迎人力资源机构对接。','甲公司招聘外包供应商入库报名。']) {
+    assert.equal(screen(text).leads.length,1,text);
     for (const veto of ['已委托乙人力公司负责招聘','招聘单位：乙人力资源公司','乙劳务公司代招','已确定承办方','报名已截止']) {
       assert.equal(screen(text+veto).leads.length,0,veto);
     }
@@ -1389,7 +1412,7 @@ test('服务商入库与用工合作只认开放需求，明确委托、同行�
 test('按每批实耗自动收缩核对页数，长正文优先保留预算，剩余候选有可追溯原因', async () => {
   for (const size of [80,2300]) {
     let spent=0;
-    const run=await runRetrieval(groupProfile, {}, {
+    const run=await runRetrieval(batchProfile, {
       ...batchDeps,
       async search(q) {
         return {results:Array.from({length:12},(_,i)=>({url:detail+'?id='+encodeURIComponent(q)+i,
@@ -1398,7 +1421,7 @@ test('按每批实耗自动收缩核对页数，长正文优先保留预算，�
       async chat(messages,{maxTokens}) {
         if (!spent) {
           spent=1500;
-          return resultJson({A:[],B:Array.from({length:10},(_,i)=>'招工'+i)},spent);
+          return resultJson({queries:Array.from({length:10},(_,i)=>'招工'+i)},spent);
         }
         const pages=JSON.parse(messages.at(-1).content);
         const cost=2400+pages.length*(size===80?900:1800);
@@ -1414,8 +1437,8 @@ test('按每批实耗自动收缩核对页数，长正文优先保留预算，�
   }
 });
 
-test('标讯平台、已成交、摘要征集与大会报道不会占用 A 组有效征集补搜额度', async () => {
-  const policy=channelPolicy(groupProfile.retrieve_prompt,batchDeps.today);
+test('标讯平台、已成交仍被排除，摘要征集与大会报道不触发定向补搜', async () => {
+  const policy=channelPolicy(batchProfile.retrieve_prompt,batchDeps.today);
   const body='甲公司公开征集劳务派遣合作机构。';
   for (const host of ['www.ygbid.com','www.zchyzb.com','www.zhongcaigou.com','ztgxzb.cn','www.yantai.ygcgfw.com','zc.sdtdfz.com']) {
     const url='https://'+host+'/news/555.html';
@@ -1427,30 +1450,26 @@ test('标讯平台、已成交、摘要征集与大会报道不会占用 A 组�
   for (const fact of ['候选成交供应商公示','成交候选供应商公示','单一来源公示','评标结果公示']) {
     assert.equal(screen(body+fact).leads.length,0,fact);
   }
-  const rows=[{title:'交流大会成功举办',pageText:body},{title:body,pageText:'会议现场'},
-    {title:body,pageText:body+'已委托乙公司负责招聘。'}, {title:body,pageText:body+'候选成交供应商公示'}];
-  const ranked=rankSearchResults(rows.map((row,i)=>({...row,url:detail+'?id='+i,publish_date:batchDeps.today})),policy);
-  assert.ok(ranked.every(item=>!item.openInvitation));
   let searches=0;
-  const result=await runRetrieval({retrieve_prompt:groupProfile.retrieve_prompt+' 优先企业官网、公众号和商会。'}, {}, {
+  const result=await runRetrieval({retrieve_prompt:batchProfile.retrieve_prompt+' 优先企业官网、公众号和商会。'}, {
     ...batchDeps, async search() {
       searches++;
       return {results:[{url:detail+'?qno='+searches,title:body,pageText:'只有会议介绍。',publish_date:batchDeps.today}]};
     },
-    async chat(){return resultJson(searches ? {leads:[]} : {A:[], B:[]});},
+    async chat(){return resultJson(searches ? {leads:[]} : {queries:['德州 用工需求']});},
   });
-  assert.equal(result.searches,10,result.reason);
+  assert.equal(result.searches,1,result.reason);
 });
 
 test('同一扩产报道的用工标签变化不重复新增，不合并其他企业需求或不同日期的另一篇报道', async () => {
   const { duplicateDemand } = await import('../src/crm/leads.js');
   const original={opportunity_group:'B',demand_type:'企业扩产/新产线投产（潜在用工需求）',source_url_key:detail,
     published_at:new Date('2026-12-20T00:00:00Z'), excerpt:'二期产线投产以来，工厂储能电池订单增长，正加速生产，计划明年初全面达产并完成新车间改造。'};
-  const changed={...original,published_at:'2026-12-20',demand_type:'扩能改造/新车间建设（潜在用工）'};
+  const changed={...original,opportunity_group:undefined,published_at:'2026-12-20',demand_type:'扩能改造/新车间建设（潜在用工）'};
   assert.equal(duplicateDemand([original],changed),original);
   const copy={...changed,source_url_key:detail+'?reprint=1'};
   assert.equal(duplicateDemand([original],copy),original);
-  for(const patch of [{demand_type:'企业批量直招'}, {opportunity_group:'A'}, {published_at:'2026-12-21'}, {excerpt:'另一个生产车间即将正式投产。'}]){
+  for(const patch of [{demand_type:'企业批量直招'}, {published_at:'2026-12-21'}, {excerpt:'另一个生产车间即将正式投产。'}]){
     assert.equal(duplicateDemand([original],{...copy,...patch}),undefined);
   }
 });

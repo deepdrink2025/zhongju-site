@@ -6,9 +6,8 @@ export const SEARCH_DEPTH = 40;
 const RESULTS_PER_QUERY = 6;
 
 export const CHANNEL_GUIDE = [
-  '先按方案的地域、时效和排除渠道分组搜。首批同时搜索两组，A组搜企业官网、官方公众号的服务商招募、外包合作、劳务派遣寻源。B组搜本地招聘公众号、地方直聘站、企业招聘详情、项目投产新闻。只用允许的来源。',
-  '每个词仅用一个地名配一个场景，如“生产线外包 供应商招募”“有限公司 招聘简章 操作工”“制造企业 扩产 招聘”“新生产线 正式投产”。可用 site:mp.weixin.qq.com。服务端自动加日期条件，不必重复写日期。',
-  '优先核对标为征集、批量直招或扩产投产的详情。首批两组各选若干，后续优先补搜结果较少的一组，换城市和业务，同时覆盖地方企业新闻与官网招聘简章。未明确寻找服务商不影响B组。核实单位、发布日期、区域、是否已委托及报名时限。',
+  '遵守方案地域、时效和排除渠道。由搜索引擎在公开网页自由发现来源，忽略旧方案中指定或优先的网站、入口、平台和分组配额。不使用域名、网站名、site 语法或平台名限定检索。',
+  '以地点搭配岗位、行业或业务场景搜索，日期和排除条件由系统添加。优先核对近期具名企业的详情及用工证据。',
 ].join('');
 
 const SERVICE = /外包|劳务|派遣|人力资源|用工|代招|代理招聘|招聘服务|人事托管|呼叫中心/;
@@ -65,11 +64,10 @@ function publishedDay(row, article) {
   return labeledDate(source, /^(20\d\d)[年./-](\d{1,2})[月./-](\d{1,2})(?!\d)/);
 }
 
-const JOB_QUERY = /直招|批量招|普工|操作工|急招|招工|扩产|投产|产线|扩建|用工缺口|招聘(?!外包|服务|代理)/;
 const CONTACT_QUERY = /联系电话|电话|联系方式|官网地址|工商登记/;
 
 // 深度搜索协议单独接收语法，其他接口仍使用原关键词。最终仍按上海日期和详情原文核验。
-export function searchOptions(query, policy, group, channel) {
+export function searchOptions(query, policy) {
   if (CONTACT_QUERY.test(query)) return {};
   const operators = [];
   if (policy.recentOnly && policy.days > 0 && Number.isFinite(policy.today) && !/\b(?:after|before):/i.test(query)) {
@@ -79,60 +77,18 @@ export function searchOptions(query, policy, group, channel) {
   if (policy.omitPublic) operators.push('-site:ccgp.gov.cn', '-"政府采购公告"');
   if (policy.omitBids) operators.push('-site:qianlima.com', '-site:bidcenter.com.cn', '-"招标公告"');
   operators.push('-"中标结果公告"', '-"成交结果公告"');
-  const intent = group === 'A'
-    ? '查找近期具名用工企业作为需求方发布的未定承办方的服务商征集、外包发包、招聘或劳务合作邀请原文。可含商协会转发的企业需求，避开服务推销、求职招聘列表、工程施工分包及中标结果。'
-    : JOB_QUERY.test(query) && !SOLICITATION.test(query)
-    ? '查找近期具体企业一次直招至少10人、业务扩展、工厂扩产、新增产线或投产的详情，避开中介代招和岗位列表。'
-    : '查找需求单位近期未确定承办方的公开人力服务合作、劳务外包或派遣服务需求公告，避开已委托和中标结果。';
-  const focus = {
-    企业公告: '优先企业官网公告栏、供应商合作栏目内用工企业自行发布的单条公告。',
-    公众号: '优先企业官方微信公众号的单篇对外合作邀请。',
-    商协会: '优先地方商会或行业协会转发的会员企业具体需求，排除活动报道。',
-  }[channel];
-  return { operators: operators.join(' '), intent: (focus || '') + intent };
+  return {
+    operators: operators.join(' '),
+    intent: '查找近期具体企业批量直招至少10人、业务扩展、扩产投产、新增产线、用工缺口或人力服务合作的原文详情。无需明确征集服务商。避开已委托项目、同行招聘广告、列表和营销推广。',
+  };
 }
 
-// 只取方案中明确出现的地域。额外检索词不覆盖管理员的单一渠道、单站或排除约束。
-export function cooperationChannels(prompt, policy, regions = []) {
-  const primary = [], fallback = [];
-  if (/(?:仅|只)(?:限|从|查|用|检索|搜索|允许|可用).{0,15}(?:网站|平台|渠道|官网|公众号|协会)|site:/i.test(prompt)) return { primary, fallback };
-  const places = [...new Set([
-    ...(prompt.match(/山东|河北/g) || []),
-    ...regions.filter(s => typeof s === 'string' && /^[\u4e00-\u9fa5]{2,7}$/.test(s) && prompt.includes(s)),
-  ])];
-  if (!places.length) return { primary, fallback };
-  const place = i => places[i % places.length];
-  if (/企业官网|公司官网|官方网站/.test(prompt) && !/企业官网|公司官网|官方网站/.test(policy.excluded)) {
-    primary.push(
-      ['企业公告', place(0) + ' 有限公司 劳务外包 寻源公告'],
-      ['企业公告', place(1) + ' 集团 人力资源服务商 公开征集'],
-    );
-    fallback.push(['企业公告', place(1) + ' 有限公司 招聘外包 供应商入库'],
-      ['企业公告', place(0) + ' 企业 物流装卸外包 诚邀合作单位']);
-  }
-  if (/公众号|微信公众平台/.test(prompt) && !/微信|公众号/.test(policy.excluded)) {
-    primary.push(
-      ['公众号', 'site:mp.weixin.qq.com ' + place(0) + ' 劳务合作 服务商招募'],
-      ['公众号', 'site:mp.weixin.qq.com ' + place(1) + ' 生产外包 供应商征集'],
-    );
-    fallback.push(['公众号', 'site:mp.weixin.qq.com ' + place(2) + ' 用工合作 人力资源机构 对接'],
-      ['公众号', 'site:mp.weixin.qq.com ' + place(3) + ' 企业 劳务派遣 合作单位']);
-  }
-  if (/商会|协会|公开信息|多渠道/.test(prompt) && !/商会|协会/.test(policy.excluded)) {
-    primary.push(
-      ['商协会', place(0) + ' 商会 会员企业 劳务合作 需求对接'],
-      ['商协会', place(1) + ' 行业协会 企业用工需求 人力资源服务机构 对接'],
-    );
-  }
-  return { primary, fallback };
-}
-
-export function channelQuery(raw, index) {
-  const query = raw.trim().replace(/\s+/g, ' ');
-  // 保留联系人补查、定向站点和已明确描述供需的检索词。仅补充缺少征集方向的泛用工搜索。
-  if (JOB_QUERY.test(query) || !SERVICE.test(query) || SOLICITATION.test(query) || PARTNER.test(query)
-      || /电话|联系|官网|地址|site:|公司|集团|登记/.test(query)) return query;
-  return query + ' ' + ['供应商招募', '征集合作单位', '外包服务商寻源'][index % 3];
+// 站点及日期操作符不能由模型或旧方案指定。禁用来源由 searchOptions 和 inspectSource 双重处理。
+export function channelQuery(raw) {
+  return raw.normalize('NFKC')
+    .replace(/-?(?:site|domain|inurl|intitle|before|after|filetype)\s*:\s*\S+|(?:https?:\/\/|www\.)\S+|(?:[\w-]+\.)+[a-z]{2,}\b\S*/gi, ' ')
+    .replace(/微信公众号|微信公众平台|公众号|企业官网|公司官网|官方网站|官网|BOSS直聘|58同城|智联招聘|前程无忧/gi, ' ')
+    .replace(/\s+/g, ' ').trim();
 }
 
 export function inspectSource(row, policy) {
@@ -172,30 +128,29 @@ function scoreResult(row, policy, reject) {
   const employment = employmentSignal(text);
   const bodySignal = employmentSignal(evidence);
   const named = /[\u4e00-\u9fa5]{2,}(?:有限公司|股份公司|集团|电子厂|食品厂|包装厂|制造厂|机械厂)/.test(evidence);
+  if (!buyer && !employment && /企业名录|公司名录|黄页大全|环评公示|环境影响评价/.test(title)) return reject('名录或公示缺少用工证据');
   if (!buyer && !employment && (JOB_SITE.test(host) || JOB_AD.test(text))) return reject('招聘页缺少批量用工、扩展或合作信号');
 
   const signal = buyer ? '征集' : employment || (service && (partner || intent) ? '服务需求' : '待核对');
   const quality = Math.min(3, Math.max(0, Number(row.rerank_score) || 0))
     + Math.min(4, Math.max(0, Number(row.authority) || 0)) / 2;
   const score = quality + (named ? 4 : 0) + (bodySignal || INVITATION.test(evidence) ? 5 : 0)
-    + (cooperation ? 14 : 0)
+    + (cooperation || bodySignal ? 5 : 0)
     - (/施工分包|工程分包|工程劳务|桥梁工程|标段|评标结果|外包公司哪家|服务商排名/.test(title) ? 18 : 0)
     + (named && bodySignal === '批量直招' ? 9 : 0)
-    + (named && /(?:服务商|供应商|合作单位|寻源|外包)/.test(title) && buyer ? 8 : 0)
     - (/验收公示|环境影响|环评|银行|支行|授信|信贷|贷款|融资|投资备案|项目备案|专利|年报|怎么选|解决方案/.test(title) ? 20 : 0)
-    + (buyer ? 12 : employment ? 18 : 0) + (service ? 4 : 0) + (partner ? 2 : 0) + (intent ? 2 : 0)
+    + (buyer || employment ? 18 : 0)
     + (recent ? 6 : dated ? -10 : 0) + (row.pageText ? 1 : 0)
-    + (SOLICITATION.test(title) ? 3 : 0) - (CLOSED.test(text) ? 8 : 0)
+    - (CLOSED.test(text) ? 8 : 0)
     - (/中介转发|中介代发|中介发布/.test(text) ? 3 : 0);
   const preview = (bodySignal && !buyer ? evidence.replace(/\s+/g, ' ') : '')
     || sources.find(s => INVITATION.test(s)) || sources.find(s => SOLICITATION.test(s)) || sources[0] || '';
   const focus = employment && !buyer ? /扩产|投产|产线|直招|招聘|招工|用工缺口|\d+\s*[人名]/ : INVITATION.test(preview) ? INVITATION : SOLICITATION;
   const start = Math.max(0, preview.search(focus) - 36);
-  // 标题或搜索摘要只能给出线索，不能用它们提前结束 A 组补搜。
-  const openInvitation = cooperation && (!policy.requireDate || recent) &&
-    !/交流大会|活动报道|项目中标|成功举办|劳务分包工程|施工分包/.test(title) &&
-    /寻源|外包需求|服务商|供应商|合作单位|合作机构|用工合作|劳务合作|招聘渠道/.test(evidence);
-  return { row, host, signal, openInvitation, date: date || undefined, score, snippet: preview.slice(start, start + 120) };
+  // 缺少正文时保留可打开核实的岗位和企业动态，明显无关的信息不占模型预算。
+  const relevant = buyer || employment || (service && (partner || intent)) ||
+    /招工|招聘|直招|急招|急聘|用工|缺工|增产|扩建|扩张|投产|生产线|新厂|用人需求|外包需求|企业动态|工资待遇/.test(text);
+  return { row, host, signal, relevant, date: date || undefined, score, snippet: preview.slice(start, start + 120) };
 }
 
 // 先取不同站点，再用同站的其他需求补位。优质线索不因同域名（例如公众号）被直接丢弃。

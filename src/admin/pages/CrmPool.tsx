@@ -54,8 +54,8 @@ export default function CrmPool() {
   const [form, setForm] = useState({ company: '', summary: '', region: '', demand_type: '', contact_name: '', phone: '', source_name: '', source_url: '' });
   const [busy, setBusy] = useState(false);
 
-  const [group, setGroup] = useState('');
-  const { leads, categories, quota, error, pager, reload } = useLeadPage('/pool', { group, q: q.trim(), source });
+  const [observation, setObservation] = useState('');
+  const { leads, categories, quota, error, pager, reload } = useLeadPage('/pool', { observation, q: q.trim(), source });
 
   useEffect(() => {
     if (admin) return;
@@ -119,7 +119,7 @@ export default function CrmPool() {
         <p className="text-sm text-slate-500">先完成待首联和逾期跟进，才能继续认领。线下线索请到「我的线索」补录。</p>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <OpportunityFilter value={group} onChange={setGroup} />
+        <OpportunityFilter value={observation} onChange={setObservation} />
         <select className="select w-44" value={source} onChange={(e) => setSource(e.target.value)}>
           <option value="all">全部任务</option>
           {categories.map((name) => (

@@ -211,6 +211,26 @@ test('后台各页面模块可加载（统一后台路由齐全）', async () =>
   assert.equal(typeof app.default, 'function');
 });
 
+test('商机详情将旧版重复预算提醒折叠为一项，未核对页与淘汰记录分开，按阶段展示用量', async () => {
+  const { CandidateReport } = await vite.ssrLoadModule('/src/admin/crm/CandidateDetails.tsx');
+  const reserve = { stage: 'reserve', reason: '剩余 Token 不足以核对下一批', group: 'A', title: '未核对标题' };
+  const report = {
+    links: 42, shortlisted: 41, checked: 1, submitted: 1, qualified: 1, A: 0, B: 1,
+    items: [...Array(40).fill(reserve), { stage: 'screen', reason: '列表页' }],
+  };
+  const render = () => renderToString(React.createElement(CandidateReport, { report })).replaceAll('<!-- -->', '');
+  const legacy = render();
+  assert.match(legacy, /未核对 40 页/);
+  assert.match(legacy, /全部淘汰 1/);
+  assert.match(legacy, /<details[^>]*><summary/);
+  assert.equal(legacy.match(/预计继续核对会超过 Token 预算/g).length, 1);
+  assert.doesNotMatch(legacy, /剩余 Token 不足|<details open|[AB] 组|分阶段用量与耗时/);
+  report.usage = { plan: { calls: 1, tokens: 700, ms: 940 }, search: { calls: 2, ms: 1567 } };
+  const current = render();
+  assert.match(current, /规划检索词.*700.*0\.9 秒/);
+  assert.match(current, /联网搜索与初筛.*—.*1\.6 秒/);
+});
+
 test('报名选项解析：中英文逗号、顿号、换行都能分隔，去重且限 20 个', async () => {
   const mod = await vite.ssrLoadModule('/src/admin/signupTypes.ts');
   assert.deepEqual(mod.splitOptions('需要，不需要, 待定、其他\n再来一个'), [

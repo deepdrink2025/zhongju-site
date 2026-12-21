@@ -1,15 +1,15 @@
 import { normalizeCompany } from './rules.js';
 
 export const OPPORTUNITY_RULES = [
-  '按方案的地域、时效和允许渠道分两组。A组·明确合作需求：尚未确定承办方的劳务外包、派遣、招聘服务等合作、采购或寻源。B组·企业用工缺口：企业批量直招（单次至少10人）、明确扩产、业务扩展、新增产线、新厂投产等潜在需求，无需提出寻找承办方。不能把潜在需求写成已招标。',
-  '两组均排除已委托、已确定派遣或招聘服务单位、已中标成交或截止的项目，以及人力、劳务、呼叫中心外包等同行自己招聘或代招的广告。区分招标代理与实际承办方。中介仅转发具名企业的需求、未承接招聘的，保留企业为主体并标 intermediary=true，降权待审。',
+  '按方案的地域、时效和渠道限制统一筛选。企业单次直招至少10人、明确扩产、业务扩展、新增产线、新厂投产或有明确劳务外包、派遣、招聘等服务需求，命中任一即可。无需明确寻找承办方，不得把潜在用工需求写成已招标。',
+  '排除已委托、已确定派遣或招聘服务单位、已中标成交或截止的项目，以及人力、劳务、呼叫中心外包等同行自己招聘或代招的广告。区分招标代理与实际承办方。中介仅转发具名企业的需求、未承接招聘的，保留企业为主体并标 intermediary=true，降权待审。',
   '列表页、搜索页只能用于发现信息。必须打开单条公告详情页，摘录该企业需求或扩产的原文，排除项不得写入 leads。',
 ].join('');
 
 const compact = value => value.normalize('NFKC').replace(/[\s\u200b-\u200d\ufeff|*#]/g, '');
 const clauses = text => text.split(/[。;!?]/);
 
-// 必访入口照常打开。引用时检查跳转后的真实路径、查询参数，兼容用 index.php?id=… 展示详情的站点。
+// 引用时检查跳转后的真实路径、查询参数，兼容用 index.php?id=… 展示详情的站点。
 function directoryUrl(url) {
   const { hostname, pathname, searchParams } = new URL(url);
   let path;
@@ -98,6 +98,8 @@ function seeksProvider(part, index, parts) {
   if (/(?:不再|暂停|停止|无需|取消|谢绝|禁止|暂不)(?:公开)?(?:征集|招募|寻找|寻求|邀请|接受|欢迎)/.test(part)) return false;
   if (/供需对接会|洽谈会|招聘会|推介会/.test(part) && !/用工需求|外包需求|外包服务商|劳务合作单位/.test(part)) return false;
   if (OPEN_COOPERATION.test(part)) return true;
+  if (/(?:现需|急需|拟采用|计划采用|拟引入|计划引入)(?:长期|短期|季节性)?(?:劳务派遣|劳务外包|生产外包|岗位外包|代理招聘|招聘外包|人事托管)(?:服务|支持|用工|人员|[,。]|$)/.test(part)
+      && !/无需|不再|取消|暂停|谢绝/.test(part)) return true;
   if (SERVICE.test(part) && /(?:服务商|供应商|承办方|合作方|合作机构|合作伙伴|服务机构)(?:公开)?(?:招募|征集|遴选|寻源)(?:公告|通知|邀请|报名)|(?:外包|派遣|服务)(?:项目)?寻源公告|(?:有|存在|新增|拟开展|计划开展)[^,]{0,12}(?:劳务派遣|代理招聘|人事托管|外包)(?:服务)?需求/.test(part)) return true;
   if (SEEKING.test(part) && (SERVICE.test(part) || (index > 0 && SERVICE.test(parts[index - 1])))) return true;
   if (SERVICE.test(part) && (TENDER.test(part) || PURCHASE.test(part))) return true;
@@ -105,7 +107,7 @@ function seeksProvider(part, index, parts) {
   return index > 0 && SERVICE.test(parts[index - 1]) && /^(?:现|本项目|采购方式:)/.test(part) && TENDER.test(part);
 }
 
-// 初筛按正文中的需方措辞优先排列。最终分类还要独立核对主体、来源及全部否决条件。
+// 初筛按正文中的需方措辞优先排列。入库时还要独立核对主体、来源及全部否决条件。
 export function cooperationSignal(text) {
   const parts = clauses(compact(text));
   return parts.some(seeksProvider) && !parts.some(part => RESULT.test(part) || AWARDED.test(part) || ENDED.test(part) || hasContractor(part));
@@ -219,7 +221,7 @@ function companyDemand(article, company, excerpt) {
 
 const INTERMEDIARY = /(?:中介|职介|劳务中介|人力资源机构|招聘代理)(?:渠道|平台)?(?:发布|转发|转载|代发|推荐|信息)|(?:转发|转载|代发).{0,15}(?:中介|人力资源公司)|(?:人力资源|劳务|人力)(?:服务|有限|责任|管理|咨询)*公司(?:仅|代为)?(?:转载|转发|代发|发布信息)/;
 
-/** 分类只认本次详情正文。模型字段可触发降权或否决，不能自行决定分组。 */
+/** 只认本次详情正文。模型字段可触发降权或否决，不能替代正文证据。 */
 export function classifyOpportunity(lead, { text, title = '' }) {
   const article = text.split(/\n\s*[#*\- ]*(?:相关推荐|相关公告|相关阅读|上一篇|下一篇|(?:该公司|本公司|公司)?其他(?:职位|岗位)|相似(?:职位|岗位)|推荐职位|猜你喜欢)(?=[:：\s*（(]|$)/, 1)[0];
   if (directorySource(lead.source_url_key, article, title)) {
@@ -254,6 +256,5 @@ export function classifyOpportunity(lead, { text, title = '' }) {
     return { reason: '人数栏未达批量标准或无法核实人数归属' };
   }
   if (!cooperation && !hiring) return { reason: '正文缺少合作需求、批量直招或扩产投产证据' };
-  if (hiring === 'structured') return { opportunity_group: 'B', intermediary, needs_review: true };
-  return { opportunity_group: cooperation ? 'A' : 'B', intermediary };
+  return hiring === 'structured' ? { intermediary, needs_review: true } : { intermediary };
 }

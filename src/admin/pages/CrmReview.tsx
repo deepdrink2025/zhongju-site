@@ -6,8 +6,8 @@ import CrmNav from '../crm/CrmNav';
 
 export default function CrmReview() {
 
-  const [group, setGroup] = useState('');
-  const { leads, error, pager, reload } = useLeadPage('/review', { group });
+  const [observation, setObservation] = useState('');
+  const { leads, error, pager, reload } = useLeadPage('/review', { observation });
 
   async function act(id: number, action: 'publish' | 'discard') {
     try {
@@ -24,7 +24,7 @@ export default function CrmReview() {
         <h1 className="text-xl font-bold text-slate-900">待审线索</h1>
         <CrmNav />
       </div>
-      <OpportunityFilter value={group} onChange={setGroup} />
+      <OpportunityFilter value={observation} onChange={setObservation} />
       {error && <p className="text-sm text-red-600">{error}</p>}
       <div className="space-y-3">
         {!leads.length && <p className="rounded-xl bg-white px-4 py-8 text-center text-sm text-slate-400 shadow-sm">没有待审线索</p>}

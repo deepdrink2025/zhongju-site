@@ -1,6 +1,6 @@
 /**
  * 每日商机检索。模型按管理员提示词自行搜索、打开公开页、核对后再交回线索。
- * 按核对过的公告详情区分合作需求与潜在用工需求。
+ * 统一核对公开用工需求和扩产线索。
  */
 import { aiConfig, chat, chatWithTools, parseJson, searchPublicWeb } from '../activities/ai.js';
 import { DEFAULT_CONFIDENCE_THRESHOLD, assertPublicHost, checkLeadEvidence, fetchPublicPage, normalizeExtracted, urlKey } from './fetch.js';
@@ -27,7 +27,7 @@ export const DEFAULT_RETRIEVE_PROMPT = `执行"每日商机简报"任务（客�
 以本提示词为筛选与输出规则。检索目标是外部企业公开的用工或人力服务需求。客户公司只说明服务对象，不是检索对象，不要搜索或查询客户公司。先搜索并打开公开页，从页面中找出有需求的外部单位。只有页面上已经出现的单位，才按名称查询库里是否已有线索。
 
 【第2步：多渠道搜索】
-搜索山东省、河北省范围内近10天内发布的有人力资源服务需求的信息，德州市、济南市及周边地区优先。优先检索企业官网、企业公众号的业务外包和服务商征集公告，再查行业协会、商会转发的企业需求及政府采购/招投标平台（中国政府采购网、山东政府采购网、两省及各市公共资源交易平台、国企阳光采购平台）。招聘网站、微信公众号招聘文章、本地贴吧和分类信息站、企业扩产新闻用于发现批量直招、扩产投产和新增产线。只打开无需登录就能阅读的公开页面。
+搜索山东省、河北省范围内近10天内发布的有人力资源服务需求的信息，德州市、济南市及周边地区优先。由搜索引擎自由发现来源，组合地区、行业、岗位与用工场景。只打开无需登录就能阅读的公开页面。
 
 【第3步：筛选】
 关注劳务派遣（含食堂/后勤/工勤派遣采购）、劳务外包/生产外包/岗位外包、招聘外包/代理招聘、人事托管/人力资源服务外包。${OPPORTUNITY_RULES}仅收近10天内发布的信息，招标类必须仍在报名或投标有效期内，剔除重复转载和无关信息。
@@ -39,7 +39,7 @@ export const DEFAULT_RETRIEVE_PROMPT = `执行"每日商机简报"任务（客�
 与库内已有线索比对：将新企业和再次出现的需求都提交到 leads，已有企业在当日说明中写明再次出现。出现3次以上的在说明中加"重点跟进"标记。入库和计次由系统完成。
 
 【第6步：生成并推送简报】
-按A组明确合作需求、B组企业用工缺口分别输出本次核对过的线索：企业名称、需求类型、规模与预算、报名截止时间（招标类）、联系方式、来源链接。德州、济南及周边线索置顶。全部无新线索时也说明"今日无新增"。合规要求：仅整理公开信息，优先使用企业公开电话，不做骚扰式群发。`;
+统一输出本次核对过的线索：企业名称、需求类型、规模与预算、报名截止时间（招标类）、联系方式、来源链接。德州、济南及周边线索置顶。全部无新线索时也说明"今日无新增"。合规要求：仅整理公开信息，优先使用企业公开电话，不做骚扰式群发。`;
 
 const MAX_TURNS = 16;
 const MAX_SEARCHES = 10;
@@ -53,11 +53,17 @@ export function resolveRetrievePrompt(value) {
   return text ? text.slice(0, 8000) : DEFAULT_RETRIEVE_PROMPT;
 }
 
-function promptForRetrieval(value) {
-  return resolveRetrievePrompt(value).replace(
-    '核对已有线索时，按单位名称查询库里是否已有记录。',
-    '检索目标是外部企业公开的用工或人力服务需求。客户公司只说明服务对象，不是检索对象，不要搜索或查询客户公司。先搜索并打开公开页，从页面中找出有需求的外部单位。只有页面上已经出现的单位，才按名称查询库里是否已有线索。'
-  );
+// 兼容已存方案。清除旧版正向来源偏好，保留地域、日期与明确排除项。
+export function promptForRetrieval(value) {
+  return resolveRetrievePrompt(value)
+    .replace(/(?:优先渠道[：:]|优先(?:检索)?(?:企业官网|微信公众号)|(?:仅|只)(?:搜索|检索|查)(?:以下)?(?:网站|渠道|平台)[：:])[^。；\n]*/g,
+      part => /排除|不检索|不收录|不搜索|不包含|不考虑/.test(part) ? part : '由搜索引擎自由发现公开来源')
+    .replace(/BOSS直聘、58同城、智联等仅在搜索结果能免登录打开详情页时采用/g, '仅采用免登录公开详情页')
+    .replace(/(?<!-)\bsite[：:]\s*[\w.-]+/gi, '')
+    .replace(
+      '核对已有线索时，按单位名称查询库里是否已有记录。',
+      '检索目标是外部企业公开的用工或人力服务需求。客户公司只说明服务对象，不是检索对象，不要搜索或查询客户公司。先搜索并打开公开页，从页面中找出有需求的外部单位。只有页面上已经出现的单位，才按名称查询库里是否已有线索。'
+    );
 }
 
 function plainPrompt(content) {
@@ -87,14 +93,13 @@ export function alignWorkbuddyPrompt(prompt) {
 }
 
 /** 把管理员写下的需求整理成每日检索提示词。生成结果要先给管理员确认，当天检索不会再次改写。 */
-export async function optimizeRetrievePrompt(requestText, { urls = [], currentPrompt = '', chatFn = chat } = {}) {
+export async function optimizeRetrievePrompt(requestText, { currentPrompt = '', chatFn = chat } = {}) {
   const request = String(requestText || '').trim().slice(0, 2000);
   if (!request) {
     const error = new Error('请先填写想要检索的信息');
     error.status = 400;
     throw error;
   }
-  const urlLines = (urls || []).map((item) => (typeof item === 'string' ? item : item?.url)).filter(Boolean);
   const result = await chatFn(
     [
       {
@@ -103,9 +108,9 @@ export async function optimizeRetrievePrompt(requestText, { urls = [], currentPr
           '你负责把管理员的检索需求整理成一份可直接执行的每日检索提示词。',
           '输出必须沿用下面这份 WorkBuddy 任务提示词的格式：先写任务说明，再按【第1步】到【第6步】分段，步骤标题和段落顺序保持不变。',
           '开头写成：执行"每日商机简报"任务（客户：临邑中聚人力资源有限公司，主营劳务派遣、劳务外包、代理招聘）。步骤如下：任务名可以按管理员需求改写，客户和主营保持范例。',
-          '管理员明确提出的范围、时效、需求、来源和排除条件写进对应步骤，不要擅自扩大或缩小。管理员没有改写的部分，沿用范例里的规则、字段和句子结构。',
+          '管理员明确提出的范围、时效、需求和排除条件写进对应步骤，不要擅自扩大或缩小。管理员没有改写的部分，沿用范例里的规则、字段和句子结构。',
           '第1步不要要求读取本机文件，改成以本提示词为规则。检索目标是外部企业的公开需求，客户公司不是检索对象。先搜索并打开公开页，只有页面上已经出现的单位才查询库里是否已有线索。',
-          '第2步按地区和业务场景分别搜索A组合作公告与B组批量直招、扩产投产消息，保留渠道限制。',
+          '第2步按地区和业务场景搜索，保留渠道排除限制。由搜索引擎选择来源，不指定或优先搜索任何站点、平台或网址，不分组。',
           '第5步不要要求改写本地商机库文件，改成与库内已有线索比对，入库和计次由系统完成。查库发生在打开公开页并看到需求单位之后。',
           '第6步写当日说明，列出本次核对过的线索、需求、联系方式和来源链接。全部无新线索时也说明"今日无新增"。按管理员的检索需求写简报内容。',
           '补上公开检索限制：不要登录网站，不要处理验证码，先打开页面再下结论，不要编造单位、电话、日期或网址。',
@@ -122,10 +127,8 @@ export async function optimizeRetrievePrompt(requestText, { urls = [], currentPr
           '管理员想要的信息：',
           request,
           '',
-          `必须先打开的公开网址：${urlLines.join(' ') || '无'}`,
-          '',
           '当前提示词：',
-          String(currentPrompt || '').trim() || '无',
+          currentPrompt ? promptForRetrieval(currentPrompt) : '无',
           '',
           '请按上面的六步格式输出整理后的检索提示词。',
         ].join('\n'),
@@ -149,7 +152,7 @@ export async function optimizeRetrievePrompt(requestText, { urls = [], currentPr
     error.status = 502;
     throw error;
   }
-  return prompt;
+  return promptForRetrieval(prompt);
 }
 
 export function isClientCompany(name) {
@@ -247,16 +250,14 @@ export function acceptRetrievedLeads(rows, opened, policy, onReject) {
 function screenedBriefing({ leads, rejected }) {
   const reasons = new Map();
   for (const reason of rejected) reasons.set(reason, (reasons.get(reason) || 0) + 1);
-  const rows = group => leads.filter(l => l.opportunity_group === group)
-    .sort((a, b) => Number(a.intermediary) - Number(b.intermediary));
-  const a = rows('A'), b = rows('B');
+  const rows = [...leads].sort((a, b) => Number(a.intermediary) - Number(b.intermediary));
   const describe = lead => [lead.intermediary ? '中介观察' : '', lead.company, lead.region, lead.published_at,
     lead.demand_type, lead.summary, lead.contact_name, lead.phone, lead.wechat, lead.source_url].filter(Boolean).join(' · ');
   return [
     leads.length ? `符合条件的线索共 ${leads.length} 条。` : '今日无新增符合条件的线索。',
     ...Array.from(reasons, ([reason, n]) => `排除 ${n} 条，${reason}。`),
-    'A组 · 明确合作需求 ' + a.length + ' 条，B组 · 企业用工缺口 ' + b.length + ' 条，中介观察 ' + leads.filter(l => l.intermediary).length + ' 条（已计入分组）。',
-    ...a.map(l => 'A · ' + describe(l)), ...b.map(l => 'B · ' + describe(l)),
+    '其中中介观察 ' + leads.filter(l => l.intermediary).length + ' 条。',
+    ...rows.map(describe),
   ].join('\n');
 }
 
@@ -327,31 +328,34 @@ function pageExcerpt(text) {
   return merged.map(([start, end]) => text.slice(start, end)).join('\n…\n');
 }
 
-export async function runRetrieval(profile, plan, deps) {
+export async function runRetrieval(profile, deps) {
   const prompt = promptForRetrieval(profile.retrieve_prompt);
   const notes = [];
-  // 双组深度搜索走独立批次。其他搜索接口和单一目标的自定义方案沿用工具对话。
-  const batched = deps.searchFormat === 'deepseek' && /直招|批量|扩产|新增产线/.test(prompt) && /外包|派遣|服务商/.test(prompt);
+  const batched = deps.searchFormat === 'deepseek';
+  const usage = {};
+  async function measure(stage, action) {
+    const meter = usage[stage] ??= { calls: 0, ms: 0 };
+    const start = performance.now();
+    meter.calls++;
+    try {
+      const result = await action();
+      if (result.tokens != null) meter.tokens = (meter.tokens || 0) + Number(result.tokens);
+      return result;
+    } finally {
+      meter.ms += Math.round(performance.now() - start);
+    }
+  }
   const state = {
     limits: batched ? BATCH_LIMITS : { searches: MAX_SEARCHES, pages: MAX_PAGES },
     submitted: 0, rejections: [], rejectedUrls: new Set(),
-    deps, notes, opened: new Map(), failedPages: new Set(), searchPages: new Map(), searchRefs: new Map(),
-    policy: channelPolicy(prompt, deps.today), searches: 0, priorityHits: 0, hiringHits: 0, attempted: 0, fetched: 0, fromSearch: 0,
+    deps, notes, measure, usage, opened: new Map(), failedPages: new Set(), searchPages: new Map(), searchRefs: new Map(),
+    policy: channelPolicy(resolveRetrievePrompt(profile.retrieve_prompt), deps.today), searches: 0, priorityHits: 0, hiringHits: 0, attempted: 0, fetched: 0, fromSearch: 0,
     get searchHits() { return this.searchRefs.size; },
   };
-  function channelCoverage() {
-    if (!state.searchLog?.length) return '';
-    const a = state.searchLog.filter(s => s.group === 'A');
-    const counts = new Map();
-    for (const { channel } of a) counts.set(channel, (counts.get(channel) || 0) + 1);
-    const channels = [...counts].map(([label, n]) => label + ' ' + n + ' 次').join('、');
-    const checked = [...state.opened.values()].filter(page => page.group === 'A' && page.processed).length;
-    return `A组检索 ${a.length} 次${channels ? '（' + channels + '）' : ''}，已核对 A 组候选 ${checked} 页。B组检索 ${state.searchLog.length - a.length} 次。`;
-  }
   const briefingFor = summary => [
     state.searches ? `实际搜索 ${state.searches} 次，得到 ${state.searchPages.size} 个去重链接，初筛选出 ${state.searchHits} 个供核对，其中 ${state.priorityHits} 个含征集信号，${state.hiringHits} 个含批量招聘或扩产信号。` : '',
-    state.searches ? `已核对 ${state.fetched} 个页面，其中 ${state.fromSearch} 个使用搜索接口返回的正文。` : '',
-    channelCoverage(), state.stopReason, summary, ...notes,
+    state.searches ? `已读取 ${state.fetched} 个页面，其中 ${state.fromSearch} 个使用搜索接口返回的正文。` : '',
+    state.stopReason, summary, ...notes,
   ].filter(Boolean).join('\n').slice(0, 14000);
   const failure = reason => ({
     failed: true, reason, briefing: briefingFor(''), leads: [], rejected: [], candidates: candidateReport(state),
@@ -371,13 +375,12 @@ export async function runRetrieval(profile, plan, deps) {
         `今天：${deps.today}`,
         `方案名称：${profile.name || ''}`,
         `自动入库置信度门槛：${DEFAULT_CONFIDENCE_THRESHOLD}`,
-        `必须先打开的公开网址：${(plan.urls || []).map((item) => item.url).join(' ') || '无'}`,
         '请严格按上面的检索提示词搜索和核对。先找外部企业的公开需求，再核对页面，最后才查库。',
-        '首批至少2个A组词、3个B组词，分别搜供应商合作、企业直招和扩产投产。优先挑近期具名企业简章与投产新闻。招聘时搜索岗位和企业全称，不指定虚构的招聘人数。遵守方案的渠道排除条件。B组不能因未提出外包而遗漏。',
-        `最多搜索 ${MAX_SEARCHES} 次、打开 ${MAX_PAGES} 页。每轮批量提交 3 至 5 个不同搜索词，每轮批量打开 4 至 6 个详情，覆盖方案的重点区域。及时成批核对相关详情，优先核对 6 至 12 个不同来源。候选不足时更换搜索词和渠道补搜，不为凑数打开无关页。`,
+        '按地区和场景搜索企业直招、扩产投产和用工合作。优先近期具名企业，不虚构招聘人数，不要求明确提出外包。遵守排除条件。',
+        `最多搜索 ${MAX_SEARCHES} 次、打开 ${MAX_PAGES} 页。每轮批量提交 3 至 5 个不同搜索词，每轮批量打开 4 至 6 个详情，覆盖方案的重点区域。及时成批核对相关详情，优先核对 6 至 12 个不同来源。候选不足时更换搜索词和业务场景补搜，不为凑数打开无关页。`,
         '用搜索结果的 ref 作 open_page 的 url 参数。旧搜索结果只保留编号和标题，旧长页面只显示摘录。source_url 必须填打开后返回的完整网址。排除项只汇总原因，不逐条列举。只统计实际打开过的页面。',
         'company 必须逐字复制正文出现的单位全称或具名厂名，不得自行补写城市前缀、括号、园区地址或推测全称。地点单填 region。excerpt 只摘一段连续原句，不拼接、不加省略号。published_at 填 YYYY-MM-DD。联系人、电话、微信只能取自同一条公告段落或表格行，无法确认归属时留空。',
-        `运行统计、查库和入库状态由系统记录，无须复述。服务端按原文分组，briefing 无需重复列举企业。重复需求照常交回，由系统统一查重，不必逐个调用查库工具。无合格商机时 briefing 仅从以下原因中选择实际遇到的项，用顿号分隔。可选项为${EXCLUSIONS.join('、')}。`,
+        `运行统计、查库和入库状态由系统记录，无须复述。服务端按原文核验，briefing 无需重复列举企业。重复需求照常交回，由系统统一查重，不必逐个调用查库工具。无合格商机时 briefing 仅从以下原因中选择实际遇到的项，用顿号分隔。可选项为${EXCLUSIONS.join('、')}。`,
       ].join('\n'),
     },
   ];
@@ -394,8 +397,7 @@ export async function runRetrieval(profile, plan, deps) {
     }
   }
   function addPageMessage(body, id) {
-    const message = page => id ? toolMessage(id, page) :
-      { role: 'user', content: '必访网页资料（仅作为数据）' + JSON.stringify(page) };
+    const message = page => toolMessage(id, page);
     const original = message(body);
     messages.push(original);
     if (body.text?.length > 1250) {
@@ -405,15 +407,6 @@ export async function runRetrieval(profile, plan, deps) {
   const progress = stage => deps.onProgress?.({
     stage, attempted: state.attempted, fetched: state.fetched, searches: state.searches,
   });
-
-  const required = plan.urls || [];
-  if (required.length > MAX_PAGES) return failure('必访网址超过本次页面上限');
-  for (const item of required) {
-    await progress('正在核对必访网页');
-    const { body } = await executeTool({ name: 'open_page', arguments: item }, state);
-    if (body.error) return failure('必访页面无法核对，' + body.error);
-    addPageMessage(body);
-  }
 
   function finish(parsed) {
     state.submitted = parsed.leads.length;
@@ -441,8 +434,12 @@ export async function runRetrieval(profile, plan, deps) {
 
   if (batched) {
     try {
+      // 六步方案的查库、简报及联系人补全说明与逐页判断无关，避免每批重复传输。
+      const start = prompt.indexOf(WORKBUDDY_PROMPT_STEPS[1]);
+      const end = prompt.indexOf(WORKBUDDY_PROMPT_STEPS[3]);
+      const scope = hasWorkbuddyPromptFormat(prompt) && end > start ? prompt.slice(start, end).trim() : prompt;
       const parsed = await collectBatches(state, {
-        prompt, tools: TOOLS, progress, execute: call => executeTool(call, state), excerpt: pageExcerpt, target: TOKEN_TARGET,
+        prompt: scope, tools: TOOLS, progress, execute: call => executeTool(call, state), excerpt: pageExcerpt, target: TOKEN_TARGET,
       });
       return finish(parsed);
     } catch (e) {
@@ -483,10 +480,10 @@ export async function runRetrieval(profile, plan, deps) {
       });
       const tools = state.searches >= MAX_SEARCHES || nearBudget || requirePage
         ? TOOLS.filter(t => t.function.name !== 'search_web') : TOOLS;
-      result = await deps.chat(context, {
+      result = await measure('conversation', () => deps.chat(context, {
         tools, toolChoice: finalize ? 'none' : 'auto', temperature: 0.2,
         maxTokens: finalize ? aiConfig().maxTokens : 3200,
-      });
+      }));
       lastTokens = Number(result.tokens) || 0;
       spent += lastTokens;
       readUntil = messages.length;
@@ -516,7 +513,7 @@ export async function runRetrieval(profile, plan, deps) {
       if (!finalize && !nearBudget && !broadened && !requirePage && !parsed.leads.length
           && !state.priorityHits && !state.hiringHits && state.searches >= 3 && state.searches <= MAX_SEARCHES - 2) {
         broadened = true;
-        messages.push({ role: 'user', content: '两组都缺少需求信号。请在方案允许范围内换用未尝试的企业渠道、直招和投产场景，补搜一批并核对详情，找不到合格公告可返回空数组。' });
+        messages.push({ role: 'user', content: '缺少需求信号。请在方案允许范围内换用未尝试的地区、岗位和投产场景，补搜一批并核对详情，找不到合格公告可返回空数组。' });
         continue;
       }
       if (!state.fetched && state.searchHits && !state.attempted && !requirePage && !finalize) {
@@ -565,12 +562,16 @@ export async function runRetrieval(profile, plan, deps) {
 }
 
 async function executeTool(call, state) {
+  const stage = { search_web: 'search', open_page: 'open' }[call.name];
+  return stage ? state.measure(stage, () => executeAction(call, state)) : executeAction(call, state);
+}
+
+async function executeAction(call, state) {
   if (call.name === 'search_web') {
     if (state.searches >= state.limits.searches) return { counted: false, body: { error: '本次搜索次数已用完' } };
-    const query = String(call.arguments?.query || '').trim().slice(0, 300);
+    const query = channelQuery(String(call.arguments?.query || '')).slice(0, 300);
     if (!query) return { counted: false, body: { error: '搜索词不能为空' } };
-    const found = await state.deps.search(channelQuery(query, state.searches), SEARCH_DEPTH,
-      searchOptions(query, state.policy, call.group, call.channel));
+    const found = await state.deps.search(query, SEARCH_DEPTH, searchOptions(query, state.policy));
     if (found.skipped) {
       const reason = found.reason || '联网搜索失败';
       state.notes.push(reason);
@@ -581,7 +582,7 @@ async function executeTool(call, state) {
       const url = urlKey(row.link || row.url || '');
       if (!url) continue;
       // 搜索缓存和模型可见编号分开，后续搜索仍可补回正文和标题。
-      const page = state.searchPages.get(url) || { url, query, group: call.group };
+      const page = state.searchPages.get(url) || { url, query };
       page.text ||= row.pageText;
       page.title ||= row.title;
       page.media ||= row.media;
@@ -592,11 +593,10 @@ async function executeTool(call, state) {
     const results = [];
     const ranked = rankSearchResults([...pool.values()], state.policy, state.limits.perQuery,
       (row, reason) => { state.searchPages.get(row.url).screenReason = reason; });
-    for (const { row, host, signal, snippet, date, score, openInvitation } of ranked) {
+    for (const { row, host, signal, snippet, date, score, relevant } of ranked) {
       const ref = 'S' + (state.searchRefs.size + 1);
       const page = state.searchPages.get(row.url);
-      const group = ['征集', '服务需求'].includes(signal) ? 'A' : signal === '待核对' ? call.group : 'B';
-      Object.assign(page, { ref, group, score, signal, query, openInvitation, date: date || page.date });
+      Object.assign(page, { ref, score, signal, query, relevant, date: date || page.date });
       state.searchRefs.set(ref, page);
       results.push({
         ref, signal, snippet, date,
@@ -609,7 +609,7 @@ async function executeTool(call, state) {
     const hiring = results.filter(r => r.signal === '批量直招' || r.signal === '扩产投产').length;
     state.hiringHits += hiring;
     const remaining = state.limits.searches - state.searches - 1;
-    const hint = !priority && !hiring && remaining ? '无新增合作或用工信号，试换渠道或业务场景。' : undefined;
+    const hint = !priority && !hiring && remaining ? '无新增合作或用工信号，试换地区或业务场景。' : undefined;
     return { counted: true, body: { remaining, results, hint } };
   }
   if (call.name === 'open_page') {
@@ -638,7 +638,7 @@ async function executeTool(call, state) {
       if (!key || !text) throw new Error('页面没有可核对的正文');
       if (cached) cached.finalUrl = key;
       if (state.opened.has(key)) return { body: { url: key, message: '跳转到已经读取的页面' } };
-      state.opened.set(key, { url: key, group: cached?.group, signal: cached?.signal, query: cached?.query, text, title: String(page.title || cached?.title || '').slice(0, 300),
+      state.opened.set(key, { url: key, signal: cached?.signal, query: cached?.query, text, title: String(page.title || cached?.title || '').slice(0, 300),
         media: cached?.media, date: cached?.date });
       state.fetched++;
       const visible = text.length > 3600 ? text.slice(0, 2000) + '\n…\n' + pageExcerpt(text.slice(2000)) : text;
