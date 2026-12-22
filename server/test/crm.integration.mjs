@@ -916,3 +916,27 @@ test('自动待审持久化具体原因，管理员也不能直接发布命中�
   assert.equal(detail.status,'review');
   assert.equal(detail.review.blocked,true);
 });
+
+test('园区招聘以工作地点作为标题进入待审，人工核实后可发布，保留来源与原始厂名字段',async()=>{
+  const id=await profile('园区待审');
+  const excerpt='工作地区：深州赵八庄工业区\n招聘职位：包装工\n公司名称：实体厂家\n招聘人数：10人';
+  const row={company:'实体厂家',summary:'招聘包装工10人',excerpt,region:'河北省',source_url:source,confidence:0.95};
+  await runProfile(pool,id);
+  const run=await processNextRun(pool,{
+    today:'2026-12-21',
+    async chat(messages){return openDetails(messages)||{content:JSON.stringify({leads:[row]})}},
+    async open(url){return {url,text:excerpt}},
+  });
+  assert.deepEqual([run.status,run.inserted,run.review_count],['done',0,1],run.error);
+  const title='深州赵八庄工业区（厂名待核实）';
+  const lead=(await api(admin,'crm/review')).leads.find(l=>l.company===title);
+  assert.ok(lead);
+  assert.equal(lead.region,'河北省深州赵八庄工业区');
+  assert.equal(lead.excerpt,excerpt);
+  assert.match(lead.review.reasons.join(),/实际用工单位/);
+  assert.ok(!lead.review.blocked);
+  assert.equal(lead.source_count,1);
+  assert.equal((await api(admin,'crm/review/'+lead.id+'/publish',{})).http,200);
+  const result=await api(admin,'crm/pool?q='+encodeURIComponent('赵八庄'));
+  assert.ok(result.leads.some(l=>l.id===lead.id&&l.company===title));
+});

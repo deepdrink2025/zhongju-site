@@ -1,5 +1,6 @@
 import { hiringFacts } from './hiring.js';
-import { expansionSignal, cooperationSignal, directHiring, genericCompany } from './opportunity.js';
+import { expansionSignal, cooperationSignal, directHiring } from './opportunity.js';
+import { genericCompany } from './workplace.js';
 
 const core = /德州市?|齐河|临邑|禹城|德城区|陵城区|平原县|夏津县|武城县|庆云县|乐陵市|宁津县|临邑县/;
 const nearby = /济南|聊城|滨州|衡水|沧州/;

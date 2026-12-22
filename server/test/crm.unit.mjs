@@ -1751,3 +1751,60 @@ test('多行岗位表可重建同一单位摘录，另一来源有委托关系�
   pages.push({id:7,url,text:'甲公司招聘氩弧焊工10人，已委托乙人力资源有限公司负责招聘。'});
   assert.equal(reassessLead(lead,pages,policy).review_json.blocked,true);
 });
+
+const siteJob = '工作地区：深州赵八庄工业区\n招聘职位：来电详询\n联系电话：登录后查看\n微信号码：\n公司名称：实体厂家\n公司福利：包吃、包住\n月薪待遇：8000元-12000元\n招聘人数：10人';
+const siteFields = { company:'实体厂家', region:'河北省', summary:'深州赵八庄工业区招聘包装工10人', excerpt:siteJob, confidence:1, demand_type:'企业直招' };
+const siteTitle = '深州赵八庄工业区（厂名待核实）';
+
+test('单位为泛称时用同一详情的工作地点作待审标题，保留原文，不能获得具名企业加分',async()=>{
+  const {duplicateDemand}=await import('../src/crm/leads.js');
+  for (const company of ['实体厂家','深州赵八庄工业区']) {
+    const lead=screen(siteJob,{...siteFields,company}).leads[0];
+    assert.equal(lead.company,siteTitle);
+    assert.equal(lead.company_key,normalizeCompany(siteTitle));
+    assert.equal(lead.region,'河北省深州赵八庄工业区');
+    assert.equal(lead.excerpt,siteJob);
+    assert.ok(!lead.priority.factors.some(f=>/具名企业|明确企业直招/.test(f.label)));
+    const checked=checkLeadEvidence(lead,siteJob);
+    assert.equal(shouldAutoPublish(checked),false);
+    assert.equal(checked.review_reasons.length,1);
+    assert.match(checked.review_reasons[0],/实体厂家.*工作地点/);
+    assert.equal(duplicateDemand([lead],lead),lead);
+    assert.equal(duplicateDemand([lead],{...lead,source_url_key:detail+'?other=1'}),undefined);
+  }
+  const named='甲机械有限公司';
+  const body=siteJob.replace('实体厂家',named);
+  assert.equal(screen(body,{...siteFields,company:named,excerpt:body}).leads[0]?.company,named);
+});
+
+test('泛称不能套用摘要或推荐里的地点，不豁免少于十人、同行、已委托和列表页规则',()=>{
+  for(const text of [
+    siteJob.replace('深州赵八庄工业区','河北省'), siteJob.replace('深州赵八庄工业区','附近工业区'),
+    siteJob.replace('工作地区','面试地址'), siteJob.replace('工作地区','公司地址')+'\n相似职位\n工作地点：深州赵八庄工业区',
+    siteJob+'\n工作地点：甲乙工业园', siteJob+'\n公司名称：乙公司',
+    siteJob.replace('10人','6人'), siteJob+'\n已委托乙劳务公司负责招聘',
+    siteJob+'\n发布单位：乙人力资源有限公司', siteJob+'\n该职位已暂停招聘',
+    siteJob.replace('招聘人数：10人',''),
+  ]) assert.equal(screen(text,siteFields).leads.length,0,text);
+  assert.equal(screen(siteJob,siteFields,'https://example.com/list.html').leads.length,0);
+  const another=siteJob.replace('深州赵八庄工业区','临邑东城产业园').replace('工作地区：','工作地址\n').replace('实体厂家','本地工厂');
+  const item=screen(another,{...siteFields,region:'山东省',company:'本地工厂',excerpt:another}).leads[0];
+  assert.equal(item.company,'临邑东城产业园（厂名待核实）');
+});
+
+test('历史摘录能修正泛称标题但不能代替重新读取来源，保留低置信度和访问限制',async()=>{
+  const {reassessLead}=await import('../src/crm/recheck.js');
+  const row={...siteFields,id:52,confidence:'0.60',published_at:'2026-12-20',source_url:detail};
+  const rules=channelPolicy('近5天内发布。明确标注发布日期。不检索政府采购网、招投标公告平台。','2026-12-22');
+  const pages=[{id:52,url:detail,error:'robots'}];
+  const update=reassessLead(row,pages,rules);
+  assert.equal(update.company,siteTitle);
+  assert.equal(update.status,'review');
+  assert.equal(update.review_json.blocked,false);
+  assert.match(update.review_json.reasons.join(),/限制自动访问.*实际用工单位.*0\.60/);
+  assert.ok(update.priority_json.estimated);
+  assert.equal(update.priority_json.score,30);
+  assert.equal(reassessLead({...row,...update},pages,rules).region,update.region);
+  const changed={...row,excerpt:siteJob.replace('10人','5人')};
+  assert.equal(reassessLead(changed,pages,rules).review_json.blocked,true);
+});

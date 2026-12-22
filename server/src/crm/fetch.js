@@ -305,7 +305,7 @@ const withoutLabels = s => s
 // 检查公司、摘录与实际提交的联系信息能否归属同一主体。可跨字段和换行，
 // 但不能将相邻企业、平台客服、其他职位的资料拼给当前单位。
 export function checkLeadEvidence(lead, text, companies = []) {
-  const company = compactEvidence(lead.company), excerpt = compactEvidence(lead.excerpt);
+  const company = compactEvidence(lead.reported_company || lead.company), excerpt = compactEvidence(lead.excerpt);
   const reasons = reviewReasons(lead);
   const others = companies.map(compactEvidence).filter(name => name && !company.includes(name));
   const article = articleText(text).normalize('NFKC');

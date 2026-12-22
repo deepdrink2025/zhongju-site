@@ -1,4 +1,5 @@
 import { normalizeCompany } from './rules.js';
+import { workplaceTitle } from './workplace.js';
 
 const compact = value => String(value || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
 const expansion = /扩产|扩能|扩容|扩建|新增产能|新产线|新增产线|投产|新车间|技术改造|技改|产线改造|新建.*(?:厂|项目|产线)/;
@@ -75,6 +76,8 @@ function sameJob(a,b,left,right,linked) {
 export function compareProjects(a, b, linked) {
   const company = v => v.company_key || normalizeCompany(v.company);
   if (company(a) && company(b) && company(a) !== company(b)) return false;
+  // 工作地点不能证明是同一雇主，不跨公告按园区名和相似岗位合并。
+  if (!linked && (workplaceTitle(a.company) || workplaceTitle(b.company))) return false;
   if (differentSites(a,b)) return false;
   const left = compact(a.summary), right = compact(b.summary);
   const kind = family(a,left), other = family(b,right);

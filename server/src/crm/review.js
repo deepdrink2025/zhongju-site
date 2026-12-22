@@ -5,7 +5,7 @@ const reusable = new Set(['已确定承办方', '同行广告', '列表或搜索
 
 // 只记指纹和经校验的判断。更新核对规则时变更版本，历史无指纹记录必须重审。
 export function reviewIndex({ prompt, model, previous }) {
-  const scope = fingerprint(['crm-review-v4', prompt, model]);
+  const scope = fingerprint(['crm-review-v5', prompt, model]);
   const seen = new Map();
   return page => {
     const body = page.text.replace(/[ \t]+/g, ' ').trim();
@@ -62,7 +62,8 @@ export function reviewExcerpt(raw) {
     /有限公司|公司名称|用人单位|企业名称|公司介绍|公司简介/g,
     /扩产|投产|产线|业务扩展|扩大生产|征集|外包需求|劳务合作|供应商招募/g,
     /发布时间|发布日期|报名截止|20\d\d[-年.]\d{1,2}/g,
-    /联系电话|联系方式|1[3-9]\d{9}|公司地址|工作地点/g,
+    /工作地[区点址]|工作区域|上班地点|公司地址/g,
+    /联系电话|联系方式|1[3-9]\d{9}/g,
     /\d+\s*[人名位]|招工|招聘|诚聘|岗位职责/g,
   ];
   for (const term of triggers) {

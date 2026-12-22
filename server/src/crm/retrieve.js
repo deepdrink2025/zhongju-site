@@ -248,7 +248,7 @@ export function acceptRetrievedLeads(rows, opened, policy, onReject) {
     }
     const { proof, ...flags } = decision;
     const accepted = { ...lead, ...flags, source_site: page.media,
-      region: demandRegion(lead, proof.text),
+      region: flags.region || demandRegion(lead, proof.text),
       review_reasons: [...(lead.review_reasons || []), ...(flags.review_reasons || [])] };
     // 核对前合并的转载也保留原链接。不同标题、渠道仍需逐页通过硬性规则。
     for (const copy of opened.values()) {
@@ -398,7 +398,7 @@ export async function runRetrieval(profile, deps) {
         '按地区和场景搜索企业直招、扩产投产和用工合作。优先近期具名企业，不虚构招聘人数，不要求明确提出外包。遵守排除条件。',
         `最多搜索 ${MAX_SEARCHES} 次、打开 ${MAX_PAGES} 页。每轮批量提交 3 至 5 个不同搜索词，每轮批量打开 4 至 6 个详情，覆盖方案的重点区域。及时成批核对相关详情，优先核对 6 至 12 个不同来源。候选不足时更换搜索词和业务场景补搜，不为凑数打开无关页。`,
         '用搜索结果的 ref 作 open_page 的 url 参数。旧搜索结果只保留编号和标题，旧长页面只显示摘录。source_url 必须填打开后返回的完整网址。排除项只汇总原因，不逐条列举。只统计实际打开过的页面。',
-        'company 必须逐字复制正文出现的单位全称或具名厂名，不得自行补写城市前缀、括号、园区地址或推测全称。地点单填 region。excerpt 只摘一段连续原句，不拼接、不加省略号。published_at 填 YYYY-MM-DD。联系人、电话、微信只能取自同一条公告段落或表格行，无法确认归属时留空。',
+        'company 逐字复制原文的单位名称，有具体工作地点的泛称招聘按待审规则提交，不得自行补写城市前缀、括号、园区地址或推测全称。地点单填 region。excerpt 只摘一段连续原句，不拼接、不加省略号。published_at 填 YYYY-MM-DD。联系人、电话、微信只能取自同一条公告段落或表格行，无法确认归属时留空。',
         `运行统计、查库和入库状态由系统记录，无须复述。服务端按原文核验，briefing 无需重复列举企业。重复需求照常交回，由系统统一查重，不必逐个调用查库工具。无合格商机时 briefing 仅从以下原因中选择实际遇到的项，用顿号分隔。可选项为${EXCLUSIONS.join('、')}。`,
       ].join('\n'),
     },

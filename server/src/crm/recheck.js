@@ -1,6 +1,7 @@
 import { checkLeadEvidence, normalizeExtracted, reviewReasons, urlKey } from './fetch.js';
 import { inspectSource } from './channels.js';
-import { articleText, classifyOpportunity, genericCompany } from './opportunity.js';
+import { articleText, classifyOpportunity } from './opportunity.js';
+import { genericCompany, workplaceJob } from './workplace.js';
 import { hiringFacts } from './hiring.js';
 import { leadPriority, demandRegion } from './priority.js';
 import { isClientCompany } from './retrieve.js';
@@ -44,19 +45,25 @@ function assess(row, page, policy) {
   if (source.reason) reasons.push(source.reason);
   if (policy.requireDate && !date) reasons.push('未保存可核实的发布日期');
   if (source.date && date && source.date !== date) reasons.push('来源发布日期与入库时不一致，需确认是否为原公告');
-  if (genericCompany(row.company)) reasons.push('单位仅为泛称，未提供可识别的企业名称');
   if (isClientCompany(row.company)) reasons.push('该单位为客户自身');
   if (unavailable) reasons.push(unavailable);
   if (text) lead.excerpt = currentQuote(lead,article);
-  const decision = text ? classifyOpportunity(lead,{ text, title, date }) : {};
+  // 历史摘录可修正待审标题，但无法访问的详情始终保留待审，不能冒充本次核实。
+  const archived = unavailable && workplaceJob(lead, articleText(lead.excerpt)) ? lead.excerpt : '';
+  const decision = text || archived ? classifyOpportunity(lead, { text: text || archived, title, date }) : {};
   if (decision.reason) reasons.push(decision.reason);
-  const blocked = Boolean(source.reason || genericCompany(row.company) || isClientCompany(row.company) ||
+  const unresolved = genericCompany(row.company) && !decision.reported_company;
+  if (unresolved && !decision.reason) reasons.push('单位仅为泛称，未提供可识别的企业名称');
+  const blocked = Boolean(source.reason || unresolved || isClientCompany(row.company) ||
     /(?:少于10人|当年|往年扩产|已暂停招聘|承办单位|同行|招聘广告|列表页|搜索页|代理机构)/.test(decision.reason || ''));
-  const { proof, ...flags } = decision;
-  const verified = proof ? checkLeadEvidence({ ...lead, ...flags },text) : lead;
+  const { proof: found, ...flags } = decision;
+  const proof = text && found;
+  const candidate = { ...lead, ...flags, review_reasons: [...(lead.review_reasons || []), ...(flags.review_reasons || [])] };
+  const verified = proof ? checkLeadEvidence(candidate,text) : candidate;
   reasons.push(...reviewReasons(verified));
   const details = proof?.text || [lead.excerpt,lead.summary].filter(Boolean).join('。');
-  const region = demandRegion(lead,details);
+  const region = flags.region || demandRegion(lead,details);
+  const identity = flags.reported_company ? { company: flags.company, company_key: flags.company_key } : {};
   const estimated = !proof;
   const facts = /本次招聘.+明确少于10人/.test(decision.reason || '') ? hiringFacts(article)
     : /摘要写明合计少于10人/.test(decision.reason || '') ? hiringFacts(lead.summary) : hiringFacts(details);
@@ -72,7 +79,7 @@ function assess(row, page, policy) {
     : /已暂停招聘/.test(decision.reason || '') ? '该职位已暂停招聘'
     : proof?.facts?.label === '人数表述冲突' && headcount ? [headcount, ...new Set(conflicting)].join('、')
     : unavailable ? '上次摘录　' + lead.excerpt : lead.excerpt);
-  return { priority, region, excerpt: lead.excerpt, blocked, reasons:[...new Set(reasons)], evidence, intermediary: verified.intermediary };
+  return { priority, region, identity, excerpt: lead.excerpt, blocked, reasons:[...new Set(reasons)], evidence, intermediary: verified.intermediary };
 }
 
 // 仅复核已登记来源。任何来源有明确否决证据均不得自动发布。
@@ -83,7 +90,7 @@ export function reassessLead(row, pages, policy) {
   const result = results.find(r => r.blocked) || results.find(r=>!r.reasons.length) || results[0];
   const status = result.reasons.length ? 'review' : 'pool';
   return {
-    status, region:result.region, priority_json: result.priority, intermediary:result.intermediary ? 1 : 0,
+    ...result.identity, status, region:result.region, priority_json: result.priority, intermediary:result.intermediary ? 1 : 0,
     excerpt: status==='pool' ? result.excerpt : row.excerpt,
     review_json: status==='pool' ? null : {
       reasons: result.reasons, blocked: result.blocked, checked_at: new Date().toISOString(), evidence:result.evidence,
