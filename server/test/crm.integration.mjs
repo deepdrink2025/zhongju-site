@@ -404,7 +404,7 @@ test('检索按原文统一核对，中介转发仅入待审，已委托与同�
   assert.equal(all.pagination.total, 2);
 });
 
-test('单岗人数和企业名称分栏时入待审，忽略其他职位的人数和公司', async () => {
+test('单岗人数和企业名称分栏时核实发布，忽略其他职位的人数和公司', async () => {
   const id = await profile('分栏直招');
   const company = tag + '物流有限公司';
   const excerpt = company + '直招分拣员';
@@ -417,9 +417,9 @@ test('单岗人数和企业名称分栏时入待审，忽略其他职位的人�
       return { url, text: '- 招聘人数 20人\n本地 公司直招\n公司简介\n' + excerpt + '\n相似职位\n乙公司直招50人' };
     },
   });
-  assert.deepEqual([run.status, run.inserted, run.review_count], ['done', 0, 1], run.error);
+  assert.deepEqual([run.status, run.inserted, run.review_count], ['done', 1, 0], run.error);
   const [rows] = await pool.query('SELECT opportunity_group, status FROM crm_leads WHERE company=?', [company]);
-  assert.deepEqual(rows, [{ opportunity_group: null, status: 'review' }]);
+  assert.deepEqual(rows, [{ opportunity_group: null, status: 'pool' }]);
 });
 
 test('删除检索记录不重置当日调度、失败冷却、消耗和全局配额，次日仍可运行', async () => {
@@ -753,7 +753,7 @@ test('合同统计和临期、过期筛选在 UTC 连接上正常执行', async 
   }
 });
 
-test('未写人数的企业直招仅待审，优先级可读取，复用结果不重复付费或增加出现次数', async () => {
+test('未写人数的企业直招可入共域，优先级可读取，复用结果不重复付费或增加出现次数', async () => {
   const id = await profile('人数复用');
   const company = tag + '德州物流有限公司';
   const text = company + '招聘仓储操作工若干人。';
@@ -772,9 +772,9 @@ test('未写人数的企业直招仅待审，优先级可读取，复用结果�
   }
   const first=await run(text);
   assert.equal(first.status,'done',first.error);
-  assert.equal(first.review_count,1);
-  const entry=(await api(admin,'crm/review?q='+encodeURIComponent(company))).leads.find(l=>l.company===company);
-  assert.equal(entry.priority.score,50);
+  assert.equal(first.inserted,1);
+  const entry=(await api(admin,'crm/pool?q='+encodeURIComponent(company))).leads.find(l=>l.company===company);
+  assert.equal(entry.priority.score,75);
   assert.ok(!entry.priority.estimated);
   assert.equal(entry.confidence,1);
   const cached=await run(text);
@@ -898,4 +898,21 @@ test('管理员为同一项目补充网址，同一企业的其他项目仍可�
   const fresh=await api(admin,'crm/leads',{...next,summary:'年产十万吨盐酸项目正式投产'});
   assert.equal(fresh.http,200);
   assert.notEqual(fresh.lead.id,original.lead.id);
+});
+
+test('自动待审持久化具体原因，管理员也不能直接发布命中硬性排除的历史记录',async()=>{
+  const id=await profile('待审原因');
+  await runProfile(pool,id);
+  const base=fixture(['待审原因企业']);
+  const run=await processNextRun(pool,{...base,async chat(messages){
+    return openDetails(messages)||{content:JSON.stringify({leads:[{company:tag+'待审原因企业',summary:'公开招标劳务外包服务',excerpt:'公开招标劳务外包服务',confidence:0.61,source_url:source}]})};
+  }});
+  assert.equal(run.review_count,1,run.error);
+  const entry=(await api(admin,'crm/review')).leads.find(l=>l.company===tag+'待审原因企业');
+  assert.match(entry.review.reasons.join(), /0.61.*0.70/);
+  await pool.query('UPDATE crm_leads SET review_json=? WHERE id=?',[JSON.stringify({blocked:true,reasons:['招聘6人']}),entry.id]);
+  assert.equal((await api(admin,'crm/review/'+entry.id+'/publish',{})).http,409);
+  const detail=(await api(admin,'crm/leads/'+entry.id)).lead;
+  assert.equal(detail.status,'review');
+  assert.equal(detail.review.blocked,true);
 });

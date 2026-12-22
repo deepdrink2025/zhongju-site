@@ -61,7 +61,10 @@ function presentLead(lead, user, ownerName, includeSources = false) {
     summary: plain ? lead.summary : publicText(lead.summary, lead),
     region: plain ? lead.region : publicText(lead.region, lead),
     intermediary: Boolean(lead.intermediary),
-    priority: lead.priority_json || leadPriority(lead),
+    priority: lead.priority_json?.version === 2 ? lead.priority_json : leadPriority(lead),
+    ...(isAdmin(user) && lead.status === 'review' ? {
+      review: lead.review_json || { reasons: ['旧记录未保存待审原因，请核实来源与单位'] },
+    } : {}),
     demand_type: plain ? lead.demand_type : publicText(lead.demand_type, lead),
     contact_name: plain ? lead.contact_name : lead.contact_name ? `${String(lead.contact_name).slice(0, 1)}*` : '',
     phone: plain ? lead.phone : maskPhone(lead.phone),
@@ -796,7 +799,12 @@ export function createCrmRouter(pool) {
 
   router.post('/review/:id/publish', adminOnly, wrap(async (req, res) => {
     const id = int(req.params.id);
-    const [result] = await pool.query("UPDATE crm_leads SET status = 'pool', updated_at = NOW() WHERE id = ? AND status = 'review'", [id]);
+    const [result] = await pool.query(
+      "UPDATE crm_leads SET status = 'pool', updated_at = NOW() WHERE id = ? AND status = 'review' AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(review_json,'$.blocked')), 'false') <> 'true'", [id]);
+    if (!result.affectedRows) {
+      const [[held]] = await pool.query("SELECT id FROM crm_leads WHERE id=? AND status='review'", [id]);
+      if (held) throw err(409, '该商机命中硬性排除条件，无法发布到共域');
+    }
     if (!result.affectedRows) throw err(404, '待审线索不存在');
     res.json({ ok: true });
   }));

@@ -25,6 +25,7 @@ export type OpportunityPriority = {
 
 export interface CrmLead {
   priority?: OpportunityPriority;
+  review?: { reasons: string[]; blocked?: boolean; checked_at?: string; evidence?: string };
   id: number;
   company: string;
   summary: string;

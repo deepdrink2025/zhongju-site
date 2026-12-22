@@ -453,3 +453,10 @@ test('商机标签只显示分数，详情保留评分依据，多来源可分�
   ]};
   assert.match(render(CandidateReport,{report}),/核对前合并或复用 1 页.*>65分<.*全部淘汰 1/);
 });
+
+test('待审卡片列出各项原因和证据，对命中硬排除的历史记录明确警示', async () => {
+  const {ReviewReasons}=await vite.ssrLoadModule('/src/admin/crm/Opportunity.tsx');
+  const html=renderToString(React.createElement(ReviewReasons,{lead:{review:{reasons:['人数冲突','无法确认单位'],blocked:true,evidence:'<招聘人数>6人'}}}));
+  assert.match(html,/禁止发布.*人数冲突.*无法确认单位.*核对依据.*&lt;招聘人数&gt;6人/);
+  assert.equal(renderToString(React.createElement(ReviewReasons,{lead:{}})),'');
+});

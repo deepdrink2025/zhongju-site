@@ -1,6 +1,6 @@
-import { cooperationSignal, directorySource, employmentSignal, peerHiringTitle } from './opportunity.js';
+import { articleText, cooperationSignal, directorySource, employmentSignal, peerHiringTitle } from './opportunity.js';
 import { hiringFacts, smallReason } from './hiring.js';
-import { priorityScore } from './priority.js';
+import { priorityScore, demandRegion } from './priority.js';
 import { shanghaiParts } from './rules.js';
 
 /** 搜索阶段分配详情页名额。排序信号不代替打开原文和入库时的商机核验。 */
@@ -25,7 +25,6 @@ const BID_SITE = /(?:zhaobiao|zbcg|ebidding|bidcenter|qianlima|chinabidding|cebp
 const BID_PORTAL = /(?:^|\.)(?:ygbid\.com|ztgxzb\.cn|zchyzb\.com|zhongcaigou\.com|ygcgfw\.com|zc\.sdtdfz\.com)$/i;
 const PUBLIC_SITE = /(^|\.)ccgp[\w-]*\.gov\.cn\b|政府采购|公共资源交易|国有企业采购|国企采购|事业单位采购/;
 const CLOSED = /中标(?:结果|候选人)?(?:公告|公示)|成交(?:结果)?(?:公告|公示)|评标结果公示|已截止|(?:已|定向)委托|派遣单位[:：]|受托单位[:：]/;
-const articleText = text => String(text || '').split(/\n\s*[#*\- ]*(?:相关推荐|相关公告|相关阅读|上一篇|下一篇|(?:该公司|本公司|公司)?其他(?:职位|岗位)|相似(?:职位|岗位)|推荐职位|猜你喜欢)(?=[:：\s*（(]|$)/, 1)[0];
 
 export function channelPolicy(prompt, today) {
   // 只读明确的排除语句，不能因允许政府采购的方案提到“招标”就排除该渠道。
@@ -138,8 +137,7 @@ function scoreResult(row, policy, reject) {
   const quality = Math.min(3, Math.max(0, Number(row.rerank_score) || 0))
     + Math.min(4, Math.max(0, Number(row.authority) || 0)) / 2;
   const priority = priorityScore({
-    text: evidence || text, facts, named, cooperation: buyer, region: title + evidence.slice(0, 600),
-    contact: /1[3-9]\d{9}|0\d{2,3}[- ]?\d{7,8}/.test(evidence),
+    text: evidence || text, facts, named, cooperation: buyer, region: demandRegion({}, evidence.slice(0, 1000) + '。' + title),
     intermediary: /中介转发|中介代发|中介发布/.test(text),
   });
   const score = priority.score + quality + (recent ? 6 : dated ? -10 : 0) + (bodySignal ? 3 : 0)

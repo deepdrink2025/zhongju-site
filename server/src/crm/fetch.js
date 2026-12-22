@@ -7,7 +7,7 @@ import net from 'node:net';
 import http from 'node:http';
 import https from 'node:https';
 import { chat, parseJson, searchPublicWeb } from '../activities/ai.js';
-import { OPPORTUNITY_RULES, classifyOpportunity } from './opportunity.js';
+import { OPPORTUNITY_RULES, classifyOpportunity, articleText } from './opportunity.js';
 import { normalizeCompany, normalizePhone } from './rules.js';
 
 const MAX_BYTES = 1_500_000;
@@ -248,7 +248,8 @@ export function normalizeExtracted(item, pageUrl) {
   if (!Number.isFinite(confidence) || confidence > 100) confidence = 0;
   if (confidence > 1) confidence = confidence / 100;
   confidence = Math.max(0, Math.min(1, confidence));
-  const phone = String(item?.phone || '').trim().slice(0, 40);
+  const visible = value => /(?:登录|登陆|点击|扫码|查看|沟通|私信|未公开|未提供|未披露|暂无|待补全|在线聊|在线联系|平台消息|站内信|聊一聊|^\s*(?:无|未填|不详|未知|保密|[-—]+)\s*$|\d[xX]{3,}\d|\*{2,}|×{2,})/.test(value) ? '' : String(value || '').trim();
+  const phone = visible(item?.phone).slice(0, 40);
   const published = String(item?.published_at || '').trim();
   const validDate = /^[1-9]\d{3}-\d{2}-\d{2}$/.test(published) && Number.isFinite(Date.parse(published))
     && new Date(published).toISOString().slice(0, 10) === published;
@@ -258,18 +259,19 @@ export function normalizeExtracted(item, pageUrl) {
     summary,
     region: String(item?.region || '').trim().slice(0, 120),
     demand_type: String(item?.demand_type || '').trim().slice(0, 80),
-    contact_name: String(item?.contact_name || '').trim().slice(0, 80),
+    contact_name: visible(item?.contact_name).slice(0, 80),
     phone,
     phone_key: normalizePhone(phone),
-    wechat: String(item?.wechat || '').trim().slice(0, 80),
+    wechat: visible(item?.wechat).slice(0, 80),
     source_url: sourceUrl,
     source_url_key: sourceUrl,
     excerpt: String(item?.excerpt || '').trim().slice(0, 1000),
     confidence,
     intermediary: item?.intermediary === true,
     published_at: validDate ? published : null,
-    needs_review: Boolean((published && !validDate) || String(item?.phone || '').trim().length > 40
-      || String(item?.wechat || '').trim().length > 80 || String(item?.summary || '').trim().length > 1000),
+    ...((published && !validDate) ? { needs_review: true, review_reasons: ['原始发布日期格式异常'] } :
+      visible(item?.phone).length > 40 || visible(item?.wechat).length > 80 || String(item?.summary || '').trim().length > 1000
+        ? { needs_review: true, review_reasons: ['原始摘要或联系信息超长，存在截断'] } : { needs_review: false }),
   };
 }
 
@@ -286,31 +288,57 @@ function containsPhone(block, key) {
   }) ?? false;
 }
 
+export function reviewReasons(lead, threshold = DEFAULT_CONFIDENCE_THRESHOLD) {
+  const reasons = new Set(lead.review_reasons || []);
+  if (lead.needs_review && !reasons.size) reasons.add('需要核对原文与提取内容是否一致');
+  if (!lead.company || !lead.summary || !lead.source_url) reasons.add('单位、需求摘要或详情链接不完整');
+  if (lead.intermediary) reasons.add('中介转发，需确认实际用工主体和承接关系');
+  if (!(Number(lead.confidence) >= Number(threshold))) reasons.add('置信度 ' + Number(lead.confidence || 0).toFixed(2) + ' 低于 ' + Number(threshold).toFixed(2));
+  return [...reasons];
+}
+
+const compactEvidence = s => String(s || '').normalize('NFKC').replace(/[\s\u200b-\u200d\ufeff|*#]/g,'');
+const withoutLabels = s => s
+  .replace(/(?:本公司|我公司|本企业|该公司|该企业|贵公司|(?<![\p{L}\d])公司(?:地址|介绍|名称|信息|简介|规模|福利|详情|主页|环境|性质|直招|概况|电话)|企业(?:简介|规模|信息|地址|介绍))/gu,'')
+  .replace(/欢迎(?:符合条件的|有资质的)?企业(?:报名|参与|申请)/g,'');
+
+// 检查公司、摘录与实际提交的联系信息能否归属同一主体。可跨字段和换行，
+// 但不能将相邻企业、平台客服、其他职位的资料拼给当前单位。
 export function checkLeadEvidence(lead, text, companies = []) {
-  const compact = s => s.replace(/\s+/g, '');
-  const company = compact(lead.company);
-  const excerpt = compact(lead.excerpt);
-  if (!company || !excerpt || lead.needs_review || lead.intermediary) return { ...lead, needs_review: true };
-  const others = companies.map(compact).filter(name => name && !company.includes(name));
-  const matches = block => {
-    const line = compact(block);
-    if (!line.includes(company) || !line.includes(excerpt)) return false;
-    if (lead.contact_name && !line.includes(compact(lead.contact_name))) return false;
-    if (lead.phone && !containsPhone(block, lead.phone_key)) return false;
-    if (lead.wechat && !block.match(/[a-zA-Z0-9_-]+/g)?.includes(lead.wechat)) return false;
-    // 没有行界的名单也可能混在同一段中，包括模型只返回了其中一家时。
-    // 邀请对象的通称不构成第二家单位。
-    const rest = line.replaceAll(company, '').replace(/欢迎(?:符合条件的|有资质的)?企业(?:报名|参与|申请)/g, '');
-    return !others.some(name => line.includes(name)) &&
-      !/公司|集团|企业|工厂|厂招聘|厂招工|学校|医院|合作社|事务所|研究院/.test(rest);
+  const company = compactEvidence(lead.company), excerpt = compactEvidence(lead.excerpt);
+  const reasons = reviewReasons(lead);
+  const others = companies.map(compactEvidence).filter(name => name && !company.includes(name));
+  const article = articleText(text).normalize('NFKC');
+  const blocks = article.split(/[\r\n]+/);
+  const clean = blocks.filter(x => !/^(?:来源|文章来源|信息来源|转载自)\s*[:：]/.test(x.trim())).join('\n');
+  const contactBlock = block => block.split(/\n/).filter(line => !/平台客服|客服热线|举报电话|客服电话|网站客服|防骗热线|求职群/.test(line)).join('\n');
+  const contactsMatch = block => {
+    const src = contactBlock(block);
+    return (!lead.contact_name || compactEvidence(src).includes(compactEvidence(lead.contact_name))) &&
+      (!lead.phone || containsPhone(src, lead.phone_key)) &&
+      (!lead.wechat || src.match(/[a-zA-Z0-9_-]+/g)?.includes(lead.wechat));
   };
-  const supported = String(text || '').split(/[\r\n]+/).some(block =>
-    matches(block) || (/[。；;]/.test(block) && block.split(/(?<=[。；;])/).some(matches)));
-  return { ...lead, needs_review: !supported };
+  const binds = block => {
+    const line = compactEvidence(block);
+    if (!company || !excerpt || !line.includes(company) || !line.includes(excerpt)) return false;
+    if (others.some(name => line.replaceAll(company, '').includes(name))) return false;
+    const rest = compactEvidence(withoutLabels(block)).replaceAll(company, '');
+    return !/(?:公司|集团|学校|医院|合作社|事务所|研究院|[\u4e00-\u9fa5]{2,}(?:企业招聘|厂招聘|厂招工|食品厂|电子厂|制衣厂|加工厂|机械厂))/.test(rest);
+  };
+  const nearby = blocks.flatMap((s,i) => compactEvidence(s).includes(company)
+    ? [blocks.slice(i,i+6).join('\n'), blocks.slice(Math.max(0,i-5),i+1).join('\n')] : []);
+  const exact = !lead.phone && !lead.wechat && !lead.contact_name && compactEvidence(clean).includes(excerpt) && excerpt.includes(company)
+    ? [lead.excerpt] : [];
+  const candidates = [clean, ...nearby, ...exact, ...blocks.flatMap(s=>[s,...s.split(/[。；;]/)])].filter(binds);
+  if (!excerpt) reasons.push('缺少可核对的需求原文摘录');
+  else if (!compactEvidence(article).includes(excerpt)) reasons.push('未在公告正文中找到完整的需求摘录');
+  else if (!candidates.length) reasons.push('无法将需求摘录唯一归属到该企业');
+  else if (!candidates.some(contactsMatch)) reasons.push('提取的联系人、电话或微信无法在同一企业的原文中核实');
+  return { ...lead, needs_review: reasons.length > 0, review_reasons: reasons };
 }
 
 export function shouldAutoPublish(lead, threshold = DEFAULT_CONFIDENCE_THRESHOLD) {
-  return Boolean(!lead.intermediary && !lead.needs_review && lead.company && lead.summary && lead.source_url && lead.confidence >= Number(threshold));
+  return reviewReasons(lead, threshold).length === 0;
 }
 
 export async function discoverPublicPages({ brief, keywords, region, demandTypes }) {

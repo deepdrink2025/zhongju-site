@@ -123,6 +123,7 @@ export async function ensureCrmSchema(pool) {
 
   // 手工及历史线索不推断类别，避免把旧广告伪装成经核验的需求。
   await addColumn(pool, 'crm_leads', 'opportunity_group', "opportunity_group ENUM('A','B') NULL");
+  await addColumn(pool, 'crm_leads', 'review_json', 'review_json JSON NULL');
   await addColumn(pool, 'crm_leads', 'merged_into_id', 'merged_into_id INT NULL');
   await addColumn(pool, 'crm_leads', 'priority_json', 'priority_json JSON NULL');
   await addColumn(pool, 'crm_fetch_runs', 'review_cache', 'review_cache JSON NULL');

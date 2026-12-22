@@ -18,7 +18,7 @@ export function PriorityDetails({ lead }: { lead: CrmLead }) {
   return <details className="mt-2 text-xs leading-5 text-slate-600">
     <summary className="cursor-pointer font-medium text-slate-700">评分依据 · {priority.score} / 100</summary>
     <p className="mt-1">{describe(priority)}</p>
-    <p className="text-slate-500">{priority.estimated ? '按库内现有资料估算。' : '按核对时的原文评分。'}总分限 0–100 分，仅供安排跟进顺序。置信度单独计算。</p>
+    <p className="text-slate-500">{priority.estimated ? '按库内现有资料估算。' : '按核对时的原文评分。'}总分限 0–100 分。联系方式是否公开不计分。置信度单独计算。</p>
   </details>;
 }
 
@@ -67,5 +67,18 @@ export function SourceLinks({ lead }: { lead: CrmLead }) {
         </a>
       </li>)}
     </ol>
+  </section>;
+}
+
+export function ReviewReasons({ lead }: { lead: CrmLead }) {
+  const review = lead.review;
+  if (!review?.reasons?.length) return null;
+  return <section className={'mt-3 rounded-lg border px-3 py-2 text-sm ' +
+    (review.blocked ? 'border-red-200 bg-red-50 text-red-900' : 'border-amber-200 bg-amber-50 text-amber-950')}>
+    <h3 className="font-medium">{review.blocked ? '命中排除规则，禁止发布' : '待审原因'}</h3>
+    <ul className="mt-1 list-disc space-y-1 pl-4">
+      {review.reasons.map(reason => <li key={reason}>{reason}</li>)}
+    </ul>
+    {review.evidence && <p className="mt-1 break-words text-xs leading-5">核对依据　{review.evidence}</p>}
   </section>;
 }

@@ -1159,14 +1159,14 @@ test('具名单位与园区分列且详情只列一次招聘人数时可降权�
   assert.equal(screen('甲公司招聘人数30人。发布单位：乙劳务有限公司，仅转发。').leads[0]?.intermediary,true);
 });
 
-test('单岗详情人数在前时只认主职位，独立的公司直招标签不算第二家企业，跨栏取证只能待审', () => {
+test('单岗详情人数在前时只认主职位，独立的公司直招标签不算第二家企业，单一主体跨栏也可核实', () => {
   const fields = { summary: '分拣员批量招聘', excerpt: '甲公司直招分拣员', confidence: 1 };
   const post = '- 招聘人数 20人\n物流园 公司直招\n公司介绍\n甲公司直招分拣员';
   for (const footer of ['', '\n## 该公司其他职位（3）\n乙公司招聘人数 20人', '\n相似职位\n乙公司招聘人数 20人']) {
     const lead = screen(post + footer, fields).leads[0];
     assert.ok(lead && !('opportunity_group' in lead));
-    assert.equal(lead.needs_review, true);
-    assert.equal(shouldAutoPublish(lead), false);
+    assert.equal(lead.needs_review, false);
+    assert.equal(shouldAutoPublish(checkLeadEvidence(lead, post + footer)), true);
   }
   for (const text of [
     post.replace('物流园 公司直招', '乙公司直招'),
@@ -1326,11 +1326,11 @@ test('只用当前批次的正文和地址，留存脱敏的初筛、打开、�
   assert.doesNotMatch(JSON.stringify(items),/虚构证据|13912345678|secret/);
 });
 
-test('单一企业署名在后，核实原文后可待审，否定句、无关采购及借用别家人数无效', () => {
+test('单一企业署名在后，核实原文后可发布，否定句、无关采购及借用别家人数无效', () => {
   const excerpt='本月新增两条生产线';
   const fields={excerpt,summary:'新增产线'};
   const lead=screen(excerpt+'。\n甲公司',fields).leads[0];
-  assert.equal(lead?.needs_review,true);
+  assert.equal(lead?.needs_review,false);
   assert.ok(!('opportunity_group' in lead));
   for (const text of ['取消'+excerpt+'。甲公司','乙公司'+excerpt+'。甲公司','甲公司公开征集办公用品供应商。','仅新增生产设备。甲公司']) {
     assert.equal(screen(text,fields).leads.length,0,text);
@@ -1346,7 +1346,7 @@ test('主职位唯一且企业署名明确时，公司介绍内的泛称不挤�
   for (const page of [job + bio, job + bio + tail, heading + job + '公司介绍\n目前，公司旗下的物流业务扩大，与多家咨询公司合作。' + tail]) {
     const result = screen(page,fields);
     assert.equal(result.leads.length,1,page);
-    assert.equal(result.leads[0].needs_review,true);
+    assert.equal(result.leads[0].needs_review,false);
   }
   for (const page of [
     job + bio + '\n本次招聘已委托乙人力资源公司。',
@@ -1489,7 +1489,7 @@ test('同一来源同日扩产报道的长短摘录合并，项目、日期、�
   ]) assert.equal(duplicateDemand([original], {...shorter, ...patch}), undefined);
 });
 
-test('企业直招只按本次明确人数排除，招聘规模范围跨十、未知和未披露只待审', () => {
+test('企业直招只按本次明确人数排除，招聘规模范围跨十、未知和未披露均允许发布', () => {
   const evaluate = text => screen(text, { summary:'招聘操作工', excerpt:text, confidence:1 });
   for (const text of [
     '甲公司招聘操作工5人', '甲公司招聘人数不足10人', '甲公司招聘装卸工，5人',
@@ -1508,8 +1508,8 @@ test('企业直招只按本次明确人数排除，招聘规模范围跨十、�
     '甲公司招聘操作工5人，另招包装工若干人。',
   ]) {
     const lead = evaluate(text).leads[0];
-    assert.equal(lead?.needs_review, true, text);
-    assert.equal(shouldAutoPublish(lead), false, text);
+    assert.equal(lead?.needs_review, false, text);
+    assert.equal(shouldAutoPublish(checkLeadEvidence(lead,text)), true, text);
     assert.ok(!lead.priority.factors.some(f=>f.label.includes('至少')), text);
   }
   for (const text of ['甲公司招20人', '甲公司招聘10-50人', '甲公司招聘包装工6人、操作工5人', '甲公司诚聘包装工十名']) {
@@ -1531,7 +1531,7 @@ test('初筛保留人数不明的招聘，按预计价值排序，模型无法�
   assert.deepEqual(reasons,['本次招聘1–3人，明确少于10人','本次招聘8人，明确少于10人']);
   const excerpt='德州甲食品有限公司招聘操作工60人';
   const fields={company:'德州甲食品有限公司', summary:'招聘操作工',excerpt, priority:{score:1}};
-  assert.equal(screen(excerpt, fields).leads[0].priority.score, 70);
+  assert.equal(screen(excerpt, fields).leads[0].priority.score, 95);
   assert.equal(screen('中介转发。'+excerpt, fields).leads[0].priority.score, 60);
   assert.equal(screen(excerpt+'。已委托乙公司负责招聘。',fields).leads.length,0);
   assert.equal(screen(excerpt,fields,'https://www.zhaopin.com/zhaopin/abcdef').leads.length,0);
@@ -1591,7 +1591,7 @@ test('同一企业招聘表按人数列合计，部分岗位人数不明保留�
     {summary});
   assert.match(evaluate('1').rejected[0], /招聘5人，明确少于10人/);
   assert.ok(evaluate('6').leads[0].priority.factors.some(f=>f.label==='招聘至少10人'));
-  for (const v of ['若干','待定','5-15','']) assert.equal(evaluate(v).leads[0]?.needs_review,true,v);
+  for (const v of ['若干','待定','5-15','']) assert.equal(evaluate(v).leads[0]?.needs_review,false,v);
   assert.match(screen('甲公司现面向社会公开招聘，具体如下：', {summary:'甲公司公开招聘操作工4人（应届）、维修工1人（应届），合计5人。'}).rejected[0],/摘要写明合计/);
   assert.equal(screen('甲公司现面向社会公开招聘，具体如下：', {summary:'甲公司公开招聘，未披露人数'}).leads.length,1);
   assert.equal(screen('甲公司因扩产招聘操作工4人、维修工1人。', {summary:'甲公司招聘合计5人'}).leads.length,1);
@@ -1605,7 +1605,7 @@ test('核实企业名称和当前扩产，保留独立新需求，不把员工�
   assert.ok(evaluate('甲公司2026年扩产。').leads.length);
   assert.match(screen('公司名称：实体厂家。招聘包装工10人。',{company:'实体厂家',summary:'招工'}).rejected[0], /单位仅为泛称/);
   const job = screen('甲公司招聘普工 民营 100-499人。',{summary:'招聘普工'}).leads[0];
-  assert.equal(job.needs_review, true);
+  assert.equal(job.needs_review, false);
   assert.ok(!job.priority.factors.some(f=>f.label.includes('至少')));
 });
 
@@ -1665,4 +1665,89 @@ test('来源按页面去重，主链接兼容旧记录，优先使用搜索返�
     {source_url_key:'javascript:alert(1)'},
   ]);
   assert.deepEqual(list,[{site:'测试日报',url:detail},{site:'example.com',url:detail+'?two',note:'第二页'}]);
+});
+
+test('按岗位原文纠正省级地区，是否能直接看到联系电话不影响评分或无电话直招的发布', async () => {
+  const {leadPriority}=await import('../src/crm/priority.js');
+  const {hiringFacts}=await import('../src/crm/hiring.js');
+  for (const [company,address,expected] of [
+    ['山东鼎乾盛智能装备有限公司','德州齐河县',75],
+    ['山东惠宇汽车零部件有限公司','滨州惠民县',65],
+  ]) {
+    const excerpt='工作地址\n'+address+company;
+    const job='企业招聘车间普工\n职位描述\n负责生产装配和包装\n'+excerpt;
+    for (const size of ['民营 100-499人','公司规模500人','员工人数：800人','已投简历 65人','人员规模 1000人以上']) {
+      const body=job+'\n'+size+'\n点击登录后查看电话';
+      const lead=screen(body,{company,region:'山东省',excerpt,summary:'招聘普工，人数未披露',phone:'登录后查看'}).leads[0];
+      assert.ok(lead,body);
+      assert.equal(lead.phone,'');
+      assert.equal(lead.priority.score,expected,body);
+      assert.match(lead.region,/齐河|惠民/);
+      assert.equal(shouldAutoPublish(checkLeadEvidence(lead,body)),true);
+      const score=leadPriority({...lead,phone:'13912345678',wechat:'online'}, {text:body,facts:hiringFacts(body),source:body+' 13912345678 online'});
+      assert.equal(score.score,expected);
+      assert.ok(!score.factors.some(f=>/联系/.test(f.label)));
+    }
+  }
+});
+
+test('栏目人数优先排除小额直招，已暂停、其他公司电话和人数冲突不能自动入共域', () => {
+  const body='甲公司招聘普工\n已投简历\n5人\n招聘人数\n6人\n工作地址\n德州齐河\n可能感兴趣的职位\n乙公司招聘55人';
+  const fields={summary:'直招普工',excerpt:'甲公司招聘普工'};
+  assert.match(screen(body,fields).rejected[0], /6人.*少于10人/);
+  assert.match(screen('甲公司招聘普工15人\n该职位已暂停招聘',fields).rejected[0],/暂停/);
+  const conflict=screen('甲公司招聘普工20人',{...fields,summary:'直招普工10人'}).leads[0];
+  assert.ok(conflict.review_reasons.some(r=>r.includes('人数存在冲突')));
+  const original=screen('甲公司招聘普工20人',fields).leads[0];
+  const phone=checkLeadEvidence({...original,phone:'13812345678',phone_key:'13812345678'},'甲公司招聘普工20人\n乙公司招聘操作工15人 13812345678');
+  assert.ok(phone.review_reasons.some(r=>r.includes('联系人')));
+  assert.equal(shouldAutoPublish(phone),false);
+});
+
+test('复核使用当前详情和已核实日期，失效、旧闻、招标渠道和历史泛称留在待审',async()=>{
+  const {reassessLead}=await import('../src/crm/recheck.js');
+  const lead={id:42,company:'甲公司',summary:'企业招聘普工，人数未披露',demand_type:'企业直招',region:'山东省',excerpt:'工作地址\n德州齐河县甲公司',source_url:detail,published_at:'2026-12-21',confidence:'0.8'};
+  const policy=channelPolicy('近5天内发布。明确标注发布日期。不检索政府采购网、招投标公告平台。','2026-12-22');
+  const verify=(text,patch={})=>reassessLead({...lead,...patch},[{id:42,url:detail,text}],policy);
+  const body='甲公司招聘普工。\n工作地址\n德州齐河县甲公司';
+  assert.equal(verify(body).status,'pool');
+  assert.equal(verify(body).priority_json.score,75);
+  const missing=verify('404 页面不存在');
+  assert.equal(missing.status,'review');
+  assert.equal(missing.priority_json.score,75);
+  assert.match(missing.review_json.reasons.join(),/已失效/);
+  assert.equal(verify('政府采购公告\n'+body).review_json.blocked,true);
+  assert.equal(verify('甲公司2024年扩产。',{excerpt:'甲公司2024年扩产。',summary:'2024年扩产'}).review_json.blocked,true);
+  assert.equal(verify('实体厂家招聘包装工20人',{company:'实体厂家'}).review_json.blocked,true);
+  assert.equal(verify(body,{confidence:'0.65'}).status,'review');
+  assert.equal(verify(body,{intermediary:1}).status,'review');
+});
+
+test('相同岗位标题不累加，不同车间的同类岗位各算一次，联系占位符不影响直招核验',async()=>{
+  const {hiringFacts}=await import('../src/crm/hiring.js');
+  const {demandRegion}=await import('../src/crm/priority.js');
+  assert.equal(hiringFacts('甲公司本月入职叉车6名\n招工说明\n这几天入职叉车6名，车间辅助工150名').exact,156);
+  assert.equal(hiringFacts('甲公司招聘一车间操作工：6人、二车间操作工：6人').exact,12);
+  assert.equal(demandRegion({region:'滨州',excerpt:'公司地址：滨州惠民县'}, '工作地点：德州齐河县'), '德州齐河县');
+  const text='甲公司招聘普工若干人';
+  const lead=screen(text,{summary:text,excerpt:text,phone:'待补全',wechat:'聊一聊',confidence:0.8}).leads[0];
+  assert.equal(shouldAutoPublish(checkLeadEvidence(lead,text)),true);
+  assert.equal(shouldAutoPublish(checkLeadEvidence({...lead,phone:'13812345678',phone_key:'13812345678'},text+'\n乙公司直招 13812345678')),false);
+});
+
+test('多行岗位表可重建同一单位摘录，另一来源有委托关系仍拦截',async()=>{
+  const {reassessLead}=await import('../src/crm/recheck.js');
+  const policy=channelPolicy('近5天内发布。明确标注发布日期。','2026-12-22');
+  const lead={id:7,company:'甲公司',summary:'招聘氩弧焊工10人',region:'河北省',excerpt:'旧排版',source_url:detail,published_at:'2026-12-21',confidence:0.85};
+  const text='招聘职位详情\n氩弧焊工\n公司名称：甲公司\n职位性质：全职\n工作地点：沧州市\n学历：中专\n月薪：面议\n人数：10人\n经验：三年\n性别：不限\n岗位职责\n焊接小件\n由公司老师傅带教。';
+  const pages=[{id:7,url:detail,text}];
+  const fresh=reassessLead(lead,pages,policy);
+  assert.equal(fresh.status,'pool');
+  assert.equal(fresh.priority_json.score,75);
+  assert.ok(text.includes(fresh.excerpt));
+  const url=detail+'?copy=2';
+  lead.pages=[{url}];
+  assert.throws(()=>reassessLead(lead,pages,policy),/缺少待审来源/);
+  pages.push({id:7,url,text:'甲公司招聘氩弧焊工10人，已委托乙人力资源有限公司负责招聘。'});
+  assert.equal(reassessLead(lead,pages,policy).review_json.blocked,true);
 });

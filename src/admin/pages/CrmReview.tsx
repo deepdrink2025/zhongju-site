@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { OpportunityFilter, OpportunityTag, PriorityDetails, SourceCount, SourceLinks } from '../crm/Opportunity';
+import { OpportunityFilter, OpportunityTag, PriorityDetails, SourceCount, SourceLinks, ReviewReasons } from '../crm/Opportunity';
 import { useLeadPage } from '../crm/useLeadPage';
 import { crmApi } from '../api';
 import CrmNav from '../crm/CrmNav';
@@ -34,15 +34,16 @@ export default function CrmReview() {
               <div>
                 <h2 className="font-semibold text-slate-900">{lead.company}<OpportunityTag lead={lead} /></h2>
                 <PriorityDetails lead={lead} />
+                <ReviewReasons lead={lead} />
                 <p className="mt-1 text-sm text-slate-600">{lead.summary}</p>
                 <p className="mt-1 text-xs text-slate-400">
-                  置信度 {lead.confidence ?? '—'} · {lead.source_name}<SourceCount lead={lead} /> · {lead.phone || '无电话'}
+                  置信度 {lead.confidence ?? '—'} · {lead.source_name}<SourceCount lead={lead} />{lead.phone ? ' · ' + lead.phone : ''}
                 </p>
                 {lead.excerpt && <p className="mt-2 text-sm text-slate-500">{lead.excerpt}</p>}
                 <SourceLinks lead={lead} />
               </div>
               <div className="flex gap-2">
-                <button className="btn-primary" onClick={() => act(lead.id, 'publish')}>
+                <button className="btn-primary disabled:cursor-not-allowed disabled:opacity-50" disabled={lead.review?.blocked} onClick={() => act(lead.id, 'publish')}>
                   发布到共域
                 </button>
                 <button className="btn-plain" onClick={() => act(lead.id, 'discard')}>

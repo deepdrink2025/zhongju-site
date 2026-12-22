@@ -124,7 +124,7 @@ function isAgent(body, company) {
 }
 
 // 数字要指向本次用工。公司现有人数、工资、日期和产品产能不能单独证明招聘规模。
-const EXPANSION = /扩产|扩能|增资扩建|新增产能|产能扩建|扩建(?:新?厂|车间|生产线|产线|项目)|扩大(?:生产|产能|经营|业务|规模)|(?:业务|生产|产能|规模)(?:扩张|扩展|扩大|扩充)|扩展(?:业务|生产规模)|(?:新增|新建|增设|新上|扩增|新开|引进)(?:了)?[一二三四五六七八九两十百\d]*条?(?:自动化|智能|全自动|智能化)?(?:生产|产|装配|加工|制造|流水)线|(?:新厂|工厂|车间|厂区|项目|基地|产线|生产线|公司).{0,24}(?:正式|即将|建成|试)?投产|正式投产|建成投产|试投产|(?:新厂|新建.{0,10}生产线|二期项目).{0,12}(?:投运|投用|投产|试生产)/;
+const EXPANSION = /(?:本公司|我公司|公司|企业)(?:因|正在)?扩建(?:[,，。]|现招)|扩产|扩能|增资扩建|新增产能|产能扩建|扩建(?:新?厂|车间|生产线|产线|项目)|扩大(?:生产|产能|经营|业务|规模)|(?:业务|生产|产能|规模)(?:扩张|扩展|扩大|扩充)|扩展(?:业务|生产规模)|(?:新增|新建|增设|新上|扩增|新开|引进)(?:了)?[一二三四五六七八九两十百\d]*条?(?:自动化|智能|全自动|智能化)?(?:生产|产|装配|加工|制造|流水)线|(?:新厂|工厂|车间|厂区|项目|基地|产线|生产线|公司).{0,24}(?:正式|即将|建成|试)?投产|正式投产|建成投产|试投产|(?:新厂|新建.{0,10}生产线|二期项目).{0,12}(?:投运|投用|投产|试生产)/;
 const JOB_COUNT = /(?:招聘|招工|需求)人数[:为]?(?:\d{1,5}|若干|不限)/g;
 
 export function expansionSignal(raw, published = '') {
@@ -142,12 +142,25 @@ export function employmentSignal(raw) {
   return kind === 'large' ? '批量直招' : kind === 'unknown' ? '企业直招' : '';
 }
 
+export const articleText = text => String(text || '').split(/\n\s*[#*\- ]*(?:相关推荐|可能感兴趣的职位|投递了该职位的人还查看|热门职位|相关公告|相关阅读|上一篇|下一篇|(?:该公司|本公司|公司)?其他(?:职位|岗位)|相似(?:职位|岗位)|推荐职位|猜你喜欢|城市招聘|分享职位海报)(?=[:：\s*（(]|$)/, 1)[0];
+
+export function genericCompany(company) {
+  return /^(?:某|某某|本地|当地|附近|实体|一家|大型|知名|某大型)?(?:厂家|工厂|企业|公司|用人单位|招聘单位|制造厂|加工厂|物流公司|食品厂|电子厂)$/.test(company);
+}
+
+export function directHiring(text, facts, partner = false) {
+  if (!facts || facts.kind === 'none') return false;
+  const body = compact(text);
+  if (partner && !/直招|招聘(?:普工|员工|工人|操作工|人数)|招聘岗位|职位描述/.test(body)) return false;
+  return /直招|招工|诚聘|急聘|急招|招聘(?!外包服务|服务商|代理|平台|网站|服务采购)|招收|招录|招(?:\d+|若干|普工|操作工|装卸|分拣)|职位描述|岗位职责|职位性质|职位类别|用工缺口/.test(body);
+}
+
 const OTHER_EMPLOYER = /公司|集团|学校|医院|合作社|事务所|研究院|[\u4e00-\u9fa5]{2,}(?:食品厂|加工厂|制造厂|机械厂|电子厂|服装厂|包装厂)|其他职位|相似职位/;
 
 function containsOtherEmployer(text, company) {
   const rest = compact(text.normalize('NFKC')
     .replace(/(?<![\p{L}\d])公司(?:直招|地址|介绍|名称|信息|简介|规模|福利|详情|主页|环境|性质|认证|相册|位置|概况|电话)/gu, ''))
-    .replaceAll(company, '').replace(/本公司|我公司/g, '');
+    .replaceAll(company, '').replace(/本公司|我公司|由公司(?=老师傅|统一安排|提供)/g, '');
   return OTHER_EMPLOYER.test(rest);
 }
 
@@ -189,11 +202,11 @@ function companyDemand(article, company, excerpt, published) {
   const at = page.indexOf(company);
   if (at < 0) return {};
   const counts = [...page.matchAll(JOB_COUNT)];
-  const own = sections.join('。');
+  const own = [...new Set(sections)].join('。');
   const single = !containsOtherEmployer(article, company);
   const signed = signedJob(article, company);
-  const evidence = signed ? compact(article.split(/\n[ \t#*\-]*(?:公司|企业)(?:介绍|简介|概况)/, 1)[0])
-    : single ? page : own;
+  const evidence = signed ? article.split(/\n[ \t#*\-]*(?:公司|企业)(?:介绍|简介|概况)/, 1)[0]
+    : single ? article : own;
   const table = single && hiringTableFacts(article);
   const facts = table || hiringFacts(evidence);
   const expansion = expansionSignal(own, published);
@@ -227,16 +240,19 @@ const INTERMEDIARY = /(?:中介|职介|劳务中介|人力资源机构|招聘代
 
 /** 只认本次详情正文。模型字段可触发降权或否决，不能替代正文证据。 */
 export function classifyOpportunity(lead, { text, title = '', date }) {
-  const article = text.split(/\n\s*[#*\- ]*(?:相关推荐|相关公告|相关阅读|上一篇|下一篇|(?:该公司|本公司|公司)?其他(?:职位|岗位)|相似(?:职位|岗位)|推荐职位|猜你喜欢)(?=[:：\s*（(]|$)/, 1)[0];
+  const article = articleText(text);
   if (directorySource(lead.source_url_key, article, title)) {
     return { reason: '来源是列表页或搜索页，缺少公告详情页' };
   }
   const body = compact(article);
+  if (/(?:该职位|本岗位|职位)?已(?:暂停招聘|停止招聘|招满|下线|过期|结束招聘)|(?:招聘|职位|岗位)(?:已截止|已结束|已关闭|已下架)/.test(body)) {
+    return { reason: '职位已暂停招聘、关闭或过期' };
+  }
   const company = compact(lead.company);
   const key = normalizeCompany(company);
   const normalizedBody = normalizeCompany(body);
   if (!key || !normalizedBody.includes(key)) return { reason: '来源正文中没有该需求单位' };
-  if (/^(?:某|某某|本地|当地|附近|实体|一家|大型|知名|某大型)?(?:厂家|工厂|企业|公司|用人单位|招聘单位|制造厂|加工厂|物流公司|食品厂|电子厂)$/.test(company)) {
+  if (genericCompany(company)) {
     return { reason: '单位仅为泛称，未提供可识别的企业名称' };
   }
   if (isAgent(normalizedBody, key)) return { reason: '提交的单位是代理机构' };
@@ -260,13 +276,13 @@ export function classifyOpportunity(lead, { text, title = '', date }) {
   const cooperation = parts.some(seeksProvider);
   const published = date || lead.published_at;
   const demand = companyDemand(article, company, lead.excerpt, published);
-  const { facts, expansion, evidence, structured, ambiguous } = demand;
+  const { facts, expansion, evidence, ambiguous } = demand;
   if (!cooperation && !expansion && facts?.kind === 'unknown' &&
       /公开采购|招标|征集.{0,12}服务商|采购派遣|外包服务商/.test(lead.summary)) {
     return { reason: '招聘原文无法证实所述的服务采购需求' };
   }
   if (!cooperation && !expansion && facts?.kind === 'small') return { reason: smallReason(facts) };
-  if (!cooperation && !expansion && facts?.kind === 'unknown' && /(?:合计|共计|总计|共招(?:聘)?)[约为:]?[1-9][人名位](?!以上|左右)/.test(compact(lead.summary))
+  if (!cooperation && !expansion && facts?.kind !== 'large' && /(?:合计|共计|总计|共招(?:聘)?)[约为:]?[1-9][人名位](?!以上|左右)/.test(compact(lead.summary))
       && hiringFacts(lead.summary).kind === 'small') {
     return { reason: '摘要写明合计少于10人，原文无法核实该合计' };
   }
@@ -274,10 +290,18 @@ export function classifyOpportunity(lead, { text, title = '', date }) {
     return { reason: '仅提到往年扩产投产，未找到当前需求' };
   }
   if (!cooperation && !evidence) return { reason: ambiguous ? '无法核实招聘人数所属的企业或岗位' : '正文缺少该企业的招聘、合作或扩产投产证据' };
-  const unknown = facts?.kind === 'unknown';
-  const review = !cooperation && (structured || unknown || facts?.kind === 'small');
+  const direct = directHiring(evidence || '', facts, cooperation);
+  const reasons = [];
+  const summaryFacts = hiringFacts(lead.summary || '');
+  if (facts?.label === '人数表述冲突' || (direct && (
+    (facts?.kind === 'large' && (summaryFacts.kind === 'small' || /(?:人数|数量)(?:暂?未披露|未注明|不详|未知)/.test(lead.summary))) ||
+    (facts?.kind === 'unknown' && ['small','large'].includes(summaryFacts.kind)) ||
+    (facts?.exact && summaryFacts.exact && facts.exact !== summaryFacts.exact)
+  ))) reasons.push('招聘人数存在冲突，请核对人数栏、岗位明细与摘要');
+  if (!cooperation && !expansion && !direct) reasons.push('未核实企业直接招聘的岗位或用工需求');
+  if (!cooperation && !expansion && /(?:第三方代发|中介|代招|代理招聘)/.test(body) && !intermediary) reasons.push('招聘发布方与用工单位的关系待核实');
   return {
-    intermediary, ...(review ? { needs_review: true } : {}),
-    proof: { facts, expansion: Boolean(expansion), cooperation, text: evidence || parts.find(seeksProvider) || '' },
+    intermediary, ...(reasons.length ? { needs_review: true, review_reasons: reasons } : {}),
+    proof: { facts, direct, expansion: Boolean(expansion), cooperation, text: evidence || parts.find(seeksProvider) || '' },
   };
 }

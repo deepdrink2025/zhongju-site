@@ -5,7 +5,7 @@ const reusable = new Set(['已确定承办方', '同行广告', '列表或搜索
 
 // 只记指纹和经校验的判断。更新核对规则时变更版本，历史无指纹记录必须重审。
 export function reviewIndex({ prompt, model, previous }) {
-  const scope = fingerprint(['crm-review-v3', prompt, model]);
+  const scope = fingerprint(['crm-review-v4', prompt, model]);
   const seen = new Map();
   return page => {
     const body = page.text.replace(/[ \t]+/g, ' ').trim();

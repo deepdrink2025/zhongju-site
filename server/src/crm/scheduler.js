@@ -1,7 +1,7 @@
 /** API 只提交任务。定时触发、消费和清扫均在 worker 中运行。 */
 import { withTransaction } from '../activities/access.js';
 import { aiConfig, chat } from '../activities/ai.js';
-import { shouldAutoPublish } from './fetch.js';
+import { reviewReasons, shouldAutoPublish } from './fetch.js';
 import { recordSource } from './sources.js';
 import { duplicateDemand, lockCompany, sweepExpired } from './leads.js';
 import { optimizeRetrievePrompt, retrievalDeps, runRetrieval } from './retrieve.js';
@@ -93,15 +93,16 @@ async function saveLead(db, lead, profile, seen) {
     }
   } else {
     const publish = shouldAutoPublish(lead);
+    const review = publish ? null : JSON.stringify({ reasons: reviewReasons(lead), checked_at: new Date().toISOString() });
     const [ins] = await db.query(
       `INSERT INTO crm_leads
        (company, company_key, summary, region, demand_type, contact_name, phone, phone_key, wechat, source_type,
-        source_name, source_url, source_url_key, excerpt, confidence, published_at, status, intermediary, priority_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ai', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        source_name, source_url, source_url_key, excerpt, confidence, published_at, status, intermediary, priority_json, review_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ai', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [lead.company, lead.company_key, lead.summary, lead.region || profile.region, lead.demand_type,
         lead.contact_name, lead.phone, lead.phone_key, lead.wechat, profile.name, lead.source_url,
         lead.source_url_key, lead.excerpt, lead.confidence, lead.published_at, publish ? 'pool' : 'review',
-        lead.intermediary ? 1 : 0, JSON.stringify(lead.priority)]);
+        lead.intermediary ? 1 : 0, JSON.stringify(lead.priority), review]);
     id = ins.insertId;
     outcome = publish ? 'inserted' : 'review_count';
   }

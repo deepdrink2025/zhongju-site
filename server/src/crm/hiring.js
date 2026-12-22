@@ -1,9 +1,9 @@
 // 招聘证据按同一企业、本次公告归集。未知人数与明确少于十人必须分开。
 const NUM = '(?:\\d{1,5}|[一二三四五六七八九两十百千]+)';
 const COUNT = new RegExp('(?<![\\d.])(' + NUM + ')(?:[人名]?(?:至|到|[-—–~～])(' + NUM + '))?(余|多|左右|以上|以下|以内|\\+)?(?:人(?!民币|次|工(?!作)|力|浏览|投递|报名)|名|位)(以上|以下|以内|左右)?', 'g');
-const RECRUIT = /直招|招工|急招|招聘(?!服务|代理|外包|单位|网站|平台|机构)|诚聘|急聘|招收|诚招|招募(?=员工|客服|工人|普工|操作工|装卸|分拣)|缺工|招用|用工缺口|招录|需招|招聘人数|需求人数|招(?=\d|[一二三四五六七八九十百两]|[普技]|操作|分拣|装卸|司机|仓管)/;
-const POSITION = /(?:工|员|岗|师|司机|客服|经理|主管|会计|专员|技师|技工|保安|保洁|岗位|人数|名额|缺口|质检|学徒|包装|分拣|装卸|合计|共|需求|招聘|招)[:(,]*$/;
-const EXCLUDE = /员工总数|人员规模|员工规模|现有|已有|从业|在岗|在职|公司规模|企业规模|带动就业|已招满|已招录|已招聘|职工总数|覆盖|历史|累计|服务客户|服务人数|投递|浏览|报名人数|关注|团队规模|联系人|面试人数/;
+const RECRUIT = /直招|招工|急招|招聘(?!服务|代理|外包(?!岗位)|单位|网站|平台|机构)|诚聘|急聘|招收|诚招|招募(?=员工|客服|工人|普工|操作工|装卸|分拣)|缺工|招用|用工缺口|招录|需招|招聘人数|需求人数|招(?=\d|[一二三四五六七八九十百两]|[普技]|操作|分拣|装卸|司机|仓管)/;
+const POSITION = /(?:工|员|岗|师|司机|叉车|客服|经理|主管|会计|专员|技师|技工|保安|保洁|岗位|人数|名额|缺口|质检|学徒|包装|分拣|装卸|合计|共|需求|招聘|招)[:(,]*$/;
+const EXCLUDE = /已投简历|投简历|员工人数|职工人数|员工总数|人员规模|员工规模|现有|已有|从业|在岗|在职|公司规模|企业规模|带动就业|已招满|已招录|已招聘|职工总数|覆盖|历史|累计|服务客户|服务人数|投递|浏览|报名人数|关注|团队规模|联系人|面试人数/;
 const UNBOUNDED = /(?:招工|招聘|直招|诚聘|急招|需求人数|工|员|岗|师|人数|司机|客服)[^,。;]{0,10}(?:若干|多名|多人|数名|数人)|(?:招聘|招工|需求)?人数:?不限|不限人数/;
 
 function number(value) {
@@ -20,12 +20,16 @@ function number(value) {
 }
 
 export function hiringFacts(raw) {
+  // 人数标签与企业规模常在相邻栏目，先保留版面分隔再解析明确的岗位人数。
   const text = raw.normalize('NFKC')
+    .replace(/(?:员工人数|人员规模|员工规模|单位规模|企业规模|公司规模|员工总数|职工人数|职工总数|已有|已投简历|已投递|已申请|浏览人数|在职人数|简历投递|民营(?:企业)?|国企|私营|合资|外商独资|上市公司|股份制企业)[\s|:·-]*(?:约|为)?\s*\d{1,6}(?:\s*[-—–~～至到]\s*\d{1,6})?\s*(?:多|余|以上|以下)?人(?:以上|以下)?/g, '。')
+    .replace(/(?:^|\n)[ \t|*#-]*(?:20-99|50-99|100-499|100-299|300-499|500-999|1000-9999|10000以上)人[ \t|]*($|\n)/g,
+      (match, end, at, full) => /(?:招聘|招工|需求)?人数\s*[:：]?\s*$/.test(full.slice(0, at)) ? match : '。' + end)
     .replace(/((?:招聘|需求|招工)人数\s*[:为]?\s*\d{1,4})(?=\s*(?:$|[\n。,;]|工作经验|学历要求|工作地点|月薪))/g, '$1人')
     .replace(/[\s\u200b-\u200d\ufeff|*#]/g, '')
     .replace(/(?:暂停|停止|取消|暂无|不再|已经|已)(?:公开)?(?:招聘|招工|招录|直招)[^。;]{0,30}/g, '。');
   const at = text.search(RECRUIT);
-  const posted = /(?:职位描述|岗位职责|招聘职位|招聘岗位|职位类别)/.test(text) && /工作地点|薪资|学历要求|工作经验|投递简历|月薪|岗位要求/.test(text);
+  const posted = /(?:职位描述|岗位职责|招聘职位|招聘岗位|职位类别|职位性质|职位详情)/.test(text) && /工作地点|工作地址|薪资|学历要求|工作经验|投递简历|月薪|岗位要求/.test(text);
   if (at < 0 && !posted) return { kind: 'none' };
   const posting = text;
   let low = 0, high = 0, total;
@@ -40,7 +44,9 @@ export function hiringFacts(raw) {
     if (/^(?:已经|已)?(?:投递|报名|浏览|关注|查看|应聘)/.test(posting.slice(m.index + m[0].length))) continue;
     if (EXCLUDE.test(before) || (!RECRUIT.test(before) && !POSITION.test(before))) continue;
     if (m.index < at && !POSITION.test(before)) continue;
+    if (m[2] && !POSITION.test(before) && !/(?:招工|急聘|直招|急招|诚聘|招收|招募|需招|招)[:(为]?$/.test(before)) continue;
     if (m[2] && /(?:民营|国企|私营|外商独资|合资|上市公司|股份制企业|企业性质)[:(]*$/.test(before)) continue;
+    if (/(?:发布时间|职位数量|公司人数|浏览量|申请人数|已投简历|关注人数|应聘人数)[:(]*$/.test(before)) continue;
     if (/(?:年龄|年薪|年限|经验|学历|工资|月薪|公司|集团|企业|规模|团队|员工共|在册|人数达)[：:]?$/.test(before)) continue;
     if (/(?:招聘|招工|直招|急聘)[^,;。]{0,12}(?:公司|集团|有限公司|物流|科技|制造)$/.test(before) && m[2]) continue;
     const qualifier = m[3] || m[4] || '';
@@ -60,7 +66,8 @@ export function hiringFacts(raw) {
       fields.push({ min, max });
       continue;
     }
-    const key = before.replace(/^.*?(?:招聘|直招|招工|急招|诚聘)/, '') + m[0];
+    const role = before.replace(/[:(]+$/, '').replace(/^.*(?:招聘|直招|招工|急招|诚聘|入职|岗位:|职位:)/, '');
+    const key = role + m[0];
     if (seen.has(key)) continue;
     seen.add(key);
     low += min;
@@ -79,7 +86,7 @@ export function hiringFacts(raw) {
     high = total.max;
     uncertain = false;
   }
-  if (low >= 10) return { kind: 'large', min: low };
+  if (low >= 10) return { kind: 'large', min: low, ...(low === high && !uncertain ? { exact: low } : {}) };
   if ((seen.size || fields.length || total) && !uncertain && high < 10) {
     return { kind: 'small', label: (low === high ? String(high) : low + '–' + high) + '人' };
   }
@@ -115,6 +122,6 @@ export function hiringTableFacts(article) {
     sum += Number(m[1]);
   }
   if (!found) return;
-  if (sum >= 10) return { kind: 'large', min: sum };
+  if (sum >= 10) return { kind: 'large', min: sum, ...(!uncertain ? { exact: sum } : {}) };
   return uncertain ? { kind: 'unknown', label: '部分岗位人数待核实' } : { kind: 'small', label: sum + '人' };
 }

@@ -7,7 +7,7 @@ import { DEFAULT_CONFIDENCE_THRESHOLD, assertPublicHost, checkLeadEvidence, fetc
 import { OPPORTUNITY_RULES, classifyOpportunity } from './opportunity.js';
 import { CHANNEL_GUIDE, SEARCH_DEPTH, channelPolicy, channelQuery, inspectSource, publishedDay, rankSearchResults, searchOptions } from './channels.js';
 import { cacheReview } from './review.js';
-import { leadPriority } from './priority.js';
+import { leadPriority, demandRegion } from './priority.js';
 import { BATCH_LIMITS, collectBatches } from './batches.js';
 import { candidateItem, candidateReport } from './candidates.js';
 import { normalizeCompany } from './rules.js';
@@ -192,7 +192,7 @@ function splitLocation(lead, text) {
   const body = normalizeCompany(text);
   const key = normalizeCompany(match[1]);
   if (body.includes(lead.company_key) || !body.includes(key) || !body.includes(normalizeCompany(match[2]))) return lead;
-  return { ...lead, company: match[1], company_key: key, region: lead.region || match[2], needs_review: true };
+  return { ...lead, company: match[1], company_key: key, region: lead.region || match[2], needs_review: true, review_reasons: ['从单位名称中拆出了园区或门店地址，需核对主体'] };
 }
 
 /** @param {Map<string, {text: string, title?: string}>} opened 本次核对过的页面，按最终 URL 索引。 */
@@ -247,7 +247,9 @@ export function acceptRetrievedLeads(rows, opened, policy, onReject) {
       continue;
     }
     const { proof, ...flags } = decision;
-    const accepted = { ...lead, ...flags, source_site: page.media };
+    const accepted = { ...lead, ...flags, source_site: page.media,
+      region: demandRegion(lead, proof.text),
+      review_reasons: [...(lead.review_reasons || []), ...(flags.review_reasons || [])] };
     // 核对前合并的转载也保留原链接。不同标题、渠道仍需逐页通过硬性规则。
     for (const copy of opened.values()) {
       if (copy.copyOf !== lead.source_url_key || !copy.url || copy.url.length > 500) continue;
