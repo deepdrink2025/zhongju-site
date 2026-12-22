@@ -776,11 +776,11 @@ test('优先近期征集，保留招聘网站上的对外合作，避免把职�
     { url: 'https://www.zhaopin.com/4', title: '甲公司生产外包供应商招募', publish_date: '2026-12-20' },
   ];
   const picks = rankSearchResults(rows, channelPolicy('近5天', '2026-12-21'));
-  assert.deepEqual(picks.map(p => p.row), [rows[5], rows[4], rows[3]]);
-  assert.ok(picks.every(p => p.signal === '征集'));
+  assert.deepEqual(picks.filter(p => p.signal === '征集').map(p => p.row), [rows[5], rows[4], rows[3]]);
+  assert.ok(!picks.some(p => p.row === rows[2]));
 });
 
-test('搜索考察前 40 条并压缩为 6 条，后排企业征集优先，摘要没有资格代替正文', async () => {
+test('搜索请求50条，全部入选参与排序，后排企业征集优先，摘要没有资格代替正文', async () => {
   const rows = Array.from({ length: 40 }, (_, i) => ({
     url: 'https://local.example.com/' + i, title: i < 8 ? '普工招聘 月薪五千' : '工厂动态',
   }));
@@ -791,7 +791,7 @@ test('搜索考察前 40 条并压缩为 6 条，后排企业征集优先，摘�
     today: '2026-12-21',
     lookup: async () => [{ address: '8.8.8.8' }],
     async search(query, count) {
-      assert.equal(count, 40);
+      assert.equal(count, 50);
       assert.equal(query, '济南 生产外包');
       return { results: rows.slice(0, count) };
     },
@@ -800,11 +800,11 @@ test('搜索考察前 40 条并压缩为 6 条，后排企业征集优先，摘�
       if (turn === 1) return { toolCalls: [{ id: '1', name: 'search_web', arguments: { query: '济南 生产外包' } }] };
       if (turn === 2) {
         const { results } = JSON.parse(messages.at(-1).content);
-        assert.equal(results.length, 6);
+        assert.equal(results.length, 40);
         assert.equal(results[0].signal, '征集');
         assert.match(results[0].snippet, /现征集生产外包服务商/);
         assert.ok(results.some(r => r.site === 'industry.example.org'));
-        assert.ok(!results.some(r => r.title.includes('普工招聘')));
+        assert.ok(results.some(r => r.title.includes('普工招聘')));
         return { toolCalls: [{ id: '2', name: 'open_page', arguments: { url: results[0].ref } }] };
       }
       assert.equal(JSON.parse(messages.at(-1).content).url, detail);
@@ -814,7 +814,7 @@ test('搜索考察前 40 条并压缩为 6 条，后排企业征集优先，摘�
   assert.equal(result.failed, undefined, result.reason);
   assert.equal(result.filtered, 1);
   assert.deepEqual(result.leads, []);
-  assert.match(result.briefing, /40 个去重链接，初筛选出 6 个供核对，其中 1 个含征集信号/);
+  assert.match(result.briefing, /40 个去重链接，初筛选出 40 个供核对，其中 1 个含征集信号/);
 });
 
 test('首批只有招聘广告时提示换地区，预算紧张时直接汇总，避免无效开页', async () => {
@@ -1197,13 +1197,13 @@ const batchDeps = {
 };
 const resultJson = (body, tokens = 1000) => ({ content: JSON.stringify(body), tokens });
 
-test('低用量时按证据核对全部候选，每词最多12页，无固定45页截断且不重发历史页面', async () => {
+test('低用量时按证据核对全部候选，每词超过12页也可入选，无固定45页截断且不重发历史页面', async () => {
   const seen = new Set(), queries = [], batches = [];
   const result = await runRetrieval(batchProfile, {
     ...batchDeps,
     async search(query, count, options) {
       queries.push(query);
-      assert.equal(count, 40);
+      assert.equal(count, 50);
       assert.match(options.operators, /after:2026-12-15/);
       assert.match(options.operators, /-site:ccgp/);
       const n = queries.length;
@@ -1228,16 +1228,16 @@ test('低用量时按证据核对全部候选，每词最多12页，无固定45�
     },
   });
   assert.equal(result.failed, undefined, result.reason);
-  assert.deepEqual([queries.length, seen.size, result.fetched, result.candidates.shortlisted], [16,192,192,192]);
+  assert.deepEqual([queries.length, seen.size, result.fetched, result.candidates.shortlisted], [16,256,256,256]);
   assert.equal(new Set(batches[0].map(p => p.text)).size, 1);
   const { usage } = result.candidates;
-  assert.deepEqual([usage.plan.tokens, usage.review.tokens, usage.search.calls, usage.open.calls], [1000, 24000, 16, 192]);
+  assert.deepEqual([usage.plan.tokens, usage.review.tokens, usage.search.calls, usage.open.calls], [1000, 32000, 16, 256]);
   assert.ok(Object.values(usage).every(stage => stage.ms >= 0));
   assert.equal(usage.search.tokens, undefined);
-  assert.equal(batches.flat().filter(p => p.text.includes('外包')).length, 72);
-  assert.equal(result.candidates.items.filter(r => r.stage === 'model' && r.reason === '区域不符').length, 192);
+  assert.equal(batches.flat().filter(p => p.text.includes('外包')).length, 96);
+  assert.equal(result.candidates.items.filter(r => r.stage === 'model' && r.reason === '区域不符').length, 256);
   assert.equal(result.candidates.items.filter(r => r.stage === 'reserve').length, 0);
-  assert.equal(result.candidates.items.filter(r => r.stage === 'screen').length, 64);
+  assert.equal(result.candidates.items.filter(r => r.stage === 'screen').length, 0);
 });
 
 test('正文按实际用量提前收尾，预算不足的剩余候选标成未核对', async () => {
@@ -1416,7 +1416,7 @@ test('按每批实耗自动收缩核对页数，长正文优先保留预算，�
       ...batchDeps,
       async search(q) {
         return {results:Array.from({length:12},(_,i)=>({url:detail+'?id='+encodeURIComponent(q)+i,
-          title:'某厂用工',pageText:'甲公司招工20人。'+'文'.repeat(size),publish_date:'2026-12-20'}))};
+          title:'某厂用工',pageText:'甲公司招工20人。'+q+i+'文'.repeat(size),publish_date:'2026-12-20'}))};
       },
       async chat(messages,{maxTokens}) {
         if (!spent) {
@@ -1487,4 +1487,100 @@ test('同一来源同日扩产报道的长短摘录合并，项目、日期、�
     {excerpt:shorter.excerpt.replace('电子材料','塑料制品')}, {excerpt:shorter.excerpt.replace('7月','9月')},
     {excerpt:shorter.excerpt.split('……').reverse().join('……')}, {excerpt:'项目计划于2027年7月投产。'},
   ]) assert.equal(duplicateDemand([original], {...shorter, ...patch}), undefined);
+});
+
+test('企业直招只按本次明确人数排除，招聘规模范围跨十、未知和未披露只待审', () => {
+  const evaluate = text => screen(text, { summary:'招聘操作工', excerpt:text, confidence:1 });
+  for (const text of [
+    '甲公司招聘操作工5人', '甲公司招聘人数不足10人', '甲公司招聘装卸工，5人',
+    '甲公司现有员工500人 现招聘3名分拣员', '甲公司招5人 5人已报名', '甲公司急聘1-5名', '甲公司招九人', '甲公司招聘人数：9',
+    '甲公司招聘操作工9人 工作经验不限', '甲公司招聘5名包装工。招聘人数：5人',
+    '甲公司员工规模500人。招聘操作工2人。', '甲公司招聘人数 3人。已有100人投递简历。',
+    '甲公司招聘包装工5名，质检员4名，合计9名。',
+  ]) {
+    const r = evaluate(text);
+    assert.equal(r.leads.length, 0, text);
+    assert.match(r.rejected[0], /明确少于10人/, text);
+  }
+  for (const text of [
+    '甲公司招聘操作工', '甲公司招工若干人', '甲公司诚聘包装工5-15人', '甲公司招聘人数不限',
+    '甲公司招聘分拣员，现有员工300-499人。', '甲公司招聘装卸工，已有200人投递。',
+    '甲公司招聘操作工5人，另招包装工若干人。',
+  ]) {
+    const lead = evaluate(text).leads[0];
+    assert.equal(lead?.needs_review, true, text);
+    assert.equal(shouldAutoPublish(lead), false, text);
+    assert.ok(!lead.priority.factors.some(f=>f.label.includes('至少')), text);
+  }
+  for (const text of ['甲公司招20人', '甲公司招聘10-50人', '甲公司招聘包装工6人、操作工5人', '甲公司诚聘包装工十名']) {
+    assert.ok(evaluate(text).leads[0]?.priority.factors.some(f=>f.label==='招聘至少10人'), text);
+  }
+  assert.equal(evaluate('甲公司扩产，招聘操作工2人').leads[0]?.priority.factors.some(f=>f.label.includes('扩产')),true);
+  assert.equal(evaluate('甲公司员工300人，月薪5000元。').leads.length, 0);
+  assert.equal(evaluate('甲公司现招分拣员，已交由乙劳务公司负责招聘。').leads.length, 0);
+  assert.equal(screen('乙劳务公司招20人', {company:'乙劳务公司',summary:'招聘工人'}).leads.length,0);
+});
+
+test('初筛保留人数不明的招聘，按预计价值排序，模型无法更改服务端评分', async () => {
+  const policy = channelPolicy(batchProfile.retrieve_prompt, batchDeps.today);
+  const rows = ['甲公司招工1至3人','甲公司招聘人数不限','德州甲食品有限公司招聘操作工60人','德州甲食品有限公司招聘操作工8人，公司规模500人']
+    .map((pageText,i)=>({pageText,title:'食品招聘',url:detail+'?p='+i,publish_date:'2026-12-20'}));
+  const reasons=[];
+  const ranked = rankSearchResults(rows,policy,(_,reason)=>reasons.push(reason));
+  assert.deepEqual(ranked.map(r=>r.row),[rows[2],rows[1]]);
+  assert.deepEqual(reasons,['本次招聘1–3人，明确少于10人','本次招聘8人，明确少于10人']);
+  const excerpt='德州甲食品有限公司招聘操作工60人';
+  const fields={company:'德州甲食品有限公司', summary:'招聘操作工',excerpt, priority:{score:1}};
+  assert.equal(screen(excerpt, fields).leads[0].priority.score, 70);
+  assert.equal(screen('中介转发。'+excerpt, fields).leads[0].priority.score, 60);
+  assert.equal(screen(excerpt+'。已委托乙公司负责招聘。',fields).leads.length,0);
+  assert.equal(screen(excerpt,fields,'https://www.zhaopin.com/zhaopin/abcdef').leads.length,0);
+});
+
+test('核对前合并转载，跨次仅复用同规则未变化的正文，日期按上海时区展示', async () => {
+  const base = '德州甲食品有限公司招聘操作工若干名。' + '岗位要求身体健康。'.repeat(25);
+  const run = async (body, previous, profile = batchProfile) => {
+    let n=0;
+    return runRetrieval(profile,{
+      ...batchDeps, previousReviews: async () => new Map(Object.entries(previous || {})),
+      async search() {
+        return {results: [1,2].map(i=>({title:'岗位'+i,url:detail+'?n='+i,pageText:body,publish_date:'2026-12-15T16:00:00Z'}))};
+      },
+      async chat(messages) {
+        if (!n++) return resultJson({queries:['德州招聘']});
+        const input=JSON.parse(messages.at(-1).content);
+        assert.equal(input.length,1);
+        return resultJson({leads:[],discarded:[{ref:input[0].ref,reason:'区域不符'}]});
+      },
+    });
+  };
+  const first=await run(base);
+  assert.equal(first.failed,undefined,first.reason);
+  assert.deepEqual([first.candidates.checked,first.candidates.reused],[1,1]);
+  assert.equal(first.candidates.items[0].date,'2026-12-16');
+  assert.doesNotMatch(JSON.stringify(first.reviewCache),/岗位要求|example\.com/);
+  const cached=await run(base,first.reviewCache);
+  assert.equal(cached.candidates.checked,0);
+  assert.equal(cached.candidates.items.filter(i=>i.reason.includes('复用近期')).length,1);
+  assert.equal((await run(base+'新岗位',first.reviewCache)).candidates.checked,1);
+  assert.equal((await run(base,first.reviewCache,{retrieve_prompt:batchProfile.retrieve_prompt+'仅查河北'})).candidates.checked,1);
+});
+
+test('正文压缩保留关键证据，全文末尾的委托关系仍在入库前否决',async()=>{
+  const raw='德州甲食品有限公司招聘包装工50人。'+'岗位描述。'.repeat(1200)+'本次招聘已委托乙人力资源公司。';
+  let calls=0;
+  const result=await runRetrieval(batchProfile,{
+    ...batchDeps,
+    search:async()=>({results:[{url:detail,pageText:raw,publish_date:'2026-12-20'}]}),
+    async chat(messages){
+      if(!calls++)return resultJson({queries:['德州招聘']});
+      const [page]=JSON.parse(messages.at(-1).content);
+      assert.ok(page.text.length<=1400);
+      assert.match(page.text,/已委托/);
+      return resultJson({leads:[{ref:page.ref,company:'德州甲食品有限公司',summary:'直招50人'}]});
+    },
+  });
+  assert.equal(result.failed,undefined,result.reason);
+  assert.equal(result.leads.length,0);
+  assert.match(result.rejected[0],/承办/);
 });

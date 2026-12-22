@@ -27,6 +27,7 @@ import {
 } from './rules.js';
 import { DEFAULT_CONFIDENCE_THRESHOLD, packSourceBrief, readStoredSources, urlKey } from './fetch.js';
 import { DEFAULT_RETRIEVE_PROMPT, promptForRetrieval, resolveRetrievePrompt } from './retrieve.js';
+import { leadPriority } from './priority.js';
 import { assignLead, duplicateDemand, loadRules, lockCompany, lockOwner, logClaim, releaseIfExpired } from './leads.js';
 export { sweepExpired } from './leads.js';
 import { queuePrompt, runProfile } from './scheduler.js';
@@ -58,6 +59,7 @@ function presentLead(lead, user, ownerName) {
     summary: plain ? lead.summary : publicText(lead.summary, lead),
     region: plain ? lead.region : publicText(lead.region, lead),
     intermediary: Boolean(lead.intermediary),
+    priority: lead.priority_json || leadPriority(lead),
     demand_type: plain ? lead.demand_type : publicText(lead.demand_type, lead),
     contact_name: plain ? lead.contact_name : lead.contact_name ? `${String(lead.contact_name).slice(0, 1)}*` : '',
     phone: plain ? lead.phone : maskPhone(lead.phone),
@@ -839,7 +841,7 @@ export function createCrmRouter(pool) {
     await withTransaction(pool, async db => {
       await lockIdleProfile(db, id);
       await db.query(
-        'UPDATE crm_fetch_runs SET hidden_at=NOW(), briefing=NULL, error=NULL, candidate_details=NULL WHERE profile_id=? AND hidden_at IS NULL',
+        'UPDATE crm_fetch_runs SET hidden_at=NOW(), briefing=NULL, error=NULL, candidate_details=NULL, review_cache=NULL WHERE profile_id=? AND hidden_at IS NULL',
         [id]);
       await db.query('DELETE FROM crm_profiles WHERE id = ?', [id]);
     });
@@ -897,7 +899,7 @@ export function createCrmRouter(pool) {
     const id = int(req.params.id);
     if (!id) throw err(404, '任务不存在');
     const [result] = await pool.query(
-      `UPDATE crm_fetch_runs SET hidden_at=NOW(), briefing=NULL, error=NULL, candidate_details=NULL
+      `UPDATE crm_fetch_runs SET hidden_at=NOW(), briefing=NULL, error=NULL, candidate_details=NULL, review_cache=NULL
        WHERE id=? AND profile_id > 0 AND hidden_at IS NULL AND status IN ('done','failed')`,
       [id]
     );

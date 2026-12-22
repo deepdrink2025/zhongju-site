@@ -17,7 +17,14 @@ export const CRM_STATUS: Record<string, string> = {
   signed: '已签订合同',
 };
 
+export type OpportunityPriority = {
+  score: number;
+  factors: { label: string; points: number }[];
+  estimated?: boolean;
+};
+
 export interface CrmLead {
+  priority?: OpportunityPriority;
   id: number;
   company: string;
   summary: string;

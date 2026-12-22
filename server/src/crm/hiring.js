@@ -1,0 +1,90 @@
+// 招聘证据按同一企业、本次公告归集。未知人数与明确少于十人必须分开。
+const NUM = '(?:\\d{1,5}|[一二三四五六七八九两十百千]+)';
+const COUNT = new RegExp('(?<![\\d.])(' + NUM + ')(?:[人名]?(?:至|到|[-—–~～])(' + NUM + '))?(余|多|左右|以上|以下|以内|\\+)?(?:人(?!民币|次|工(?!作)|力|浏览|投递|报名)|名|位)(以上|以下|以内|左右)?', 'g');
+const RECRUIT = /直招|招工|急招|招聘(?!服务|代理|外包|单位|网站|平台|机构)|诚聘|急聘|招收|诚招|招募(?=员工|客服|工人|普工|操作工|装卸|分拣)|缺工|招用|用工缺口|招录|需招|招聘人数|需求人数|招(?=\d|[一二三四五六七八九十百两]|[普技]|操作|分拣|装卸|司机|仓管)/;
+const POSITION = /(?:工|员|岗|师|司机|客服|经理|主管|会计|专员|技师|技工|保安|保洁|岗位|人数|名额|缺口|质检|学徒|包装|分拣|装卸|合计|共|需求|招聘|招)[:(,]*$/;
+const EXCLUDE = /员工总数|现有|已有|从业|在岗|在职|公司规模|企业规模|带动就业|已招满|已招录|已招聘|职工总数|覆盖|历史|累计|服务客户|服务人数|投递|浏览|报名人数|关注|团队规模|联系人|面试人数/;
+const UNBOUNDED = /(?:招工|招聘|直招|诚聘|急招|需求人数|工|员|岗|师|人数|司机|客服)[^,。;]{0,10}(?:若干|多名|多人|数名|数人)|(?:招聘|招工|需求)?人数:?不限|不限人数/;
+
+function number(value) {
+  if (/^\d+$/.test(value)) return Number(value);
+  let n = 0, next = 0;
+  for (const c of value.replaceAll('两', '二')) {
+    const unit = { 十: 10, 百: 100, 千: 1000 }[c];
+    if (unit) {
+      n += (next || 1) * unit;
+      next = 0;
+    } else next = '一二三四五六七八九'.indexOf(c) + 1;
+  }
+  return n + next;
+}
+
+export function hiringFacts(raw) {
+  const text = raw.normalize('NFKC')
+    .replace(/((?:招聘|需求|招工)人数\s*[:为]?\s*\d{1,4})(?=\s*(?:$|[\n。,;]|工作经验|学历要求|工作地点|月薪))/g, '$1人')
+    .replace(/[\s\u200b-\u200d\ufeff|*#]/g, '')
+    .replace(/(?:暂停|停止|取消|暂无|不再|已经|已)(?:公开)?(?:招聘|招工|招录|直招)[^。;]{0,30}/g, '。');
+  const at = text.search(RECRUIT);
+  const posted = /(?:职位描述|岗位职责|招聘职位|招聘岗位|职位类别)/.test(text) && /工作地点|薪资|学历要求|工作经验|投递简历|月薪|岗位要求/.test(text);
+  if (at < 0 && !posted) return { kind: 'none' };
+  const posting = text;
+  let low = 0, high = 0, total;
+  let uncertain = UNBOUNDED.test(posting);
+  const fields = [];
+  const seen = new Set();
+  for (const m of posting.matchAll(COUNT)) {
+    const previous = posting.slice(Math.max(0, m.index - 36), m.index).replace(/[,、]$/, '');
+    const clause = previous.split(/[。;,、!?]/).at(-1);
+    const before = clause.replace(/^.*(?=招聘(?!广告)|招工|急招|诚聘|直招)/, prefix =>
+      /共$|累计$|已$|没有$|不再$/.test(prefix) ? prefix : '');
+    if (/^(?:已经|已)?(?:投递|报名|浏览|关注|查看|应聘)/.test(posting.slice(m.index + m[0].length))) continue;
+    if (EXCLUDE.test(before) || (!RECRUIT.test(before) && !POSITION.test(before))) continue;
+    if (m.index < at && !POSITION.test(before)) continue;
+    if (/(?:年龄|年薪|年限|经验|学历|工资|月薪|公司|集团|企业|规模|团队|员工共|在册|人数达)[：:]?$/.test(before)) continue;
+    if (/(?:招聘|招工|直招|急聘)[^,;。]{0,12}(?:公司|集团|有限公司|物流|科技|制造)$/.test(before) && m[2]) continue;
+    const qualifier = m[3] || m[4] || '';
+    const a = number(m[1]), b = number(m[2] || m[1]);
+    if (a > b) { uncertain = true; continue; }
+    const less = /(?<!不)(?:少于|不足|不到|小于|<)$/.test(before);
+    const atMost = /不超过|至多|最多|<=$/.test(before);
+    const atLeast = /至少|不少于|不低于|不小于|最低|以上/.test(before);
+    const min = less || atMost || /以下|以内|左右/.test(qualifier) ? 0 : a;
+    const max = less ? b - 1 : atLeast || /余|多|左右|以上|\+/.test(qualifier) ? Infinity : b;
+    if (/(?:合计|共计|总计|共招|共招聘|总人数|共)[:(]*$/.test(before)) {
+      total = { min, max };
+      continue;
+    }
+    // 单岗页常把同一个人数写进标题、人数栏和岗位描述，不重复累加。
+    if (/(?:招聘|需求|招工)人数[:为(]*$/.test(before)) {
+      fields.push({ min, max });
+      continue;
+    }
+    const key = before.replace(/^.*?(?:招聘|直招|招工|急招|诚聘)/, '') + m[0];
+    if (seen.has(key)) continue;
+    seen.add(key);
+    low += min;
+    high += max;
+  }
+  if (!total && fields.length) {
+    if (!seen.size) {
+      for (const { min, max } of fields) { low += min; high += max; }
+    } else if (fields.length === 1 && fields[0].max !== high) {
+      return { kind: 'unknown', label: '人数表述冲突' };
+    }
+  }
+  if (total) {
+    if (low > total.max) return { kind: 'unknown', label: '人数表述冲突' };
+    low = total.min;
+    high = total.max;
+    uncertain = false;
+  }
+  if (low >= 10) return { kind: 'large', min: low };
+  if ((seen.size || fields.length || total) && !uncertain && high < 10) {
+    return { kind: 'small', label: (low === high ? String(high) : low + '–' + high) + '人' };
+  }
+  return { kind: 'unknown', label: seen.size || fields.length || total ? '招聘人数范围待核实' : '招聘人数未披露' };
+}
+
+export function smallReason(facts) {
+  return '本次招聘' + facts.label + '，明确少于10人';
+}

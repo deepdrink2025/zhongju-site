@@ -1,9 +1,10 @@
 import { cooperationSignal, directorySource, employmentSignal, peerHiringTitle } from './opportunity.js';
+import { hiringFacts, smallReason } from './hiring.js';
+import { priorityScore } from './priority.js';
 import { shanghaiParts } from './rules.js';
 
 /** 搜索阶段分配详情页名额。排序信号不代替打开原文和入库时的商机核验。 */
-export const SEARCH_DEPTH = 40;
-const RESULTS_PER_QUERY = 6;
+export const SEARCH_DEPTH = 50;
 
 export const CHANNEL_GUIDE = [
   '遵守方案地域、时效和排除渠道。由搜索引擎在公开网页自由发现来源，忽略旧方案中指定或优先的网站、入口、平台和分组配额。不使用域名、网站名、site 语法或平台名限定检索。',
@@ -20,13 +21,11 @@ const INVITATION = new RegExp(
   + '|(?:外包|派遣|劳务|人事托管|人力资源|招聘服务)[^。；！？]{0,16}(?:寻源|征集|遴选|比选|招选|采购公告|招标|询价)'
   + '|(?:公开采购|拟采购|比选|遴选)[^。；！？]{0,24}(?:派遣|外包|劳务|人力资源服务)'
 );
-const JOB_SITE = /(^|\.)(?:zhaopin|51job|zhipin|liepin|quanzhi|597|jingyuzhipin|qushigong|youjupin|job5156|58)\.(?:com|cn)$|^(?:job|jobs|jiuye|gxjy)\./;
-const JOB_AD = /职位描述|岗位职责|岗位要求|职位要求|任职要求|投递简历|申请职位|薪资待遇|元[\/每]月|月薪|五险一金|招聘简章|校园招聘|招聘信息|直招|普工招聘|招工启事/;
 const BID_SITE = /(?:zhaobiao|zbcg|ebidding|bidcenter|qianlima|chinabidding|cebpubservice)\.|maituobao|yfbzb|乙方宝|知了标讯|招投标|招标(?:与)?采购.{0,5}(?:网|平台)|采购与招标|阳光采购网|招标网|采招网|招标公告|招标编号|投标邀请书|<\d{4}年标讯>/i;
 const BID_PORTAL = /(?:^|\.)(?:ygbid\.com|ztgxzb\.cn|zchyzb\.com|zhongcaigou\.com|ygcgfw\.com|zc\.sdtdfz\.com)$/i;
 const PUBLIC_SITE = /(^|\.)ccgp[\w-]*\.gov\.cn\b|政府采购|公共资源交易|国有企业采购|国企采购|事业单位采购/;
 const CLOSED = /中标(?:结果|候选人)?(?:公告|公示)|成交(?:结果)?(?:公告|公示)|评标结果公示|已截止|(?:已|定向)委托|派遣单位[:：]|受托单位[:：]/;
-const articleText = text => String(text || '').split(/\n\s*(?:相关推荐|相关公告|相关阅读|上一篇|下一篇)[:：\s]/, 1)[0];
+const articleText = text => String(text || '').split(/\n\s*[#*\- ]*(?:相关推荐|相关公告|相关阅读|上一篇|下一篇|(?:该公司|本公司|公司)?其他(?:职位|岗位)|相似(?:职位|岗位)|推荐职位|猜你喜欢)(?=[:：\s*（(]|$)/, 1)[0];
 
 export function channelPolicy(prompt, today) {
   // 只读明确的排除语句，不能因允许政府采购的方案提到“招标”就排除该渠道。
@@ -53,7 +52,7 @@ function labeledDate(text, label) {
   return Number.isFinite(time) && new Date(time).toISOString().startsWith(day) ? day : '';
 }
 
-function publishedDay(row, article) {
+export function publishedDay(row, article) {
   const explicit = labeledDate(article.slice(0, 1200), /(?:发布日期|发布时间|发布于)\s*[:：]?\s*(20\d\d)[年./-](\d{1,2})[月./-](\d{1,2})\b/);
   if (explicit) return explicit;
   const source = String(row.publish_date || row.published_at || '').trim();
@@ -79,7 +78,7 @@ export function searchOptions(query, policy) {
   operators.push('-"中标结果公告"', '-"成交结果公告"');
   return {
     operators: operators.join(' '),
-    intent: '查找近期具体企业批量直招至少10人、业务扩展、扩产投产、新增产线、用工缺口或人力服务合作的原文详情。无需明确征集服务商。避开已委托项目、同行招聘广告、列表和营销推广。',
+    intent: '查找近期具名企业直招（人数不限或未注明也要查）、业务扩展、扩产投产、新增产线、用工缺口或人力服务合作的原文详情。无需明确征集服务商。避开已委托项目、同行招聘广告、列表和营销推广。',
   };
 }
 
@@ -125,24 +124,27 @@ function scoreResult(row, policy, reject) {
   const evidence = articleText(row.pageText);
   const cooperation = cooperationSignal(evidence);
   const buyer = cooperation || (service && INVITATION.test(text));
-  const employment = employmentSignal(text);
   const bodySignal = employmentSignal(evidence);
+  const employment = bodySignal || employmentSignal(text);
+  const facts = hiringFacts(evidence || title);
   const named = /[\u4e00-\u9fa5]{2,}(?:有限公司|股份公司|集团|电子厂|食品厂|包装厂|制造厂|机械厂)/.test(evidence);
   if (!buyer && !employment && /企业名录|公司名录|黄页大全|环评公示|环境影响评价/.test(title)) return reject('名录或公示缺少用工证据');
-  if (!buyer && !employment && (JOB_SITE.test(host) || JOB_AD.test(text))) return reject('招聘页缺少批量用工、扩展或合作信号');
+  // 摘要可能只提到一个岗位。只有原文中能够归属于单一雇主的明确少于十人的招聘才提前排除。
+  const employers = evidence.match(/公司(?!规模|地址|简介|介绍|名称|电话|直招)|集团|(?:食品|电子|物流|机械|服装)厂/g) || [];
+  if (employers.length <= 1 && facts.kind === 'small' && !buyer && employment !== '扩产投产'
+      && !/其他岗位|岗位二|岗位三|若干|不限人数|另招/.test(evidence)) return reject(smallReason(facts));
 
   const signal = buyer ? '征集' : employment || (service && (partner || intent) ? '服务需求' : '待核对');
   const quality = Math.min(3, Math.max(0, Number(row.rerank_score) || 0))
     + Math.min(4, Math.max(0, Number(row.authority) || 0)) / 2;
-  const score = quality + (named ? 4 : 0) + (bodySignal || INVITATION.test(evidence) ? 5 : 0)
-    + (cooperation || bodySignal ? 5 : 0)
-    - (/施工分包|工程分包|工程劳务|桥梁工程|标段|评标结果|外包公司哪家|服务商排名/.test(title) ? 18 : 0)
-    + (named && bodySignal === '批量直招' ? 9 : 0)
-    - (/验收公示|环境影响|环评|银行|支行|授信|信贷|贷款|融资|投资备案|项目备案|专利|年报|怎么选|解决方案/.test(title) ? 20 : 0)
-    + (buyer || employment ? 18 : 0)
-    + (recent ? 6 : dated ? -10 : 0) + (row.pageText ? 1 : 0)
-    - (CLOSED.test(text) ? 8 : 0)
-    - (/中介转发|中介代发|中介发布/.test(text) ? 3 : 0);
+  const priority = priorityScore({
+    text: evidence || text, facts, named, cooperation: buyer, region: title + evidence.slice(0, 600),
+    contact: /1[3-9]\d{9}|0\d{2,3}[- ]?\d{7,8}/.test(evidence),
+    intermediary: /中介转发|中介代发|中介发布/.test(text),
+  });
+  const score = priority.score + quality + (recent ? 6 : dated ? -10 : 0) + (bodySignal ? 3 : 0)
+    - (/施工分包|工程分包|桥梁工程|验收公示|环境影响|环评|授信|贷款|融资|项目备案|专利|年报|解决方案|服务商排名/.test(title) ? 20 : 0)
+    - (CLOSED.test(text) ? 8 : 0);
   const preview = (bodySignal && !buyer ? evidence.replace(/\s+/g, ' ') : '')
     || sources.find(s => INVITATION.test(s)) || sources.find(s => SOLICITATION.test(s)) || sources[0] || '';
   const focus = employment && !buyer ? /扩产|投产|产线|直招|招聘|招工|用工缺口|\d+\s*[人名]/ : INVITATION.test(preview) ? INVITATION : SOLICITATION;
@@ -150,22 +152,13 @@ function scoreResult(row, policy, reject) {
   // 缺少正文时保留可打开核实的岗位和企业动态，明显无关的信息不占模型预算。
   const relevant = buyer || employment || (service && (partner || intent)) ||
     /招工|招聘|直招|急招|急聘|用工|缺工|增产|扩建|扩张|投产|生产线|新厂|用人需求|外包需求|企业动态|工资待遇/.test(text);
-  return { row, host, signal, relevant, date: date || undefined, score, snippet: preview.slice(start, start + 120) };
+  return { row, host, signal, relevant, priority, date: date || undefined, score, snippet: preview.slice(start, start + 120) };
 }
 
-// 先取不同站点，再用同站的其他需求补位。优质线索不因同域名（例如公众号）被直接丢弃。
-export function rankSearchResults(rows, policy, limit = RESULTS_PER_QUERY, onReject) {
-  const ranked = rows.map(row => scoreResult(row, policy, reason => {
+// 所有通过硬性条件的页面参与全局排序，不按单词排名截断。
+export function rankSearchResults(rows, policy, onReject) {
+  return rows.map(row => scoreResult(row, policy, reason => {
     onReject?.(row, reason);
     return null;
   })).filter(Boolean).sort((a, b) => b.score - a.score);
-  const selected = [];
-  const hosts = new Set();
-  for (const candidate of ranked) {
-    if (hosts.has(candidate.host) && !['征集', '批量直招', '扩产投产'].includes(candidate.signal)) continue;
-    selected.push(candidate);
-    hosts.add(candidate.host);
-    if (selected.length >= limit) return selected;
-  }
-  return selected.concat(ranked.filter(c => !selected.includes(c))).slice(0, limit);
 }

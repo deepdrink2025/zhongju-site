@@ -4,6 +4,7 @@ import { aiConfig, chat } from '../activities/ai.js';
 import { shouldAutoPublish } from './fetch.js';
 import { duplicateDemand, lockCompany, sweepExpired } from './leads.js';
 import { optimizeRetrievePrompt, retrievalDeps, runRetrieval } from './retrieve.js';
+import { previousReviews } from './review.js';
 import { candidateItem } from './candidates.js';
 import { shanghaiParts } from './rules.js';
 
@@ -94,12 +95,12 @@ async function saveLead(db, lead, profile, seen) {
     const [ins] = await db.query(
       `INSERT INTO crm_leads
        (company, company_key, summary, region, demand_type, contact_name, phone, phone_key, wechat, source_type,
-        source_name, source_url, source_url_key, excerpt, confidence, published_at, status, intermediary)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ai', ?, ?, ?, ?, ?, ?, ?, ?)`,
+        source_name, source_url, source_url_key, excerpt, confidence, published_at, status, intermediary, priority_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ai', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [lead.company, lead.company_key, lead.summary, lead.region || profile.region, lead.demand_type,
         lead.contact_name, lead.phone, lead.phone_key, lead.wechat, profile.name, lead.source_url,
         lead.source_url_key, lead.excerpt, lead.confidence, lead.published_at, publish ? 'pool' : 'review',
-        lead.intermediary ? 1 : 0]);
+        lead.intermediary ? 1 : 0, JSON.stringify(lead.priority)]);
     id = ins.insertId;
     outcome = publish ? 'inserted' : 'review_count';
   }
@@ -128,6 +129,7 @@ export async function processNextRun(pool, deps) {
   };
   let briefing = '';
   let candidates = null;
+  let reviewCache = null;
   // 运行中用 briefing 显示阶段，结束时由最终简报或错误说明覆盖。
   let lastProgress = '';
   async function onProgress({ stage, attempted, fetched, searches }) {
@@ -155,12 +157,13 @@ export async function processNextRun(pool, deps) {
       [[profile]] = await pool.query('SELECT * FROM crm_profiles WHERE id=?', [run.profile_id]);
       if (!profile) throw new Error('检索方案已删除');
       const result = await runRetrieval(profile, {
-        ...deps, chat: metered(deps.chat), onProgress,
+        previousReviews: () => previousReviews(pool, profile.id), ...deps, chat: metered(deps.chat), onProgress,
       });
       stats.fetched = result.fetched;
       stats.attempted = result.attempted;
       briefing = result.briefing;
       candidates = result.candidates;
+      reviewCache = result.reviewCache;
       if (result.failed || result.skipped) throw new Error(result.reason || '检索失败');
       leads = result.leads;
       filtered = result.filtered;
@@ -177,8 +180,8 @@ export async function processNextRun(pool, deps) {
         if (outcome === 'skipped') candidates.items.push(candidateItem('duplicate', '与商机库或本批需求重复', {}, lead));
       }
       await db.query(
-        `UPDATE crm_fetch_runs SET status='done', ?, ?, briefing=?, candidate_details=?, prompt_input=NULL, finished_at=NOW() WHERE id=?`,
-        [stats, counts, briefing, candidates ? JSON.stringify(candidates) : null, run.id]);
+        `UPDATE crm_fetch_runs SET status='done', ?, ?, briefing=?, candidate_details=?, review_cache=?, prompt_input=NULL, finished_at=NOW() WHERE id=?`,
+        [stats, counts, briefing, candidates ? JSON.stringify(candidates) : null, reviewCache ? JSON.stringify(reviewCache) : null, run.id]);
     }, { readCommitted: true });
   } catch (e) {
     if (e.sql) console.error('[crm-fetch]', e.code);

@@ -1,4 +1,4 @@
-import { OpportunityTag } from '../crm/Opportunity';
+import { OpportunityTag, PriorityDetails } from '../crm/Opportunity';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { crmApi } from '../api';
@@ -119,6 +119,7 @@ export default function CrmLeadPage() {
               {lead.overdue ? ' · 已逾期' : ''}
             </p>
             <p className="text-slate-800">{lead.summary}</p>
+            <PriorityDetails lead={lead} />
             <dl className="grid gap-2 text-sm sm:grid-cols-2">
               <div>地区：{lead.region || '—'}</div>
               <div>类型：{lead.demand_type || '—'}</div>

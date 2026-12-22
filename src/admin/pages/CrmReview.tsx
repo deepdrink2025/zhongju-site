@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { OpportunityFilter, OpportunityTag } from '../crm/Opportunity';
+import { OpportunityFilter, OpportunityTag, PriorityDetails } from '../crm/Opportunity';
 import { useLeadPage } from '../crm/useLeadPage';
 import { crmApi } from '../api';
 import CrmNav from '../crm/CrmNav';
@@ -33,6 +33,7 @@ export default function CrmReview() {
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className="font-semibold text-slate-900">{lead.company}<OpportunityTag lead={lead} /></h2>
+                <PriorityDetails lead={lead} />
                 <p className="mt-1 text-sm text-slate-600">{lead.summary}</p>
                 <p className="mt-1 text-xs text-slate-400">
                   置信度 {lead.confidence ?? '—'} · {lead.source_name} · {lead.phone || '无电话'}

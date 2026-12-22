@@ -752,3 +752,40 @@ test('合同统计和临期、过期筛选在 UTC 连接上正常执行', async 
     assert.equal(r.http, 200, r.error);
   }
 });
+
+test('未写人数的企业直招仅待审，优先级可读取，复用结果不重复付费或增加出现次数', async () => {
+  const id = await profile('人数复用');
+  const company = tag + '德州物流有限公司';
+  const text = company + '招聘仓储操作工若干人。';
+  let reviews = 0;
+  async function run(body) {
+    await runProfile(pool,id);
+    return processNextRun(pool,{
+      today:'2026-12-21', searchFormat:'deepseek', lookup:async()=>[{address:'8.8.8.8'}],
+      search:async()=>({results:[{url:source,pageText:body,title:'仓储直招',publish_date:'2026-12-21'}]}),
+      async chat(messages){
+        if (messages.length===2) return {content:JSON.stringify({queries:['德州 物流招聘']}),tokens:100};
+        reviews++;
+        return {content:JSON.stringify({leads:[{ref:'P1',company,summary:'招聘仓储操作工',excerpt:body,region:'德州',confidence:1}]}),tokens:900};
+      },
+    });
+  }
+  const first=await run(text);
+  assert.equal(first.status,'done',first.error);
+  assert.equal(first.review_count,1);
+  const entry=(await api(admin,'crm/review?q='+encodeURIComponent(company))).leads.find(l=>l.company===company);
+  assert.equal(entry.priority.score,50);
+  assert.ok(!entry.priority.estimated);
+  assert.equal(entry.confidence,1);
+  const cached=await run(text);
+  assert.equal(cached.status,'done',cached.error);
+  assert.equal(cached.tokens,100);
+  assert.equal(cached.candidate_details.reused,1);
+  assert.equal(cached.candidate_details.checked,0);
+  assert.equal(reviews,1);
+  const shown=(await api(admin,'crm/fetch/runs/'+cached.id)).run;
+  assert.ok(!('review_cache' in shown));
+  const changed=await run(company+'招聘仓储操作工60人。');
+  assert.equal(changed.tokens,1000);
+  assert.equal(reviews,2);
+});

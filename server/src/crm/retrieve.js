@@ -5,7 +5,9 @@
 import { aiConfig, chat, chatWithTools, parseJson, searchPublicWeb } from '../activities/ai.js';
 import { DEFAULT_CONFIDENCE_THRESHOLD, assertPublicHost, checkLeadEvidence, fetchPublicPage, normalizeExtracted, urlKey } from './fetch.js';
 import { OPPORTUNITY_RULES, classifyOpportunity } from './opportunity.js';
-import { CHANNEL_GUIDE, SEARCH_DEPTH, channelPolicy, channelQuery, inspectSource, rankSearchResults, searchOptions } from './channels.js';
+import { CHANNEL_GUIDE, SEARCH_DEPTH, channelPolicy, channelQuery, inspectSource, publishedDay, rankSearchResults, searchOptions } from './channels.js';
+import { cacheReview } from './review.js';
+import { leadPriority } from './priority.js';
 import { BATCH_LIMITS, collectBatches } from './batches.js';
 import { candidateItem, candidateReport } from './candidates.js';
 import { normalizeCompany } from './rules.js';
@@ -46,7 +48,7 @@ const MAX_SEARCHES = 10;
 const TOKEN_TARGET = 120_000;
 const SUMMARY_RESERVE = 8_000;
 export const MAX_PAGES = 18;
-const MAX_LEADS = 40;
+const MAX_LEADS = 100;
 
 export function resolveRetrievePrompt(value) {
   const text = String(value || '').trim();
@@ -58,6 +60,9 @@ export function promptForRetrieval(value) {
   return resolveRetrievePrompt(value)
     .replace(/(?:优先渠道[：:]|优先(?:检索)?(?:企业官网|微信公众号)|(?:仅|只)(?:搜索|检索|查)(?:以下)?(?:网站|渠道|平台)[：:])[^。；\n]*/g,
       part => /排除|不检索|不收录|不搜索|不包含|不考虑/.test(part) ? part : '由搜索引擎自由发现公开来源')
+    .replace(/企业批量直招（正文明确单次10人以上，或明确"扩产""新增产线""投产"，视为潜在转化对象）/g, '企业直招（仅排除本次明确少于10人，人数未披露也可入选）、扩产、新增产线、投产')
+    .replace(/(?:企业)?(?:单次)?(?:批量)?直招(?:（单次)?至少\s*10\s*人[）]?/g, '企业直招（仅排除明确不足10人的招聘）')
+    .replace(/或批量用工需求/g, '或企业招聘需求')
     .replace(/BOSS直聘、58同城、智联等仅在搜索结果能免登录打开详情页时采用/g, '仅采用免登录公开详情页')
     .replace(/(?<!-)\bsite[：:]\s*[\w.-]+/gi, '')
     .replace(
@@ -241,7 +246,10 @@ export function acceptRetrievedLeads(rows, opened, policy, onReject) {
       filtered++;
       continue;
     }
-    leads.push({ ...lead, ...decision });
+    const { proof, ...flags } = decision;
+    const accepted = { ...lead, ...flags };
+    accepted.priority = leadPriority(accepted, { ...proof, source: page.text });
+    leads.push(accepted);
   }
   return { leads, rejected, filtered };
 }
@@ -250,8 +258,8 @@ export function acceptRetrievedLeads(rows, opened, policy, onReject) {
 function screenedBriefing({ leads, rejected }) {
   const reasons = new Map();
   for (const reason of rejected) reasons.set(reason, (reasons.get(reason) || 0) + 1);
-  const rows = [...leads].sort((a, b) => Number(a.intermediary) - Number(b.intermediary));
-  const describe = lead => [lead.intermediary ? '中介观察' : '', lead.company, lead.region, lead.published_at,
+  const rows = [...leads].sort((a, b) => Number(a.intermediary) - Number(b.intermediary) || b.priority.score - a.priority.score);
+  const describe = lead => [lead.priority.score + '分', lead.intermediary ? '中介观察' : '', lead.company, lead.region, lead.published_at,
     lead.demand_type, lead.summary, lead.contact_name, lead.phone, lead.wechat, lead.source_url].filter(Boolean).join(' · ');
   return [
     leads.length ? `符合条件的线索共 ${leads.length} 条。` : '今日无新增符合条件的线索。',
@@ -305,7 +313,7 @@ function toolMessage(id, payload) {
 }
 
 const SOLICITATION = /承办|承接|征集|遴选|比选|服务商|供应商|邀请|诚邀|招募|招标|采购|合作伙伴|寻源|劳务合作|用工合作|合作单位|供需对接/;
-const EXCLUSIONS = ['超过时效', '发布日期不明', '区域不符', '渠道不符', '已确定承办方', '同行广告', '非批量招聘', '缺少合作或用工证据'];
+const EXCLUSIONS = ['超过时效', '发布日期不明', '区域不符', '渠道不符', '已确定承办方', '同行广告', '本次招聘明确少于10人', '缺少合作或用工证据'];
 
 // 只压缩对话副本。保留标题、需求和联系方式附近的原句，证据核验仍查 opened。
 function pageExcerpt(text) {
@@ -353,7 +361,7 @@ export async function runRetrieval(profile, deps) {
     get searchHits() { return this.searchRefs.size; },
   };
   const briefingFor = summary => [
-    state.searches ? `实际搜索 ${state.searches} 次，得到 ${state.searchPages.size} 个去重链接，初筛选出 ${state.searchHits} 个供核对，其中 ${state.priorityHits} 个含征集信号，${state.hiringHits} 个含批量招聘或扩产信号。` : '',
+    state.searches ? `实际搜索 ${state.searches} 次，得到 ${state.searchPages.size} 个去重链接，初筛选出 ${state.searchHits} 个供核对，其中 ${state.priorityHits} 个含征集信号，${state.hiringHits} 个含招聘或扩产信号。` : '',
     state.searches ? `已读取 ${state.fetched} 个页面，其中 ${state.fromSearch} 个使用搜索接口返回的正文。` : '',
     state.stopReason, summary, ...notes,
   ].filter(Boolean).join('\n').slice(0, 14000);
@@ -429,7 +437,7 @@ export async function runRetrieval(profile, deps) {
       summary = screenedBriefing(accepted) + (reasons.length ? '主要原因为' + reasons.join('、') + '。' : '');
     }
     const briefing = briefingFor(summary);
-    return { skipped: false, briefing, ...accepted, candidates: candidateReport(state, accepted.leads), fetched: state.fetched, attempted: state.attempted, searches: state.searches };
+    return { skipped: false, briefing, ...accepted, reviewCache: cacheReview(state, accepted.leads), candidates: candidateReport(state, accepted.leads), fetched: state.fetched, attempted: state.attempted, searches: state.searches };
   }
 
   if (batched) {
@@ -439,7 +447,7 @@ export async function runRetrieval(profile, deps) {
       const end = prompt.indexOf(WORKBUDDY_PROMPT_STEPS[3]);
       const scope = hasWorkbuddyPromptFormat(prompt) && end > start ? prompt.slice(start, end).trim() : prompt;
       const parsed = await collectBatches(state, {
-        prompt: scope, tools: TOOLS, progress, execute: call => executeTool(call, state), excerpt: pageExcerpt, target: TOKEN_TARGET,
+        prompt: scope, tools: TOOLS, progress, execute: call => executeTool(call, state), target: TOKEN_TARGET,
       });
       return finish(parsed);
     } catch (e) {
@@ -578,7 +586,7 @@ async function executeAction(call, state) {
       return { counted: false, failed: true, reason, body: { error: reason, results: [] } };
     }
     const pool = new Map();
-    for (const row of (found.results || []).slice(0, SEARCH_DEPTH)) {
+    for (const row of (found.results || [])) {
       const url = urlKey(row.link || row.url || '');
       if (!url) continue;
       // 搜索缓存和模型可见编号分开，后续搜索仍可补回正文和标题。
@@ -586,17 +594,17 @@ async function executeAction(call, state) {
       page.text ||= row.pageText;
       page.title ||= row.title;
       page.media ||= row.media;
-      page.date ||= row.publish_date || row.published_at;
+      page.date = publishedDay({ ...row, publish_date: page.date || row.publish_date }, page.text || '');
       state.searchPages.set(url, page);
       if (!page.ref && !state.opened.has(url)) pool.set(url, { ...row, url, title: page.title, pageText: page.text, media: page.media, publish_date: page.date });
     }
     const results = [];
-    const ranked = rankSearchResults([...pool.values()], state.policy, state.limits.perQuery,
+    const ranked = rankSearchResults([...pool.values()], state.policy,
       (row, reason) => { state.searchPages.get(row.url).screenReason = reason; });
-    for (const { row, host, signal, snippet, date, score, relevant } of ranked) {
+    for (const { row, host, signal, snippet, date, score, relevant, priority } of ranked) {
       const ref = 'S' + (state.searchRefs.size + 1);
       const page = state.searchPages.get(row.url);
-      Object.assign(page, { ref, score, signal, query, relevant, date: date || page.date });
+      Object.assign(page, { ref, score, signal, query, relevant, priority, date: date || page.date });
       state.searchRefs.set(ref, page);
       results.push({
         ref, signal, snippet, date,
@@ -606,7 +614,7 @@ async function executeAction(call, state) {
     }
     const priority = results.filter(r => r.signal === '征集').length;
     state.priorityHits += priority;
-    const hiring = results.filter(r => r.signal === '批量直招' || r.signal === '扩产投产').length;
+    const hiring = results.filter(r => ['批量直招', '企业直招', '扩产投产'].includes(r.signal)).length;
     state.hiringHits += hiring;
     const remaining = state.limits.searches - state.searches - 1;
     const hint = !priority && !hiring && remaining ? '无新增合作或用工信号，试换地区或业务场景。' : undefined;
@@ -638,7 +646,7 @@ async function executeAction(call, state) {
       if (!key || !text) throw new Error('页面没有可核对的正文');
       if (cached) cached.finalUrl = key;
       if (state.opened.has(key)) return { body: { url: key, message: '跳转到已经读取的页面' } };
-      state.opened.set(key, { url: key, signal: cached?.signal, query: cached?.query, text, title: String(page.title || cached?.title || '').slice(0, 300),
+      state.opened.set(key, { url: key, priority: cached?.priority, signal: cached?.signal, query: cached?.query, text, title: String(page.title || cached?.title || '').slice(0, 300),
         media: cached?.media, date: cached?.date });
       state.fetched++;
       const visible = text.length > 3600 ? text.slice(0, 2000) + '\n…\n' + pageExcerpt(text.slice(2000)) : text;

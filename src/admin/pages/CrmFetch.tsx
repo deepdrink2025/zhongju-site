@@ -498,7 +498,7 @@ export default function CrmFetch() {
                 value={form.retrieve_prompt}
                 onChange={(e) => setForm({ ...form, retrieve_prompt: e.target.value })}
               />
-              <p className="mt-1 text-xs text-slate-400">统一核对企业用工合作、单次直招至少 10 人、业务扩展和新增产线等需求。排除已委托项目、同行招聘广告、列表和搜索页。未承接招聘的中介转发进入待审。</p>
+              <p className="mt-1 text-xs text-slate-400">企业直招仅排除本次明确少于 10 人的招聘，人数未知可待审。用工合作、业务扩展和新增产线独立判断。排除已委托项目、同行招聘广告、列表和搜索页。未承接招聘的中介转发进入待审。</p>
             </div>
             <div>
               <label className="label">每日执行时间</label>

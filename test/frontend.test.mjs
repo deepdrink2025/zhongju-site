@@ -429,3 +429,19 @@ test('账号日志按北京时间显示，正确处理午夜跨年和无效值',
   assert.equal(fmtBeijingTime(null), '—');
   assert.equal(fmtBeijingTime('无效日期'), '—');
 });
+
+test('商机评分在列表和详情中可见，明确区分历史估分、候选初评和核对前复用', async () => {
+  const { OpportunityTag, PriorityDetails }=await vite.ssrLoadModule('/src/admin/crm/Opportunity.tsx');
+  const { CandidateReport }=await vite.ssrLoadModule('/src/admin/crm/CandidateDetails.tsx');
+  const priority={score:65,factors:[{label:'招聘至少10人',points:25},{label:'中介转发',points:-10}]};
+  const lead={priority,intermediary:true};
+  const render=(type,props)=>renderToString(React.createElement(type,props)).replaceAll('<!-- -->','');
+  assert.match(render(OpportunityTag,{lead}),/商机 65 分.*中介观察/);
+  assert.match(render(PriorityDetails,{lead}),/招聘至少10人 \+25.*中介转发 -10/);
+  assert.match(render(OpportunityTag,{lead:{priority:{...priority,estimated:true}}}),/参考 65 分/);
+  const report={links:3,shortlisted:2,checked:1,submitted:1,qualified:1,reused:1,items:[
+    {stage:'reuse',reason:'本轮同日正文完全相同，已合并核对',priority},
+    {stage:'screen',reason:'本次招聘3人，明确少于10人'},
+  ]};
+  assert.match(render(CandidateReport,{report}),/核对前合并或复用 1 页.*初评 65 分.*全部淘汰 1/);
+});

@@ -1,7 +1,8 @@
+import { hiringFacts, smallReason } from './hiring.js';
 import { normalizeCompany } from './rules.js';
 
 export const OPPORTUNITY_RULES = [
-  '按方案的地域、时效和渠道限制统一筛选。企业单次直招至少10人、明确扩产、业务扩展、新增产线、新厂投产或有明确劳务外包、派遣、招聘等服务需求，命中任一即可。无需明确寻找承办方，不得把潜在用工需求写成已招标。',
+  '按方案的地域、时效和渠道限制统一筛选。具名企业直招（仅排除明确本次合计不足10人的招聘，未披露人数、若干人和跨10人的范围均保留核对）、明确扩产、业务扩展、新增产线、新厂投产或有明确劳务外包、派遣、招聘等服务需求，命中任一即可。无需明确寻找承办方，不得把潜在用工需求写成已招标。',
   '排除已委托、已确定派遣或招聘服务单位、已中标成交或截止的项目，以及人力、劳务、呼叫中心外包等同行自己招聘或代招的广告。区分招标代理与实际承办方。中介仅转发具名企业的需求、未承接招聘的，保留企业为主体并标 intermediary=true，降权待审。',
   '列表页、搜索页只能用于发现信息。必须打开单条公告详情页，摘录该企业需求或扩产的原文，排除项不得写入 leads。',
 ].join('');
@@ -14,6 +15,7 @@ function directoryUrl(url) {
   const { hostname, pathname, searchParams } = new URL(url);
   let path;
   try { path = decodeURIComponent(pathname).toLowerCase(); } catch { return true; }
+  if (/(?:^|\.)zhaopin\.com$/i.test(hostname) && /^\/zhaopin\//i.test(path)) return true;
   const leaf = path.split('/').pop().replace(/\.(?:s?html?|aspx?|php|jsp|do|action)$/, '');
   if (/^(?:search|so)\./.test(hostname) || /(?:^|\/)(?:search(?:results?)?|sousuo|list|搜索|检索)(?:[./_-]|$)/.test(path)) return true;
   if (/(?:list|search|results?)(?:[_-]?\d+)*$/.test(leaf) || /\/page\/\d+$/.test(path)) return true;
@@ -43,7 +45,7 @@ function directoryContent(text) {
 // 行业词须与企业名相连，采购标的中单独出现“劳务派遣”“人力资源”不表示承办方已确定。
 const PROVIDER = /(?:人力(?:资源)?|人才服务|劳务|呼叫中心|外包|BPO)(?:派遣|管理|服务|咨询|科技|开发|外包|集团|股份|有限|责任|分|\([^)]+\)){0,6}(?:公司|集团)/i;
 const PROVIDERS = new RegExp(PROVIDER, 'gi');
-const HIRING = /(?<!代理|委托)招聘(?!代理|外包|服务)|招工|直招|招录|诚聘|急聘|急招|诚招|招募员工|招收|应聘|简历|薪资|月薪/;
+const HIRING = /(?<!代理|委托)招聘(?!代理|外包|服务)|招工|直招|招录|诚聘|急聘|急招|诚招|招募员工|招收|招(?:\d+|若干|普工|操作工|装卸|分拣)|应聘|简历|薪资|月薪/;
 // 同一套页面判断用于分配开页名额与正式校验，不允许搜索页、列表页充当详情。
 export function directorySource(url, text, title = '') {
   return directoryUrl(url) || directoryContent(text) || directoryContent(title);
@@ -123,35 +125,17 @@ function isAgent(body, company) {
 
 // 数字要指向本次用工。公司现有人数、工资、日期和产品产能不能单独证明招聘规模。
 const EXPANSION = /扩产|扩能|增资扩建|新增产能|产能扩建|扩建(?:新?厂|车间|生产线|产线|项目)|扩大(?:生产|产能|经营|业务|规模)|(?:业务|生产|产能|规模)(?:扩张|扩展|扩大|扩充)|扩展(?:业务|生产规模)|(?:新增|新建|增设|新上|扩增|新开|引进)(?:了)?[一二三四五六七八九两十百\d]*条?(?:自动化|智能|全自动|智能化)?(?:生产|产|装配|加工|制造|流水)线|(?:新厂|工厂|车间|厂区|项目|基地|产线|生产线|公司).{0,24}(?:正式|即将|建成|试)?投产|正式投产|建成投产|试投产|(?:新厂|新建.{0,10}生产线|二期项目).{0,12}(?:投运|投用|投产|试生产)/;
-const RECRUIT = /直招|招工|急招|即日入职|入职安排|安排入职|这几天入职|招聘|招收|诚聘|急聘|诚招|招募|招录|用工缺口|用工需求|缺工|需招|招用|招普工|招操作工|岗位缺口|招[\u4e00-\u9fa5]{0,6}工/;
-const HEADCOUNT = /(?<![\d.])(\d{1,5}|[一二三四五六七八九两十百千]+)(?:余|多|左右|以上|\+)?(?:人(?!民币|次|工|力)|名|位)/g;
-const JOB_COUNT = /(?:招聘|招工|需求)人数[:为]?(\d{1,5})[人名]/g;
+const JOB_COUNT = /(?:招聘|招工|需求)人数[:为]?(?:\d{1,5}|若干|不限)/g;
 
-// 仅判断是否达到十人，不对外推断公告的具体招聘人数。
-function countForThreshold(value) {
-  if (/^\d+$/.test(value)) return Number(value);
-  if (/[十百千]/.test(value)) return 10;
-  return '一二三四五六七八九'.indexOf(value.replace('两', '二')) + 1;
+export function expansionSignal(raw) {
+  return clauses(compact(raw)).some(part => EXPANSION.test(part) &&
+    !/(?:取消|暂停|停止|暂无|无意|不再|未有|没有|无|尚未).{0,6}(?:扩产|投产|扩建|新增.{0,9}(?:产线|生产线)|扩展业务|扩大生产)/.test(part));
 }
 
 export function employmentSignal(raw) {
-  const text = compact(raw);
-  for (const part of clauses(text)) {
-    if (EXPANSION.test(part) && !/(?:取消|暂停|停止|暂无|无意|不再|未有|没有|无|尚未).{0,6}(?:扩产|投产|扩建|新增产线|扩展业务|扩大生产)/.test(part)) return '扩产投产';
-  }
-  const at = text.search(RECRUIT);
-  if (at < 0) return '';
-  const posting = text.slice(at, at + 1200);
-  let total = 0;
-  for (const match of posting.matchAll(HEADCOUNT)) {
-    const before = posting.slice(Math.max(0, match.index - 22), match.index).split(/[。;,]/).at(-1);
-    if (/员工总数|现有|已有|从业|在岗|在职|公司规模|企业规模|现有员工|带动就业|已招满|已招录|已招聘|职工总数|覆盖|历史|累计|服务客户|服务人数|投递|浏览|报名人数/.test(before)) continue;
-    if (!RECRUIT.test(before) && !/(?:工|员|岗|师|司机|客服|技师|技工|保安|保洁|岗位|人数|缺口|质检|学徒|包装|分拣|装卸|合计|共)[:(,]*$/.test(before)) continue;
-    const count = countForThreshold(match[1]);
-    if (count >= 10) return '批量直招';
-    if (!/(?:合计|共计|总计|共|总人数)[:(]*$/.test(before)) total += count;
-  }
-  return total >= 10 ? '批量直招' : '';
+  if (expansionSignal(raw)) return '扩产投产';
+  const { kind } = hiringFacts(raw);
+  return kind === 'large' ? '批量直招' : kind === 'unknown' ? '企业直招' : '';
 }
 
 const OTHER_EMPLOYER = /公司|集团|学校|医院|合作社|事务所|研究院|[\u4e00-\u9fa5]{2,}(?:食品厂|加工厂|制造厂|机械厂|电子厂|服装厂|包装厂)|其他职位|相似职位/;
@@ -171,7 +155,7 @@ function signedJob(article, company) {
   const job = article.slice(0, heading.index);
   const posting = compact(job);
   if (!/招聘职位|职位类别|招聘岗位/.test(posting) || !/工作经验|学历要求|公司地址/.test(posting)
-      || !posting.match(JOB_COUNT) || containsOtherEmployer(job, company)) return false;
+      || containsOtherEmployer(job, company)) return false;
   const head = compact(job.split(/\r?\n/, 1)[0]);
   const signed = ['-', '—', '_', '丨'].some(separator => head.includes(separator + company + '招聘'));
   const intro = compact(article.slice(heading.index + heading[0].length));
@@ -196,27 +180,41 @@ function companyDemand(article, company, excerpt) {
     }
     return [parts.join('。')];
   });
-  if (sections.some(section => employmentSignal(section))) return 'direct';
-
-  // 详情可能先列人数，后列公司。只忽略独立的页面标签，保留“乙公司直招”中的第二个单位。
+  // 只在同一家企业的段落中统计，招聘人数在署名前时必须核实唯一雇主或独立岗位签名。
   const page = compact(article);
   const at = page.indexOf(company);
-  if (at < 0) return '';
+  if (at < 0) return {};
   const counts = [...page.matchAll(JOB_COUNT)];
-  if (counts.length === 1 && Number(counts[0][1]) >= 10 && signedJob(article, company)) return 'structured';
-  if (containsOtherEmployer(article, company)) return '';
-  if (counts.length === 1 && Number(counts[0][1]) >= 10 && Math.abs(at - counts[0].index) <= 1200) return 'structured';
-
-  // 投产新闻或直招简章可能先写需求再署名。只用单一雇主、同段的完整原句，防止摘掉否定词。
-  const quote = compact(excerpt || '');
-  if (quote.length < 4 || counts.length > 1) return '';
-  for (const part of article.split(/[。；;！？]/).map(compact)) {
-    if (!part.includes(quote) || !employmentSignal(quote) || !employmentSignal(part)) continue;
-    const pos = page.indexOf(part);
-    if (pos >= 0 && Math.abs(pos + part.indexOf(quote) - at) <= 500 &&
-        !/暂无|取消|尚未|停止|暂停|未有|没有|无意|不再|已招满/.test(part)) return 'structured';
+  const own = sections.join('。');
+  const single = !containsOtherEmployer(article, company);
+  const signed = signedJob(article, company);
+  const evidence = signed ? compact(article.split(/\n[ \t#*\-]*(?:公司|企业)(?:介绍|简介|概况)/, 1)[0])
+    : single ? page : own;
+  const facts = hiringFacts(evidence);
+  const expansion = expansionSignal(own);
+  if (expansion) return { evidence: own, expansion, facts: hiringFacts(own) };
+  if (counts.length > 1 && !/岗位一|岗位二|职位一|职位二|(?:工|员|司机|师|客服)招聘人数/.test(own)) return { ambiguous: true };
+  if (facts.kind === 'small') return { facts };
+  if (!single && !signed && counts.some(m => m.index < at) && !own.match(JOB_COUNT)) return { ambiguous: true };
+  const direct = hiringFacts(own);
+  if (direct.kind === 'large' || direct.kind === 'unknown' && !signed && !counts.length &&
+      (!page.slice(0, at).match(JOB_COUNT) && (single || /(?:招聘|直招|诚聘|急招|招工).{1,16}(?:工|员|岗|司机|若干)/.test(own)))) {
+    return { facts: single ? facts : direct, evidence };
   }
-  return '';
+  if (facts.kind !== 'none' && (signed || (single && (counts.length === 0 || Math.abs(at - counts[0].index) <= 1200)))) {
+    return { facts, evidence, structured: true };
+  }
+
+  // 先写投产再署名时只采信原文中的完整句子。
+  const quote = compact(excerpt || '');
+  if (single && quote.length >= 4 && expansionSignal(quote)) {
+    for (const part of clauses(page)) {
+      if (part.includes(quote) && expansionSignal(part) && Math.abs(page.indexOf(part) + part.indexOf(quote) - at) <= 500) {
+        return { expansion: true, evidence: part, structured: true };
+      }
+    }
+  }
+  return { ambiguous: counts.length > 0 };
 }
 
 const INTERMEDIARY = /(?:中介|职介|劳务中介|人力资源机构|招聘代理)(?:渠道|平台)?(?:发布|转发|转载|代发|推荐|信息)|(?:转发|转载|代发).{0,15}(?:中介|人力资源公司)|(?:人力资源|劳务|人力)(?:服务|有限|责任|管理|咨询)*公司(?:仅|代为)?(?:转载|转发|代发|发布信息)/;
@@ -251,10 +249,18 @@ export function classifyOpportunity(lead, { text, title = '' }) {
     }
   }
   const cooperation = parts.some(seeksProvider);
-  const hiring = !cooperation && companyDemand(article, company, lead.excerpt);
-  if (!cooperation && !hiring && body.search(JOB_COUNT) >= 0) {
-    return { reason: '人数栏未达批量标准或无法核实人数归属' };
+  const demand = companyDemand(article, company, lead.excerpt);
+  const { facts, expansion, evidence, structured, ambiguous } = demand;
+  if (!cooperation && !expansion && facts?.kind === 'unknown' &&
+      /公开采购|招标|征集.{0,12}服务商|采购派遣|外包服务商/.test(lead.summary)) {
+    return { reason: '招聘原文无法证实所述的服务采购需求' };
   }
-  if (!cooperation && !hiring) return { reason: '正文缺少合作需求、批量直招或扩产投产证据' };
-  return hiring === 'structured' ? { intermediary, needs_review: true } : { intermediary };
+  if (!cooperation && !expansion && facts?.kind === 'small') return { reason: smallReason(facts) };
+  if (!cooperation && !evidence) return { reason: ambiguous ? '无法核实招聘人数所属的企业或岗位' : '正文缺少该企业的招聘、合作或扩产投产证据' };
+  const unknown = facts?.kind === 'unknown';
+  const review = !cooperation && (structured || unknown || facts?.kind === 'small');
+  return {
+    intermediary, ...(review ? { needs_review: true } : {}),
+    proof: { facts, expansion, cooperation, text: evidence || parts.find(seeksProvider) || '' },
+  };
 }
