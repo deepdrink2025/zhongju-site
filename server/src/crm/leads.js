@@ -1,3 +1,4 @@
+import { compareProjects } from './projects.js';
 import { withTransaction } from '../activities/access.js';
 import { hasAnyRole } from '../contracts/util.js';
 import { ACTIVE_STATUSES, DEFAULT_RULES, firstContactDue, normalizeRules, overdueReleaseAt } from './rules.js';
@@ -60,10 +61,13 @@ function projectHeadline(excerpt) {
   return title + '\n' + subtitle;
 }
 
-export function duplicateDemand(hits, { phone_key, source_url_key, summary, demand_type, excerpt, published_at }) {
+export function duplicateDemand(hits, incoming) {
+  const { source_url_key, demand_type, excerpt, published_at } = incoming;
   return hits.find(row => {
-    // 同一企业可有多个需求。公告页或前台电话相同也不能覆盖明确不同的需求类型。
-    const sameSource = source_url_key && (source_url_key === row.source_url_key || row.aliases?.has(source_url_key));
+    const sameSource = Boolean(source_url_key && (source_url_key === row.source_url_key || row.aliases?.has(source_url_key))
+      || incoming.aliases?.has(row.source_url_key) || [...(incoming.aliases || [])].some(url => row.aliases?.has(url)));
+    const match = compareProjects(row, incoming, sameSource);
+    if (match !== undefined) return match;
     // 同一扩产新闻的模型分类措辞可能不同。跨来源仅在同日且长段原文一致时合并转载。
     if (excerpt && row.excerpt &&
         EXPANSION_TYPE.test(demand_type) && EXPANSION_TYPE.test(row.demand_type)) {
@@ -74,10 +78,7 @@ export function duplicateDemand(hits, { phone_key, source_url_key, summary, dema
       if (evidence.length >= 20 && evidence === prior && (sameSource || (evidence.length >= 40 && sameDay))) return true;
       if (sameSource && sameDay && sameProjectExcerpt(evidence, prior)) return true;
     }
-    if (demand_type && row.demand_type && demand_type !== row.demand_type) return false;
-    if (sameSource) return true;
-    if (phone_key && row.phone_key) return phone_key === row.phone_key;
-    return summary === row.summary || Boolean(demand_type && demand_type === row.demand_type);
+    return false;
   });
 }
 

@@ -1,4 +1,4 @@
-import { OpportunityTag } from '../crm/Opportunity';
+import { OpportunityTag, SourceCount } from '../crm/Opportunity';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { crmApi } from '../api';
@@ -80,7 +80,7 @@ export default function CrmMine() {
                 <td className="px-4 py-3 text-xs text-slate-500">
                   {lead.status === 'claimed' ? fmtTime(lead.first_contact_due_at) : fmtTime(lead.next_follow_at)}
                 </td>
-                <td className="px-4 py-3 text-xs text-slate-500">{lead.source_name || lead.source_type}</td>
+                <td className="px-4 py-3 text-xs text-slate-500">{lead.source_name || lead.source_type}<SourceCount lead={lead} /></td>
                 <td className="px-4 py-3 text-right">
                   <Link to={`/admin/crm/leads/${lead.id}`} className="btn-soft">
                     详情

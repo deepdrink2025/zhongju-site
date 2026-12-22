@@ -1,4 +1,4 @@
-import { OpportunityTag } from '../crm/Opportunity';
+import { OpportunityTag, SourceCount } from '../crm/Opportunity';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { crmApi } from '../api';
@@ -81,7 +81,7 @@ function LeadRows({ rows, empty }: { rows: CrmLead[]; empty: string }) {
             <Link to={`/admin/crm/leads/${lead.id}`} className="font-medium text-slate-900 hover:underline">
               {lead.company}
             </Link>
-            <OpportunityTag lead={lead} />
+            <OpportunityTag lead={lead} /><SourceCount lead={lead} />
             <p className="text-sm text-slate-500">{lead.summary}</p>
           </div>
           <div className="text-right text-xs text-slate-500">

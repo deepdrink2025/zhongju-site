@@ -1,4 +1,4 @@
-import { OpportunityFilter, OpportunityTag } from '../crm/Opportunity';
+import { OpportunityFilter, OpportunityTag, SourceCount } from '../crm/Opportunity';
 import { useEffect, useState } from 'react';
 import { useLeadPage } from '../crm/useLeadPage';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -126,7 +126,7 @@ export default function CrmLeads() {
                   {lead.status === 'claimed' ? fmtTime(lead.first_contact_due_at) : fmtTime(lead.next_follow_at)}
                 </td>
                 <td className="px-4 py-3 font-mono text-xs">{lead.phone || '—'}</td>
-                <td className="px-4 py-3 text-slate-500">{lead.source_name || lead.source_type}</td>
+                <td className="px-4 py-3 text-slate-500">{lead.source_name || lead.source_type}<SourceCount lead={lead} /></td>
               </tr>
             ))}
           </tbody>

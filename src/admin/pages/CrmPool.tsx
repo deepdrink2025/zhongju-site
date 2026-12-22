@@ -1,4 +1,4 @@
-import { OpportunityFilter, OpportunityTag } from '../crm/Opportunity';
+import { OpportunityFilter, OpportunityTag, SourceCount } from '../crm/Opportunity';
 import { useEffect, useState } from 'react';
 import { useLeadPage } from '../crm/useLeadPage';
 import { Link, useNavigate } from 'react-router-dom';
@@ -26,7 +26,7 @@ function TodoRows({ rows, empty }: { rows: CrmLead[]; empty: string }) {
             <Link to={`/admin/crm/leads/${lead.id}`} className="font-medium text-slate-900 hover:underline">
               {lead.company}
             </Link>
-            <OpportunityTag lead={lead} />
+            <OpportunityTag lead={lead} /><SourceCount lead={lead} />
             <p className="text-sm text-slate-500">{lead.summary}</p>
           </div>
           <div className="text-right text-xs text-slate-500">
@@ -80,7 +80,8 @@ export default function CrmPool() {
   async function create() {
     setBusy(true);
     try {
-      await crmApi('/leads', { method: 'POST', body: JSON.stringify(form) });
+      const result = await crmApi<{source_added?: boolean; lead: CrmLead}>('/leads', { method: 'POST', body: JSON.stringify(form) });
+      if (result.source_added) alert('已为现有商机补充来源，现有 ' + result.lead.source_count + ' 个来源。原归属和跟进记录已保留。');
       setCreating(false);
       setForm({ company: '', summary: '', region: '', demand_type: '', contact_name: '', phone: '', source_name: '', source_url: '' });
       reload();
@@ -178,7 +179,7 @@ export default function CrmPool() {
                   <span className="block text-xs">{lead.demand_type || '—'}</span>
                 </td>
                 <td className="px-4 py-3 font-mono text-xs text-slate-500">{lead.phone || '未公开'}</td>
-                <td className="px-4 py-3 text-xs text-slate-500">{lead.source_name || lead.source_type}</td>
+                <td className="px-4 py-3 text-xs text-slate-500">{lead.source_name || lead.source_type}<SourceCount lead={lead} /></td>
                 <td className="px-4 py-3 text-xs text-slate-400">{fmtTime(lead.created_at)}</td>
                 <td className="px-4 py-3 text-right">
                   <button className="btn-primary" onClick={() => claim(lead)}>

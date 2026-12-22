@@ -430,18 +430,26 @@ test('账号日志按北京时间显示，正确处理午夜跨年和无效值',
   assert.equal(fmtBeijingTime('无效日期'), '—');
 });
 
-test('商机评分在列表和详情中可见，明确区分历史估分、候选初评和核对前复用', async () => {
-  const { OpportunityTag, PriorityDetails }=await vite.ssrLoadModule('/src/admin/crm/Opportunity.tsx');
+test('商机标签只显示分数，详情保留评分依据，多来源可分别打开', async () => {
+  const { OpportunityTag, PriorityDetails, SourceCount, SourceLinks }=await vite.ssrLoadModule('/src/admin/crm/Opportunity.tsx');
   const { CandidateReport }=await vite.ssrLoadModule('/src/admin/crm/CandidateDetails.tsx');
   const priority={score:65,factors:[{label:'招聘至少10人',points:25},{label:'中介转发',points:-10}]};
   const lead={priority,intermediary:true};
   const render=(type,props)=>renderToString(React.createElement(type,props)).replaceAll('<!-- -->','');
-  assert.match(render(OpportunityTag,{lead}),/商机 65 分.*中介观察/);
+  assert.match(render(OpportunityTag,{lead}),/>65分<.*中介观察/);
   assert.match(render(PriorityDetails,{lead}),/招聘至少10人 \+25.*中介转发 -10/);
-  assert.match(render(OpportunityTag,{lead:{priority:{...priority,estimated:true}}}),/参考 65 分/);
+  assert.match(render(OpportunityTag,{lead:{priority:{...priority,estimated:true}}}),/>65分</);
+  const multi={source_count:2,sources:[{site:'当地新闻',url:'https://a.example/first',note:'招聘10人'},
+    {site:'当地新闻',url:'https://a.example/second'},{site:'异常链接',url:'javascript:alert(1)'}]};
+  assert.match(render(SourceCount,{lead:multi}),/\(2来源\)/);
+  const links=render(SourceLinks,{lead:multi});
+  assert.match(links,/first.*当地新闻.*招聘10人.*second.*当地新闻/);
+  assert.doesNotMatch(links,/javascript:|异常链接/);
+  assert.equal(links.match(/noopener noreferrer/g)?.length,2);
+  assert.doesNotMatch(render(SourceLinks,{lead:{...multi,contact_masked:true}}),/a\.example/);
   const report={links:3,shortlisted:2,checked:1,submitted:1,qualified:1,reused:1,items:[
     {stage:'reuse',reason:'本轮同日正文完全相同，已合并核对',priority},
     {stage:'screen',reason:'本次招聘3人，明确少于10人'},
   ]};
-  assert.match(render(CandidateReport,{report}),/核对前合并或复用 1 页.*初评 65 分.*全部淘汰 1/);
+  assert.match(render(CandidateReport,{report}),/核对前合并或复用 1 页.*>65分<.*全部淘汰 1/);
 });

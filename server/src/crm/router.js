@@ -27,6 +27,7 @@ import {
 } from './rules.js';
 import { DEFAULT_CONFIDENCE_THRESHOLD, packSourceBrief, readStoredSources, urlKey } from './fetch.js';
 import { DEFAULT_RETRIEVE_PROMPT, promptForRetrieval, resolveRetrievePrompt } from './retrieve.js';
+import { attachSources, sourcePages, recordSource } from './sources.js';
 import { leadPriority } from './priority.js';
 import { assignLead, duplicateDemand, loadRules, lockCompany, lockOwner, logClaim, releaseIfExpired } from './leads.js';
 export { sweepExpired } from './leads.js';
@@ -51,7 +52,8 @@ function canSeeContact(user, lead) {
   return isAdmin(user) || sameUser(lead.owner_user_id, user.id);
 }
 
-function presentLead(lead, user, ownerName) {
+function presentLead(lead, user, ownerName, includeSources = false) {
+  const pages = lead.pages || sourcePages(lead);
   const plain = canSeeContact(user, lead);
   return {
     id: lead.id,
@@ -68,6 +70,8 @@ function presentLead(lead, user, ownerName) {
     source_type: lead.source_type,
     source_name: plain ? lead.source_name : publicText(lead.source_name, lead),
     source_url: plain ? lead.source_url : '',
+    source_count: pages.length,
+    ...(includeSources && plain ? { sources: pages } : {}),
     excerpt: isAdmin(user) || sameUser(lead.owner_user_id, user.id) ? lead.excerpt : '',
     confidence: lead.confidence == null ? null : Number(lead.confidence),
     published_at: lead.published_at,
@@ -118,6 +122,7 @@ async function leadPage(pool, sql, params, order, query) {
   const limit = Math.min(int(query.limit) || 50, 200);
   const [[count]] = await pool.query(sql.replace('SELECT *', 'SELECT COUNT(*) AS n'), params);
   const [rows] = await pool.query(sql + ' ORDER BY ' + order + ' LIMIT ? OFFSET ?', [...params, limit, (page - 1) * limit]);
+  await attachSources(pool, rows);
   return { rows, pagination: { page, limit, total: Number(count.n) } };
 }
 
@@ -221,6 +226,7 @@ export function createCrmRouter(pool) {
       `SELECT * FROM crm_leads WHERE owner_user_id = ? AND status IN (${ACTIVE_STATUSES.map(() => '?').join(',')}) ORDER BY FIELD(status, 'claimed') DESC, next_follow_at IS NULL, next_follow_at ASC, id DESC`,
       [req.user.id, ...ACTIVE_STATUSES]
     );
+    await attachSources(pool, rows);
     res.json({ leads: rows.map((row) => presentLead(row, req.user, req.user.name)) });
   }));
 
@@ -274,32 +280,32 @@ export function createCrmRouter(pool) {
   router.get('/leads/:id', wrap(async (req, res) => {
     const id = int(req.params.id);
     if (!id) throw err(400, '参数不合法');
-    const [rows] = await pool.query('SELECT * FROM crm_leads WHERE id = ?', [id]);
-    const lead = rows[0];
+    const [[lead]] = await pool.query('SELECT l.* FROM crm_leads original JOIN crm_leads l ON l.id=COALESCE(original.merged_into_id,original.id) WHERE original.id=?', [id]);
     if (!lead || lead.status === 'discarded') throw err(404, '线索不存在');
     const admin = isAdmin(req.user);
     const mine = sameUser(lead.owner_user_id, req.user.id);
     if (!admin && !mine && lead.status !== 'pool') throw err(403, '这条线索不在你的范围内');
     if (!admin && lead.status === 'review') throw err(403, '待审线索仅管理员可见');
+    await attachSources(pool, [lead]);
     const names = await ownerNames(pool, [lead.owner_user_id]);
     const [followups] = admin || mine
       ? await pool.query(
           `SELECT f.*, u.name AS user_name FROM crm_followups f LEFT JOIN users u ON u.id = f.user_id WHERE f.lead_id = ? ORDER BY f.id ASC`,
-          [id]
+          [lead.id]
         )
       : [[]];
     const [logs] = admin || mine
       ? await pool.query(
           `SELECT l.*, u.name AS user_name FROM crm_claim_logs l LEFT JOIN users u ON u.id = l.user_id WHERE l.lead_id = ? ORDER BY l.id ASC`,
-          [id]
+          [lead.id]
         )
       : await pool.query(
           `SELECT l.*, u.name AS user_name FROM crm_claim_logs l LEFT JOIN users u ON u.id = l.user_id
            WHERE l.lead_id = ? AND l.action IN ('sales_return','timeout_release','overdue_release','admin_recall')
            ORDER BY l.id ASC`,
-          [id]
+          [lead.id]
         );
-    res.json({ lead: presentLead(lead, req.user, names.get(lead.owner_user_id)), followups, logs });
+    res.json({ lead: presentLead(lead, req.user, names.get(lead.owner_user_id), true), followups, logs });
   }));
 
   router.post('/leads', adminOnly, wrap(async (req, res) => {
@@ -314,8 +320,17 @@ export function createCrmRouter(pool) {
     if (sourceUrl.length > 500) throw err(400, '来源网址过长');
     const ins = await withTransaction(pool, async (conn) => {
       const hits = await lockCompany(conn, companyKey);
-      if (duplicateDemand(hits, { phone_key: normalizePhone(phone), source_url_key: sourceUrl, summary, demand_type: str(req.body.demand_type).slice(0, 80) })) {
-        throw err(409, '已有相同单位的重复线索，未重复入库');
+      const existing = duplicateDemand(hits, {
+        company, company_key: companyKey, region: str(req.body.region), phone_key: normalizePhone(phone),
+        source_url_key: sourceUrl, summary, demand_type: str(req.body.demand_type).slice(0, 80),
+      });
+      if (existing) {
+        if (!sourceUrl || sourceUrl === existing.source_url_key || existing.aliases?.has(sourceUrl)) {
+          throw err(409, '已有相同单位的重复线索，未重复入库');
+        }
+        await recordSource(conn, existing.id, sourceUrl, req.body.source_name);
+        await conn.query('UPDATE crm_leads SET seen_count=seen_count+1,last_seen_at=NOW() WHERE id=?',[existing.id]);
+        return { insertId: existing.id, sourceAdded: true };
       }
       const [ins] = await conn.query(
         `INSERT INTO crm_leads
@@ -338,10 +353,12 @@ export function createCrmRouter(pool) {
           req.user.id,
         ]
       );
+      if (sourceUrl) await recordSource(conn, ins.insertId, sourceUrl, req.body.source_name);
       return ins;
     }, { readCommitted: true });
     const [rows] = await pool.query('SELECT * FROM crm_leads WHERE id = ?', [ins.insertId]);
-    res.json({ lead: presentLead(rows[0], req.user) });
+    await attachSources(pool, rows);
+    res.json({ lead: presentLead(rows[0], req.user, null, true), source_added: Boolean(ins.sourceAdded) });
   }));
 
   router.post('/leads/manual', wrap(async (req, res) => {
@@ -573,6 +590,7 @@ export function createCrmRouter(pool) {
         [req.user.id, ...ACTIVE_STATUSES]
       );
       const now = new Date();
+      await attachSources(pool, rows);
       const pending = rows.filter((row) => row.status === 'claimed');
       const overdue = rows.filter((row) => isOverdue(row, now));
       const dueToday = rows.filter((row) => row.status !== 'claimed' && row.next_follow_at && shanghaiParts(new Date(row.next_follow_at)).day === today && !isOverdue(row, now));
@@ -597,6 +615,7 @@ export function createCrmRouter(pool) {
     const [open] = await pool.query(
       `SELECT * FROM crm_leads WHERE ${overdueWhere} ORDER BY next_follow_at, id LIMIT 50`, [followStatuses]
     );
+    await attachSources(pool, [...pending, ...open]);
     const names = await ownerNames(pool, [...pending, ...open].map((row) => row.owner_user_id));
     const claimN = Number(claims.n);
     const [statusRows] = await pool.query(
@@ -772,7 +791,7 @@ export function createCrmRouter(pool) {
 
   router.get('/review', adminOnly, wrap(async (_req, res) => {
     const { rows, pagination } = await leadPage(pool, "SELECT * FROM crm_leads WHERE status = 'review'", [], 'intermediary ASC, id DESC', _req.query);
-    res.json({ leads: rows.map((row) => presentLead(row, _req.user)), pagination });
+    res.json({ leads: rows.map((row) => presentLead(row, _req.user, null, true)), pagination });
   }));
 
   router.post('/review/:id/publish', adminOnly, wrap(async (req, res) => {

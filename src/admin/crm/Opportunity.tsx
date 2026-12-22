@@ -6,10 +6,10 @@ function describe(priority: OpportunityPriority) {
 
 export function PriorityBadge({ priority, candidate }: { priority?: OpportunityPriority; candidate?: boolean }) {
   if (!priority) return null;
-  const label = priority.estimated ? '参考' : candidate ? '初评' : '商机';
+  const label = priority.estimated ? '按库内资料估算' : candidate ? '候选初评' : '按原文评分';
   const color = priority.score >= 60 ? 'bg-emerald-50 text-emerald-800' : 'bg-blue-50 text-blue-800';
   return <span className={'ml-1 inline-flex items-center rounded px-2 py-0.5 align-middle text-xs font-medium tabular-nums ' + color}
-    title={describe(priority)}>{label} {priority.score} 分</span>;
+    title={[label, describe(priority)].filter(Boolean).join(' · ')}>{priority.score}分</span>;
 }
 
 export function PriorityDetails({ lead }: { lead: CrmLead }) {
@@ -36,4 +36,36 @@ export function OpportunityFilter({ value, onChange }: { value: string; onChange
       <option value="1">中介观察</option>
     </select>
   );
+}
+
+export function SourceCount({ lead }: { lead: CrmLead }) {
+  const count = lead.source_count ?? lead.sources?.length ?? (lead.source_url ? 1 : 0);
+  return count > 0 ? <span className="ml-1 whitespace-nowrap text-xs font-normal text-slate-500">({count}来源)</span> : null;
+}
+
+export function SourceLinks({ lead }: { lead: CrmLead }) {
+  if (lead.contact_masked) return lead.source_count
+    ? <p className="text-xs text-slate-500">认领后可查看全部来源页面。</p> : null;
+  const pages = lead.sources ?? (lead.source_url ? [{ url: lead.source_url, site: '', note: '' }] : []);
+  const safe = pages.flatMap(page => {
+    try {
+      const u = new URL(page.url);
+      if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password) return [];
+      return [{ ...page, host: u.hostname }];
+    } catch { return []; }
+  });
+  if (!safe.length) return null;
+  return <section className="mt-2 text-sm">
+    <h3 className="mb-1 font-medium text-slate-700">来源页面 <span className="text-xs text-slate-500">共 {safe.length} 个</span></h3>
+    <ol className="divide-y divide-slate-100 rounded-lg border border-slate-200 px-3">
+      {safe.map((page, i) => <li key={page.url} className="py-2">
+        <a href={page.url} target="_blank" rel="noopener noreferrer" title={page.url}
+          className="flex flex-wrap items-baseline gap-x-2 gap-y-1 break-all text-ad-600 hover:underline">
+          <span>{i + 1}. {page.site || page.host} ↗</span>
+          {page.site && page.site !== page.host && <span className="text-xs text-slate-500">{page.host}</span>}
+          {page.note && <span className="text-xs text-slate-700">{page.note}</span>}
+        </a>
+      </li>)}
+    </ol>
+  </section>;
 }

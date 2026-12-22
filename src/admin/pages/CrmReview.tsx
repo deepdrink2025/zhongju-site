@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { OpportunityFilter, OpportunityTag, PriorityDetails } from '../crm/Opportunity';
+import { OpportunityFilter, OpportunityTag, PriorityDetails, SourceCount, SourceLinks } from '../crm/Opportunity';
 import { useLeadPage } from '../crm/useLeadPage';
 import { crmApi } from '../api';
 import CrmNav from '../crm/CrmNav';
@@ -36,14 +36,10 @@ export default function CrmReview() {
                 <PriorityDetails lead={lead} />
                 <p className="mt-1 text-sm text-slate-600">{lead.summary}</p>
                 <p className="mt-1 text-xs text-slate-400">
-                  置信度 {lead.confidence ?? '—'} · {lead.source_name} · {lead.phone || '无电话'}
+                  置信度 {lead.confidence ?? '—'} · {lead.source_name}<SourceCount lead={lead} /> · {lead.phone || '无电话'}
                 </p>
                 {lead.excerpt && <p className="mt-2 text-sm text-slate-500">{lead.excerpt}</p>}
-                {lead.source_url && (
-                  <a className="mt-1 inline-block text-xs text-ad-600 hover:underline" href={lead.source_url} target="_blank" rel="noreferrer">
-                    {lead.source_url}
-                  </a>
-                )}
+                <SourceLinks lead={lead} />
               </div>
               <div className="flex gap-2">
                 <button className="btn-primary" onClick={() => act(lead.id, 'publish')}>

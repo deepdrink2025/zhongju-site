@@ -247,7 +247,16 @@ export function acceptRetrievedLeads(rows, opened, policy, onReject) {
       continue;
     }
     const { proof, ...flags } = decision;
-    const accepted = { ...lead, ...flags };
+    const accepted = { ...lead, ...flags, source_site: page.media };
+    // 核对前合并的转载也保留原链接。不同标题、渠道仍需逐页通过硬性规则。
+    for (const copy of opened.values()) {
+      if (copy.copyOf !== lead.source_url_key || !copy.url || copy.url.length > 500) continue;
+      const again = { ...lead, source_url_key: copy.url };
+      if (classifyOpportunity(again, copy).reason) continue;
+      const origin = policy && inspectSource({ ...copy, pageText: copy.text, publish_date: copy.date }, policy);
+      if (origin?.reason || (policy?.recentOnly && policy.requireDate && !origin?.date)) continue;
+      (accepted.copies ??= []).push({ url: copy.url, media: copy.media });
+    }
     accepted.priority = leadPriority(accepted, { ...proof, source: page.text });
     leads.push(accepted);
   }

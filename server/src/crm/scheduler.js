@@ -2,6 +2,7 @@
 import { withTransaction } from '../activities/access.js';
 import { aiConfig, chat } from '../activities/ai.js';
 import { shouldAutoPublish } from './fetch.js';
+import { recordSource } from './sources.js';
 import { duplicateDemand, lockCompany, sweepExpired } from './leads.js';
 import { optimizeRetrievePrompt, retrievalDeps, runRetrieval } from './retrieve.js';
 import { previousReviews } from './review.js';
@@ -105,9 +106,8 @@ async function saveLead(db, lead, profile, seen) {
     outcome = publish ? 'inserted' : 'review_count';
   }
   seen.add(id);
-  await db.query(
-    `INSERT INTO crm_lead_sources (lead_id, source_url_key) VALUES (?, ?)
-     ON DUPLICATE KEY UPDATE last_seen_at=NOW()`, [id, lead.source_url_key]);
+  await recordSource(db, id, lead.source_url_key, lead.source_site);
+  for (const source of lead.copies || []) await recordSource(db, id, source.url, source.media);
   return outcome;
 }
 

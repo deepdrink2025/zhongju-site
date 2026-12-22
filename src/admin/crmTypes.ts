@@ -38,6 +38,8 @@ export interface CrmLead {
   source_type: string;
   source_name: string;
   source_url: string;
+  source_count?: number;
+  sources?: { url: string; site: string; note?: string }[];
   excerpt: string;
   confidence: number | null;
   status: string;

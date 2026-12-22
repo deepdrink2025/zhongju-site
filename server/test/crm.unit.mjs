@@ -1628,3 +1628,41 @@ test('仅合并同日同公司完整双标题一致的项目转载，核对前�
   assert.equal(inspect({...copy,text:copy.text+'招聘工人20人'}),'');
   assert.equal(inspect({...copy,date:'2026-12-21'}),'');
 });
+
+test('扩产按项目识别跨站和跨日转载，同公司不同产品、产能、期数或地点不误并',async()=>{
+  const {duplicateDemand}=await import('../src/crm/leads.js');
+  const a={company:'甲集团',demand_type:'扩产/新项目投产（潜在用工）',summary:'甲集团3万吨/年电子级氢氟酸项目启动施工、阳信高端电子化学品项目一期中交',
+    source_url_key:detail,excerpt:'12月18日，滨城区，甲集团3万吨/年电子级氢氟酸项目启动施工。',published_at:'2026-12-20'};
+  const b={company:'甲集团',demand_type:'扩产',summary:'年产30000吨电子级氢氟酸项目即将投产',source_url_key:detail+'?b',published_at:'2026-12-21'};
+  assert.equal(duplicateDemand([a],b),a);
+  for (const patch of [{company:'乙集团'}, {summary:'3万吨/年电子级盐酸项目'}, {summary:'年产5万吨电子级氢氟酸项目'},
+    {demand_type:'企业招聘',summary:'招聘装卸工10人'}]){
+    assert.equal(duplicateDemand([a],{...b,...patch}),undefined);
+  }
+  const unit={...a,summary:'一厂3万吨/年电子级氢氟酸项目一期投产',demand_type:'扩产',phone_key:'1234'};
+  for(const summary of ['二厂3万吨/年电子级氢氟酸项目一期投产','一厂3万吨/年电子级氢氟酸项目二期投产','一厂2万吨/年电子级氢氟酸项目一期投产','太阳能电池项目即将投产']) {
+    assert.equal(duplicateDemand([unit],{...unit,summary}),undefined,summary);
+  }
+  assert.equal(duplicateDemand([{...a,summary:'新能源电池项目投产'}], {...b,summary:'新能源电池项目开工'})?.company,'甲集团');
+  assert.equal(duplicateDemand([{...a,demand_type:'扩产',summary:'公司扩大生产规模'}], {...b,summary:'新建产线投产'}),undefined);
+});
+
+test('同日同岗位转载可去重，不因同一网址、相同分类或电话误并不同岗位及批次',async()=>{
+  const {duplicateDemand}=await import('../src/crm/leads.js');
+  const a={company:'甲集团',demand_type:'企业批量直招',summary:'车间打包工10人',phone_key:'1234',source_url_key:detail,published_at:'2026-12-20'};
+  assert.equal(duplicateDemand([a],{...a,demand_type:'企业直招',summary:'招聘打包工10人'}),a);
+  assert.equal(duplicateDemand([a],{...a,summary:'招司机10人'}),undefined);
+  assert.equal(duplicateDemand([a],{...a,summary:'车间打包工25人'}),undefined);
+  assert.equal(duplicateDemand([a],{...a,source_url_key:detail+'?new',published_at:'2026-12-22'}),undefined);
+});
+
+test('来源按页面去重，主链接兼容旧记录，优先使用搜索返回的媒体名称，拒绝不安全地址',async()=>{
+  const {sourcePages}=await import('../src/crm/sources.js');
+  const list=sourcePages({source_url:detail},[
+    {source_url_key:detail+'#part',site_name:'测试日报'},
+    {source_url_key:detail+'?two',source_note:'第二页'},
+    {source_url_key:'https://user:pass@fake.example/news'},
+    {source_url_key:'javascript:alert(1)'},
+  ]);
+  assert.deepEqual(list,[{site:'测试日报',url:detail},{site:'example.com',url:detail+'?two',note:'第二页'}]);
+});

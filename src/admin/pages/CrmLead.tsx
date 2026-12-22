@@ -1,4 +1,4 @@
-import { OpportunityTag, PriorityDetails } from '../crm/Opportunity';
+import { OpportunityTag, PriorityDetails, SourceCount, SourceLinks } from '../crm/Opportunity';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { crmApi } from '../api';
@@ -62,6 +62,10 @@ export default function CrmLeadPage() {
   const load = useCallback(async () => {
     try {
       const d = await crmApi<{ lead: CrmLead; followups: CrmFollowup[]; logs?: CrmClaimLog[] }>(`/leads/${id}`);
+      if (String(d.lead.id) !== id) {
+        navigate(`/admin/crm/leads/${d.lead.id}${location.hash}`, { replace: true });
+        return;
+      }
       setLead(d.lead);
       setFollowups(d.followups || []);
       setLogs(d.logs || []);
@@ -69,7 +73,7 @@ export default function CrmLeadPage() {
     } catch (e) {
       setError((e as Error).message);
     }
-  }, [id]);
+  }, [id, navigate, location.hash]);
 
   useEffect(() => {
     void load();
@@ -126,15 +130,11 @@ export default function CrmLeadPage() {
               <div>联系人：{lead.contact_name || '—'}</div>
               <div>电话：{lead.phone || '—'}</div>
               <div>微信：{lead.wechat || '—'}</div>
-              <div>来源：{lead.source_name || lead.source_type}</div>
+              <div>来源：{lead.source_name || lead.source_type}<SourceCount lead={lead} /></div>
               <div>首联截止：{fmtTime(lead.first_contact_due_at)}</div>
               <div>下次跟进：{fmtTime(lead.next_follow_at)}</div>
             </dl>
-            {lead.source_url && (
-              <a className="text-sm text-ad-600 hover:underline" href={lead.source_url} target="_blank" rel="noreferrer">
-                查看来源页面
-              </a>
-            )}
+            <SourceLinks lead={lead} />
             {lead.excerpt && <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">{lead.excerpt}</p>}
             {lead.contact_masked && <p className="text-xs text-slate-400">认领后显示完整联系方式。</p>}
             <div className="flex flex-wrap gap-2">

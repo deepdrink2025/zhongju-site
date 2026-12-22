@@ -789,3 +789,113 @@ test('未写人数的企业直招仅待审，优先级可读取，复用结果�
   assert.equal(changed.tokens,1000);
   assert.equal(reviews,2);
 });
+
+test('跨媒体同项目归并来源，保留不同项目，来源按授权展示，合并不丢归属和历史', async () => {
+  const { mergeLeadGroup, findRepeatedLeads } = await import('../src/crm/consolidate.js');
+  const { withTransaction } = await import('../src/activities/access.js');
+  const { normalizeCompany } = await import('../src/crm/rules.js');
+  const who=await actor(), stranger=await actor();
+  const company=tag+'德州新材料有限公司', companyKey=normalizeCompany(company);
+  const id=await profile('跨站项目');
+  const url='https://www.binzhouw.com/article/112.html';
+  const next='https://example.net/detail/2';
+  const first='年产3万吨电子级氢氟酸项目即将投产';
+  const load=async (summary,source_url,date,demand_type)=>{
+    await runProfile(pool,id);
+    const excerpt=company+summary;
+    return processNextRun(pool,{
+      today:'2026-12-21',open:async()=>({url:source_url,text:excerpt}),
+      chat:async messages=> openDetails(messages,[source_url]) || {content:JSON.stringify({leads:[
+        {company,summary,demand_type,source_url,published_at:date,excerpt,confidence:1}
+      ]}),tokens:100},
+    });
+  };
+  const run=await load(first,url,'2026-12-20','企业扩产/新项目投产');
+  assert.equal(run.inserted,1,run.error);
+  const [[main]]=await pool.query('SELECT * FROM crm_leads WHERE company=?',[company]);
+  const repeated=await load('3万吨/年电子级氢氟酸项目正式投产',next,'2026-12-21','扩产');
+  assert.equal(repeated.skipped,1,repeated.error);
+  assert.equal((await load('年产5万吨电子级盐酸项目正式投产',next,'2026-12-21','扩产')).inserted,1);
+  const listing=await api(stranger,'crm/pool?q='+encodeURIComponent(company));
+  const listed=listing.leads.find(l=>l.id===main.id);
+  assert.equal(listed.source_count,2);
+  assert.equal(listed.sources,undefined);
+  assert.doesNotMatch(JSON.stringify(listing),/binzhouw|example.net/);
+  const get=(user,k=main.id)=>api(user,'crm/leads/'+k);
+  assert.equal((await get(stranger)).lead.sources,undefined);
+  assert.equal((await claim(who,main.id)).http,200);
+  assert.equal((await api(who,'crm/leads/'+main.id+'/followups',follow())).http,200);
+  const visible=await get(who);
+  assert.equal(visible.lead.sources[0].site,'滨州网');
+  assert.equal(visible.lead.sources[1].url,next);
+  const [{insertId:old}]=await pool.query(
+    "INSERT INTO crm_leads(company,company_key,summary,demand_type,source_type,source_url,source_url_key,status) VALUES (?,?,?,'扩产','ai',?,?,'review')",
+    [company,companyKey,first,source,source]);
+  await pool.query("INSERT INTO crm_followups (lead_id,user_id,result,note) VALUES (?,?,'未接通','历史跟进')",[old,who.id]);
+  await pool.query("INSERT INTO crm_claim_logs (lead_id,user_id,action) VALUES (?,?,'claim')",[old,who.id]);
+  const pairs=await findRepeatedLeads(pool);
+  assert.equal(pairs.filter(p=>p.duplicate && p.ids.includes(main.id)).length,1);
+  const merge={companyKey,keep:main.id,merge:[old],notes:{[old]:'原公告'}};
+  await assert.rejects(withTransaction(pool,db=>mergeLeadGroup(db,{...merge,keep:old,merge:[main.id]})), /归属/);
+  await assert.rejects(withTransaction(pool,async db=>{await mergeLeadGroup(db,merge);throw Error('试算回滚');}),/试算回滚/);
+  assert.equal((await get(who)).lead.source_count,2);
+  await withTransaction(pool,db=>mergeLeadGroup(db,merge));
+  const after=await get(who,old);
+  assert.equal(after.lead.id,main.id);
+  assert.equal(after.lead.status,visible.lead.status);
+  assert.equal(after.lead.owner_user_id,who.id);
+  assert.equal(after.lead.source_count,3);
+  assert.equal(after.lead.sources.find(p=>p.url===source).note,'原公告');
+  assert.equal(after.followups.length,visible.followups.length+1);
+  assert.equal(after.logs.length,visible.logs.length+1);
+  assert.equal((await get(stranger,old)).http,403);
+  assert.equal((await get(admin)).lead.source_count,3);
+  assert.equal((await api(who,'crm/mine')).leads.find(l=>l.id===main.id).source_count,3);
+  assert.ok(!(await findRepeatedLeads(pool)).some(p=>p.ids.includes(old)));
+});
+
+test('核对前合并同文转载仍关联全部合规来源，缓存命中不吞掉新的来源',async()=>{
+  const id=await profile('同文不同链接');
+  const company=tag+'德州联和食品有限公司';
+  const excerpt=company+'招聘仓储操作工20人。';
+  const body=excerpt+'车间岗位介绍及福利。'.repeat(14);
+  const run=async n=>{
+    await runProfile(pool,id);
+    return processNextRun(pool,{
+      today:'2026-12-21', searchFormat:'deepseek', lookup:async()=>[{address:'8.8.8.8'}],
+      search:async()=>({results:Array.from({length:n},(_,i)=>({url:source+'?copy='+i,media:'媒体'+i,
+        pageText:body,title:'仓储直招',publish_date:'2026-12-21'}))}),
+      async chat(messages){
+        if (messages.length===2) return {content:JSON.stringify({queries:['德州 物流招聘']}),tokens:100};
+        assert.equal(JSON.parse(messages.at(-1).content).length,1);
+        return {content:JSON.stringify({leads:[{ref:'P1',company,summary:'招聘仓储操作工20人',demand_type:'直招',excerpt,region:'德州',confidence:1}]}),tokens:900};
+      },
+    });
+  };
+  const first=await run(2);
+  assert.equal(first.status,'done',first.error);
+  assert.equal(first.candidate_details.checked,1);
+  assert.equal(first.candidate_details.reused,1);
+  const [[lead]]=await pool.query('SELECT id FROM crm_leads WHERE company=?',[company]);
+  const pages=async()=> (await api(admin,'crm/leads/'+lead.id)).lead.sources;
+  assert.deepEqual((await pages()).map(p=>p.site).sort(),['媒体0','媒体1']);
+  const repeated=await run(3);
+  assert.equal(repeated.candidate_details.checked,1);
+  assert.equal(repeated.skipped,1);
+  assert.deepEqual((await pages()).map(p=>p.site).sort(),['媒体0','媒体1','媒体2']);
+  assert.equal((await run(3)).tokens,100);
+});
+
+test('管理员为同一项目补充网址，同一企业的其他项目仍可单独保存', async () => {
+  const body={company:tag+'多产线',summary:'年产三万吨新材料项目正式投产',demand_type:'扩产',source_url:source};
+  const original=await api(admin,'crm/leads',body);
+  const next={...body,source_url:source+'?next',source_name:'新媒体'};
+  const second=await api(admin,'crm/leads',next);
+  assert.equal(second.lead.id,original.lead.id);
+  assert.equal(second.source_added,true);
+  assert.equal(second.lead.sources.length,2);
+  assert.equal((await api(admin,'crm/leads',next)).http,409);
+  const fresh=await api(admin,'crm/leads',{...next,summary:'年产十万吨盐酸项目正式投产'});
+  assert.equal(fresh.http,200);
+  assert.notEqual(fresh.lead.id,original.lead.id);
+});

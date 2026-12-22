@@ -123,6 +123,7 @@ export async function ensureCrmSchema(pool) {
 
   // 手工及历史线索不推断类别，避免把旧广告伪装成经核验的需求。
   await addColumn(pool, 'crm_leads', 'opportunity_group', "opportunity_group ENUM('A','B') NULL");
+  await addColumn(pool, 'crm_leads', 'merged_into_id', 'merged_into_id INT NULL');
   await addColumn(pool, 'crm_leads', 'priority_json', 'priority_json JSON NULL');
   await addColumn(pool, 'crm_fetch_runs', 'review_cache', 'review_cache JSON NULL');
   await addColumn(pool, 'crm_leads', 'intermediary', 'intermediary TINYINT(1) NOT NULL DEFAULT 0');
@@ -149,6 +150,8 @@ export async function ensureCrmSchema(pool) {
     last_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (lead_id, source_url_key)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+  await addColumn(pool, 'crm_lead_sources', 'source_note', "source_note VARCHAR(200) NOT NULL DEFAULT ''");
+  await addColumn(pool, 'crm_lead_sources', 'site_name', "site_name VARCHAR(80) NOT NULL DEFAULT ''");
   await addColumn(pool, 'crm_claim_logs', 'first_due_at', 'first_due_at DATETIME NULL');
   await addColumn(pool, 'crm_claim_logs', 'contacted_at', 'contacted_at DATETIME NULL');
   // 历史数据仅在仍持有同一次认领且时间可核实时补录，不能把前任的业绩转给现任。
