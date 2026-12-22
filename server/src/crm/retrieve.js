@@ -262,7 +262,7 @@ function screenedBriefing({ leads, rejected }) {
   const describe = lead => [lead.priority.score + '分', lead.intermediary ? '中介观察' : '', lead.company, lead.region, lead.published_at,
     lead.demand_type, lead.summary, lead.contact_name, lead.phone, lead.wechat, lead.source_url].filter(Boolean).join(' · ');
   return [
-    leads.length ? `符合条件的线索共 ${leads.length} 条。` : '今日无新增符合条件的线索。',
+    leads.length ? `去重前符合条件的线索共 ${leads.length} 条。` : '今日无新增符合条件的线索。',
     ...Array.from(reasons, ([reason, n]) => `排除 ${n} 条，${reason}。`),
     '其中中介观察 ' + leads.filter(l => l.intermediary).length + ' 条。',
     ...rows.map(describe),

@@ -32,7 +32,7 @@ export async function lockCompany(db, key) {
   return hits;
 }
 
-const EXPANSION_TYPE = /扩产|扩能|扩容|扩建|新增产能|新产线|投产|新车间/;
+const EXPANSION_TYPE = /扩产|扩能|扩容|扩建|新增产能|新产线|新增产线|投产|新车间/;
 const quote = text => String(text || '').normalize('NFKC').replace(/\s+/g, '');
 const publishedDay = value => value instanceof Date ? value.toISOString().slice(0, 10) : String(value || '').slice(0, 10);
 
@@ -51,6 +51,15 @@ function sameProjectExcerpt(a, b) {
   return true;
 }
 
+// 跨站新闻有时只摘到主副标题，正文开头还可能多一行记者署名。
+// 限同公司同日的扩产转载，主副标题须完整逐字相同，避免按相似关键词合并不同项目。
+function projectHeadline(excerpt) {
+  const [title, subtitle] = excerpt.trim().split(/\r?\n/).map(quote);
+  if (!subtitle || title.length < 12 || subtitle.length < 8 || title.length + subtitle.length < 26 ||
+      !/项目|产线|生产线|车间|厂区|工厂/.test(title) || /[。；]|招聘|招工|直招/.test(title + subtitle)) return '';
+  return title + '\n' + subtitle;
+}
+
 export function duplicateDemand(hits, { phone_key, source_url_key, summary, demand_type, excerpt, published_at }) {
   return hits.find(row => {
     // 同一企业可有多个需求。公告页或前台电话相同也不能覆盖明确不同的需求类型。
@@ -60,6 +69,8 @@ export function duplicateDemand(hits, { phone_key, source_url_key, summary, dema
         EXPANSION_TYPE.test(demand_type) && EXPANSION_TYPE.test(row.demand_type)) {
       const evidence = quote(excerpt), prior = quote(row.excerpt);
       const sameDay = published_at && publishedDay(published_at) === publishedDay(row.published_at);
+      const headline = sameDay && projectHeadline(excerpt);
+      if (headline && headline === projectHeadline(row.excerpt)) return true;
       if (evidence.length >= 20 && evidence === prior && (sameSource || (evidence.length >= 40 && sameDay))) return true;
       if (sameSource && sameDay && sameProjectExcerpt(evidence, prior)) return true;
     }

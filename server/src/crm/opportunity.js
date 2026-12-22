@@ -1,4 +1,4 @@
-import { hiringFacts, smallReason } from './hiring.js';
+import { hiringFacts, hiringTableFacts, smallReason } from './hiring.js';
 import { normalizeCompany } from './rules.js';
 
 export const OPPORTUNITY_RULES = [
@@ -127,8 +127,12 @@ function isAgent(body, company) {
 const EXPANSION = /扩产|扩能|增资扩建|新增产能|产能扩建|扩建(?:新?厂|车间|生产线|产线|项目)|扩大(?:生产|产能|经营|业务|规模)|(?:业务|生产|产能|规模)(?:扩张|扩展|扩大|扩充)|扩展(?:业务|生产规模)|(?:新增|新建|增设|新上|扩增|新开|引进)(?:了)?[一二三四五六七八九两十百\d]*条?(?:自动化|智能|全自动|智能化)?(?:生产|产|装配|加工|制造|流水)线|(?:新厂|工厂|车间|厂区|项目|基地|产线|生产线|公司).{0,24}(?:正式|即将|建成|试)?投产|正式投产|建成投产|试投产|(?:新厂|新建.{0,10}生产线|二期项目).{0,12}(?:投运|投用|投产|试生产)/;
 const JOB_COUNT = /(?:招聘|招工|需求)人数[:为]?(?:\d{1,5}|若干|不限)/g;
 
-export function expansionSignal(raw) {
-  return clauses(compact(raw)).some(part => EXPANSION.test(part) &&
+export function expansionSignal(raw, published = '') {
+  const year = Number(String(published).slice(0, 4));
+  // 区分新报道里的往年沿革和当前扩产。保留跨年项目及后文的独立扩产证据。
+  const text = compact(raw).replace(/(20\d\d)年(?:\d{1,2}月)?(?:曾经|曾|已|完成)?(?:扩产|扩能|正式投产|建成投产|投产)/g,
+    (match, event) => Number(event) + 1 < year ? '。' : match);
+  return clauses(text).some(part => EXPANSION.test(part) &&
     !/(?:取消|暂停|停止|暂无|无意|不再|未有|没有|无|尚未).{0,6}(?:扩产|投产|扩建|新增.{0,9}(?:产线|生产线)|扩展业务|扩大生产)/.test(part));
 }
 
@@ -165,7 +169,7 @@ function signedJob(article, company) {
 }
 
 // 公司和用工证据必须在同一条信息中。大型招聘合辑不能把别家的扩产或岗位算到本企业。
-function companyDemand(article, company, excerpt) {
+function companyDemand(article, company, excerpt, published) {
   const lines = article.split(/[\r\n。；]+/).map(compact).filter(Boolean);
   const other = /(?:公司|集团|学校|医院|合作社|事务所|研究院)/;
   const sections = lines.flatMap((line, index) => {
@@ -190,9 +194,11 @@ function companyDemand(article, company, excerpt) {
   const signed = signedJob(article, company);
   const evidence = signed ? compact(article.split(/\n[ \t#*\-]*(?:公司|企业)(?:介绍|简介|概况)/, 1)[0])
     : single ? page : own;
-  const facts = hiringFacts(evidence);
-  const expansion = expansionSignal(own);
-  if (expansion) return { evidence: own, expansion, facts: hiringFacts(own) };
+  const table = single && hiringTableFacts(article);
+  const facts = table || hiringFacts(evidence);
+  const expansion = expansionSignal(own, published);
+  if (expansion) return { evidence: own, expansion, facts: table || hiringFacts(own) };
+  if (table) return { evidence, facts, structured: true };
   if (counts.length > 1 && !/岗位一|岗位二|职位一|职位二|(?:工|员|司机|师|客服)招聘人数/.test(own)) return { ambiguous: true };
   if (facts.kind === 'small') return { facts };
   if (!single && !signed && counts.some(m => m.index < at) && !own.match(JOB_COUNT)) return { ambiguous: true };
@@ -207,9 +213,9 @@ function companyDemand(article, company, excerpt) {
 
   // 先写投产再署名时只采信原文中的完整句子。
   const quote = compact(excerpt || '');
-  if (single && quote.length >= 4 && expansionSignal(quote)) {
+  if (single && quote.length >= 4 && expansionSignal(quote, published)) {
     for (const part of clauses(page)) {
-      if (part.includes(quote) && expansionSignal(part) && Math.abs(page.indexOf(part) + part.indexOf(quote) - at) <= 500) {
+      if (part.includes(quote) && expansionSignal(part, published) && Math.abs(page.indexOf(part) + part.indexOf(quote) - at) <= 500) {
         return { expansion: true, evidence: part, structured: true };
       }
     }
@@ -220,7 +226,7 @@ function companyDemand(article, company, excerpt) {
 const INTERMEDIARY = /(?:中介|职介|劳务中介|人力资源机构|招聘代理)(?:渠道|平台)?(?:发布|转发|转载|代发|推荐|信息)|(?:转发|转载|代发).{0,15}(?:中介|人力资源公司)|(?:人力资源|劳务|人力)(?:服务|有限|责任|管理|咨询)*公司(?:仅|代为)?(?:转载|转发|代发|发布信息)/;
 
 /** 只认本次详情正文。模型字段可触发降权或否决，不能替代正文证据。 */
-export function classifyOpportunity(lead, { text, title = '' }) {
+export function classifyOpportunity(lead, { text, title = '', date }) {
   const article = text.split(/\n\s*[#*\- ]*(?:相关推荐|相关公告|相关阅读|上一篇|下一篇|(?:该公司|本公司|公司)?其他(?:职位|岗位)|相似(?:职位|岗位)|推荐职位|猜你喜欢)(?=[:：\s*（(]|$)/, 1)[0];
   if (directorySource(lead.source_url_key, article, title)) {
     return { reason: '来源是列表页或搜索页，缺少公告详情页' };
@@ -230,6 +236,9 @@ export function classifyOpportunity(lead, { text, title = '' }) {
   const key = normalizeCompany(company);
   const normalizedBody = normalizeCompany(body);
   if (!key || !normalizedBody.includes(key)) return { reason: '来源正文中没有该需求单位' };
+  if (/^(?:某|某某|本地|当地|附近|实体|一家|大型|知名|某大型)?(?:厂家|工厂|企业|公司|用人单位|招聘单位|制造厂|加工厂|物流公司|食品厂|电子厂)$/.test(company)) {
+    return { reason: '单位仅为泛称，未提供可识别的企业名称' };
+  }
   if (isAgent(normalizedBody, key)) return { reason: '提交的单位是代理机构' };
 
   const extra = compact([title, lead.demand_type, lead.summary, lead.excerpt].join('。'));
@@ -249,18 +258,26 @@ export function classifyOpportunity(lead, { text, title = '' }) {
     }
   }
   const cooperation = parts.some(seeksProvider);
-  const demand = companyDemand(article, company, lead.excerpt);
+  const published = date || lead.published_at;
+  const demand = companyDemand(article, company, lead.excerpt, published);
   const { facts, expansion, evidence, structured, ambiguous } = demand;
   if (!cooperation && !expansion && facts?.kind === 'unknown' &&
       /公开采购|招标|征集.{0,12}服务商|采购派遣|外包服务商/.test(lead.summary)) {
     return { reason: '招聘原文无法证实所述的服务采购需求' };
   }
   if (!cooperation && !expansion && facts?.kind === 'small') return { reason: smallReason(facts) };
+  if (!cooperation && !expansion && facts?.kind === 'unknown' && /(?:合计|共计|总计|共招(?:聘)?)[约为:]?[1-9][人名位](?!以上|左右)/.test(compact(lead.summary))
+      && hiringFacts(lead.summary).kind === 'small') {
+    return { reason: '摘要写明合计少于10人，原文无法核实该合计' };
+  }
+  if (!cooperation && !evidence && expansionSignal(body) && !expansionSignal(body, published)) {
+    return { reason: '仅提到往年扩产投产，未找到当前需求' };
+  }
   if (!cooperation && !evidence) return { reason: ambiguous ? '无法核实招聘人数所属的企业或岗位' : '正文缺少该企业的招聘、合作或扩产投产证据' };
   const unknown = facts?.kind === 'unknown';
   const review = !cooperation && (structured || unknown || facts?.kind === 'small');
   return {
     intermediary, ...(review ? { needs_review: true } : {}),
-    proof: { facts, expansion, cooperation, text: evidence || parts.find(seeksProvider) || '' },
+    proof: { facts, expansion: Boolean(expansion), cooperation, text: evidence || parts.find(seeksProvider) || '' },
   };
 }

@@ -5,7 +5,7 @@ const reusable = new Set(['已确定承办方', '同行广告', '列表或搜索
 
 // 只记指纹和经校验的判断。更新核对规则时变更版本，历史无指纹记录必须重审。
 export function reviewIndex({ prompt, model, previous }) {
-  const scope = fingerprint(['crm-review-v1', prompt, model]);
+  const scope = fingerprint(['crm-review-v2', prompt, model]);
   const seen = new Set();
   return page => {
     const body = page.text.replace(/[ \t]+/g, ' ').trim();
@@ -16,8 +16,11 @@ export function reviewIndex({ prompt, model, previous }) {
     // 只合并正文充分且逐字相同的转载。短摘要与标题相同不足以认定重复。
     if (body.length < 100 || !page.date) return history;
     const employerInBody = /[\u4e00-\u9fa5]{2,}(?:有限公司|股份公司|集团|食品厂|制造厂)/.test(body);
-    const copy = fingerprint([page.date, employerInBody ? '' : page.title, body]);
-    if (seen.has(copy)) return '本轮同日正文完全相同，已合并核对';
+    // 新闻转载可多出记者署名与排版空白。只有其余正文全部一致才跳过本次核对。
+    const news = employerInBody && /投产|产线|扩产|扩建/.test(body) && !/招聘|直招|招工|委托|采购|派遣|中标/.test(body);
+    const comparable = news ? body.replace(/^[ \t□]*(?:本报)?(?:见习)?记者[ \t]+[\u4e00-\u9fa5]{2,5}[ \t]*\r?$/gm, '').replace(/\s+/g, '') : body;
+    const copy = fingerprint([page.date, employerInBody ? '' : page.title, comparable]);
+    if (seen.has(copy)) return '本轮同日正文一致，已合并核对';
     seen.add(copy);
     return history;
   };

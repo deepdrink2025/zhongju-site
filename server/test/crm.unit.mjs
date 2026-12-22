@@ -1584,3 +1584,47 @@ test('正文压缩保留关键证据，全文末尾的委托关系仍在入库�
   assert.equal(result.leads.length,0);
   assert.match(result.rejected[0],/承办/);
 });
+
+test('同一企业招聘表按人数列合计，部分岗位人数不明保留，摘要不能把明确少于十人的招聘送审', () => {
+  const evaluate = (v, summary='招聘工人') => screen(
+    '甲公司面向社会公开招聘，具体如下：\n| 岗位 | 招聘人数（人） | 要求 |\n| --- | --- | --- |\n| 操作工 | 4 | 应届 |\n| 维修工 | '+v+' | 应届 |',
+    {summary});
+  assert.match(evaluate('1').rejected[0], /招聘5人，明确少于10人/);
+  assert.ok(evaluate('6').leads[0].priority.factors.some(f=>f.label==='招聘至少10人'));
+  for (const v of ['若干','待定','5-15','']) assert.equal(evaluate(v).leads[0]?.needs_review,true,v);
+  assert.match(screen('甲公司现面向社会公开招聘，具体如下：', {summary:'甲公司公开招聘操作工4人（应届）、维修工1人（应届），合计5人。'}).rejected[0],/摘要写明合计/);
+  assert.equal(screen('甲公司现面向社会公开招聘，具体如下：', {summary:'甲公司公开招聘，未披露人数'}).leads.length,1);
+  assert.equal(screen('甲公司因扩产招聘操作工4人、维修工1人。', {summary:'甲公司招聘合计5人'}).leads.length,1);
+});
+
+test('核实企业名称和当前扩产，保留独立新需求，不把员工规模当作招聘规模', () => {
+  const evaluate = text => screen(text, {summary:'扩产',excerpt:text,published_at:'2026-12-21'});
+  assert.match(evaluate('甲公司2024年扩产，自主研发设备。').rejected[0],/往年扩产/);
+  assert.ok(evaluate('甲公司2024年扩产，今年新增两条生产线。').leads.length);
+  assert.ok(evaluate('甲公司2024年扩产。甲公司招聘包装工。').leads.length);
+  assert.ok(evaluate('甲公司2026年扩产。').leads.length);
+  assert.match(screen('公司名称：实体厂家。招聘包装工10人。',{company:'实体厂家',summary:'招工'}).rejected[0], /单位仅为泛称/);
+  const job = screen('甲公司招聘普工 民营 100-499人。',{summary:'招聘普工'}).leads[0];
+  assert.equal(job.needs_review, true);
+  assert.ok(!job.priority.factors.some(f=>f.label.includes('至少')));
+});
+
+test('仅合并同日同公司完整双标题一致的项目转载，核对前忽略署名行，保留新的岗位和日期',async()=>{
+  const {duplicateDemand}=await import('../src/crm/leads.js');
+  const {reviewIndex}=await import('../src/crm/review.js');
+  const title='甲企业储能超级工厂二期产线冲刺交付\n电芯产线被海外订单追着跑';
+  const report='工业园区内甲制造有限公司正在加速生产，实际年产量有望翻倍。'.repeat(5);
+  const a={demand_type:'新增产线',excerpt:title+'\n'+report,published_at:'2026-12-20',source_url_key:detail};
+  const b={...a,demand_type:'扩产/投产',excerpt:title,source_url_key:detail+'?other=1'};
+  assert.equal(duplicateDemand([a],b),a);
+  for (const patch of [{published_at:'2026-12-21'},{excerpt:title+'追加'},{demand_type:'招聘操作工'}]) {
+    assert.equal(duplicateDemand([a],{...b,...patch}),undefined);
+  }
+  const inspect=reviewIndex({prompt:'扩产',model:'test'});
+  const page={title,date:a.published_at,text:a.excerpt,url:detail};
+  assert.equal(inspect(page),'');
+  const copy={...page,url:b.source_url_key,text:title+'\n□本报见习记者 张某\n'+report};
+  assert.match(inspect(copy),/合并核对/);
+  assert.equal(inspect({...copy,text:copy.text+'招聘工人20人'}),'');
+  assert.equal(inspect({...copy,date:'2026-12-21'}),'');
+});
