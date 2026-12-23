@@ -8,6 +8,7 @@ import { copyText } from '../utils/clipboard';
 import { isQrSafe, type CardData } from '../utils/cardCodec';
 import { cardUrlOfCode, fetchCardAsync, type CardRecord } from '../utils/cardStore';
 import { generatePoster } from '../utils/poster';
+import CardFace from '../components/CardFace';
 
 /**
  * 业务人员电子名片页（明亮版）
@@ -217,86 +218,40 @@ export default function CardPage() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-neutral-100">
+    <div className="flex min-h-screen flex-col bg-[#F4F5F7]">
       <main className="flex flex-1 items-start justify-center px-4 py-8 md:items-center md:py-12">
         <div className="w-full max-w-md">
           {/* 名片主体 */}
-          <div className="relative overflow-hidden rounded-3xl bg-white shadow-card-hover">
-            {/* 名片头部：品牌渐变（纯装饰带，不含文字，避免文字压在渐变与白色交界上） */}
-            <div className="relative h-32 bg-brand-gradient">
-              <div className="pointer-events-none absolute -right-10 -top-10 h-32 w-32 rounded-full bg-white/15" />
-              <div className="pointer-events-none absolute -left-6 bottom-0 h-16 w-16 rounded-full bg-white/10" />
-            </div>
-
-            <div className="relative -mt-14 flex flex-col items-center px-6 pb-6">
-              <span className="flex h-24 w-24 items-center justify-center overflow-hidden rounded-full border-4 border-white bg-white text-4xl font-extrabold text-brand-500 shadow-card">
-                {member.avatar ? (
-                  <img
-                    src={member.avatar}
-                    alt={member.name}
-                    className="h-full w-full object-cover"
-                  />
-                ) : (
-                  member.name.charAt(0)
-                )}
-              </span>
-              <div className="mt-3 w-full rounded-2xl text-center">
-                <h1 className="text-2xl font-extrabold tracking-tight text-neutral-900">
-                  {member.name}
-                </h1>
-                <p className="mt-1 font-semibold text-brand-600">{member.title}</p>
-                <p className="mt-1 text-sm text-neutral-400">
-                  {company.fullName} · {member.department}
-                </p>
-                {member.bio && (
-                  <p className="mt-3 text-sm leading-relaxed text-neutral-600">{member.bio}</p>
-                )}
-                <p className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-lime/15 px-3 py-1 text-xs font-medium text-lime-600">
-                  <span className="h-1.5 w-1.5 rounded-full bg-lime-500" />
-                  {isSample ? '示例名片' : '您的专属业务经理'}
-                </p>
-              </div>
-
-              {/* 操作按钮 */}
-              <div className="mt-6 space-y-3">
-                <a
-                  href={`tel:${member.phone}`}
-                  className="flex items-center justify-center gap-2 rounded-full bg-neutral-900 px-6 py-3.5 text-base font-bold text-white shadow-card transition hover:bg-neutral-700"
-                >
-                  <Icon name="phone" className="h-5 w-5" />
-                  一键拨打 {member.phone}
-                </a>
-
+          <CardFace
+            name={member.name}
+            title={member.title}
+            bio={member.bio}
+            avatar={member.avatar}
+            phone={member.phone}
+            wechat={member.wechat}
+            interactive
+            onWechat={() => handleCopy(member.wechat || member.phone, '微信号已复制')}
+          >
+            <div className="px-6">
+              <div className="mt-5 grid grid-cols-2 gap-3">
                 <button
                   type="button"
-                  onClick={() => handleCopy(member.wechat || member.phone, '微信号已复制')}
-                  className="flex w-full items-center justify-center gap-2 rounded-full border border-neutral-300 px-6 py-3.5 text-base font-bold text-neutral-800 transition hover:border-neutral-900"
+                  onClick={() => setIntroOpen((v) => !v)}
+                  className="flex items-center justify-center gap-2 rounded-full bg-neutral-100 px-4 py-3 text-sm font-semibold text-neutral-700 transition hover:bg-neutral-200"
                 >
-                  <Icon name="wechat" className="h-5 w-5 text-lime-600" />
-                  复制微信号 {member.wechat || member.phone}
+                  <Icon name="factory" className="h-4 w-4" />
+                  公司介绍
                 </button>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setIntroOpen((v) => !v)}
-                    className="flex items-center justify-center gap-2 rounded-full bg-neutral-100 px-4 py-3 text-sm font-semibold text-neutral-700 transition hover:bg-neutral-200"
-                  >
-                    <Icon name="factory" className="h-4 w-4" />
-                    公司介绍
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShareOpen(true)}
-                    className="flex items-center justify-center gap-2 rounded-full bg-neutral-100 px-4 py-3 text-sm font-semibold text-neutral-700 transition hover:bg-neutral-200"
-                  >
-                    <Icon name="share" className="h-4 w-4" />
-                    分享名片
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setShareOpen(true)}
+                  className="flex items-center justify-center gap-2 rounded-full bg-neutral-100 px-4 py-3 text-sm font-semibold text-neutral-700 transition hover:bg-neutral-200"
+                >
+                  <Icon name="share" className="h-4 w-4" />
+                  分享名片
+                </button>
               </div>
 
-              {/* 公司介绍（可展开） */}
               {introOpen && (
                 <div className="mt-5 rounded-2xl border border-neutral-100 bg-neutral-50 p-5 text-left">
                   <h2 className="text-base font-bold text-neutral-900">{company.fullName}</h2>
@@ -307,7 +262,7 @@ export default function CardPage() {
                         key={s.label}
                         className="rounded-xl bg-white px-3 py-2 text-center shadow-card"
                       >
-                        <p className="tnum text-lg font-extrabold text-brand-600">{s.value}</p>
+                        <p className="tnum text-lg font-extrabold text-[#B51D25]">{s.value}</p>
                         <p className="mt-0.5 text-[11px] text-neutral-400">{s.label}</p>
                       </div>
                     ))}
@@ -321,21 +276,18 @@ export default function CardPage() {
                   </a>
                   <Link
                     to="/"
-                    className="mt-2 block text-center text-xs font-medium text-neutral-400 underline-offset-4 hover:text-brand-600 hover:underline"
+                    className="mt-2 block text-center text-xs font-medium text-neutral-400 underline-offset-4 hover:text-[#B51D25] hover:underline"
                   >
                     查看完整官网 →
                   </Link>
                 </div>
               )}
 
-              {/* 二维码（链接过长时降级为复制链接提示） */}
-              <div className="mt-6 flex flex-col items-center rounded-2xl bg-neutral-50 p-5">
+              <div className="mt-6 flex flex-col items-center">
                 {isQrSafe(shareUrl) ? (
                   <>
-                    <div className="rounded-xl bg-white p-2.5 shadow-card">
-                      <QRCodeSVG value={shareUrl} size={110} fgColor="#171717" bgColor="#ffffff" />
-                    </div>
-                    <p className="mt-3 text-xs text-neutral-400">扫码查看电子名片</p>
+                    <QRCodeSVG value={shareUrl} size={168} fgColor="#171717" bgColor="#ffffff" />
+                    <p className="mt-3 text-xs text-neutral-400">长按识别二维码 · 查看电子名片</p>
                   </>
                 ) : (
                   <button
@@ -354,7 +306,7 @@ export default function CardPage() {
                 )}
               </div>
             </div>
-          </div>
+          </CardFace>
 
           {/* 示例数据声明 */}
           {isSample && (

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { QRCodeCanvas, QRCodeSVG } from 'qrcode.react';
 import Icon from './Icon';
-import { company } from '../data/company';
 import { copyText } from '../utils/clipboard';
 import {
   cardUrlOfCode,
@@ -15,6 +14,7 @@ import {
   type Quota,
 } from '../utils/cardStore';
 import { generatePoster } from '../utils/poster';
+import CardFace from './CardFace';
 
 const emptyForm = {
   name: '',
@@ -332,33 +332,14 @@ export function CardCreatePanel() {
           {/* 右侧：实时预览 + 生成结果 */}
           <div className="space-y-6">
             {/* 实时预览（正常文档流，无叠压遮挡） */}
-            <div className="overflow-hidden rounded-3xl bg-white shadow-card">
-              <div className="relative h-32 bg-brand-gradient">
-                <div className="pointer-events-none absolute -right-8 -top-8 h-24 w-24 rounded-full bg-white/15" />
-                <div className="pointer-events-none absolute -left-6 bottom-0 h-16 w-16 rounded-full bg-white/10" />
-              </div>
-              <div className="relative -mt-14 flex flex-col items-center px-6 pb-6">
-                <span className="flex h-24 w-24 items-center justify-center overflow-hidden rounded-full border-4 border-white bg-white text-3xl font-extrabold text-brand-500 shadow-card">
-                  {avatar ? (
-                    <img src={avatar} alt="" className="h-full w-full object-cover" />
-                  ) : (
-                    form.name.charAt(0) || '聚'
-                  )}
-                </span>
-                <p className="mt-3 text-xl font-extrabold text-neutral-900">
-                  {form.name || '您的姓名'}
-                </p>
-                <p className="mt-1 font-semibold text-brand-600">{form.title || '业务顾问'}</p>
-                <p className="mt-1 text-sm text-neutral-400">
-                  {company.fullName} · {form.department || '业务部'}
-                </p>
-                {form.bio.trim() && (
-                  <p className="mt-2 line-clamp-2 text-center text-sm leading-relaxed text-neutral-600">
-                    {form.bio}
-                  </p>
-                )}
-              </div>
-            </div>
+            <CardFace
+              name={form.name}
+              title={form.title}
+              bio={form.bio}
+              avatar={avatar}
+              phone={form.phone}
+              wechat={form.wechat}
+            />
 
             {/* 生成结果 */}
             {generated && (
