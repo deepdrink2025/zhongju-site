@@ -176,16 +176,13 @@ export async function generatePoster(
   ctx.arc(56, 268, 64, 0, Math.PI * 2);
   ctx.fill();
 
-  // 头部品牌标志。字是镂空的，垫一块白底，橙渐变上也能看清。
+  // 头部品牌标志。章内已衬白，章外透明，直接画在渐变上。
   const logo = await loadImage(company.logo).catch(() => null);
   let brandX = 48;
   if (logo) {
     const logoH = 78;
     const logoW = logoH * (logo.width / logo.height);
     const logoY = 28;
-    ctx.fillStyle = '#FFFFFF';
-    drawRoundRect(ctx, brandX - 10, logoY - 8, logoW + 20, logoH + 16, 18);
-    ctx.fill();
     ctx.drawImage(logo, brandX, logoY, logoW, logoH);
     brandX += logoW + 28;
   }
